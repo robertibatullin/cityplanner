@@ -1,0 +1,77 @@
+/**
+ * Opening and saving files from the browser.
+ *
+ * Uses the File System Access API (Edge, Chrome) so Save can write back to
+ * the opened file. Other browsers fall back to an upload/download dialog.
+ */
+
+const SVG_TYPES = [{ description: "SVG map", accept: { "image/svg+xml": [".svg"] } }];
+
+export interface OpenedFile {
+  name: string;
+  text: string;
+  /** Present when the browser allows writing back to the file. */
+  handle: FileSystemFileHandle | null;
+}
+
+function isAbort(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
+}
+
+/** Ask the user for a file and read it. Returns null if cancelled. */
+export async function openFile(): Promise<OpenedFile | null> {
+  if (window.showOpenFilePicker) {
+    try {
+      const [handle] = await window.showOpenFilePicker({ types: SVG_TYPES });
+      const file = await handle.getFile();
+      return { name: file.name, text: await file.text(), handle };
+    } catch (err) {
+      if (isAbort(err)) return null;
+      throw err;
+    }
+  }
+  const file = await pickWithInput();
+  return file ? { name: file.name, text: await file.text(), handle: null } : null;
+}
+
+function pickWithInput(): Promise<File | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".svg,image/svg+xml";
+    input.addEventListener("change", () => resolve(input.files?.[0] ?? null));
+    input.addEventListener("cancel", () => resolve(null));
+    input.click();
+  });
+}
+
+/** Ask where to save. Returns null if cancelled or the browser cannot ask. */
+export async function chooseSaveTarget(suggestedName: string): Promise<FileSystemFileHandle | null> {
+  if (!window.showSaveFilePicker) return null;
+  try {
+    return await window.showSaveFilePicker({ suggestedName, types: SVG_TYPES });
+  } catch (err) {
+    if (isAbort(err)) return null;
+    throw err;
+  }
+}
+
+export function canChooseSaveTarget(): boolean {
+  return Boolean(window.showSaveFilePicker);
+}
+
+export async function writeFile(handle: FileSystemFileHandle, text: string): Promise<void> {
+  const writable = await handle.createWritable();
+  await writable.write(text);
+  await writable.close();
+}
+
+/** Fallback save: the browser downloads the file. */
+export function downloadFile(name: string, text: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: "image/svg+xml" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+}

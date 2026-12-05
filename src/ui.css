@@ -1,0 +1,168 @@
+/* Editor page layout. Map styling lives in the SVG itself (see style.ts). */
+
+html, body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  font: 13px "Segoe UI", system-ui, sans-serif;
+  color: #222;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  background: #f0f0f0;
+  border-bottom: 1px solid #c8c8c8;
+}
+
+.toolbar button,
+.toolbar .tool {
+  font: inherit;
+  padding: 3px 12px;
+  border: 1px solid #b8b8b8;
+  border-radius: 3px;
+  background: #fafafa;
+  cursor: pointer;
+}
+
+.toolbar button:hover:enabled,
+.toolbar .tool:hover {
+  background: #e6eef8;
+}
+
+.toolbar button:disabled {
+  color: #999;
+  cursor: default;
+}
+
+.toolbar .tool input {
+  display: none;
+}
+
+.toolbar .tool:has(input:checked) {
+  background: #cfe0f5;
+  border-color: #7a9cc6;
+}
+
+.toolbar .separator {
+  width: 1px;
+  align-self: stretch;
+  margin: 0 6px;
+  background: #c8c8c8;
+}
+
+.workspace {
+  flex: 1;
+  overflow: auto;
+  padding: 16px;
+  background: #9a9a9a;
+}
+
+.workspace > svg {
+  display: block;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
+}
+
+.workspace[data-tool="street"] > svg {
+  cursor: crosshair;
+}
+
+/* Invisible halo so narrow streets are easy to right-click. */
+.workspace g.street polygon {
+  stroke: transparent;
+  stroke-width: 6px;
+}
+
+.workspace text {
+  user-select: none;
+}
+
+.workspace g.street polygon.selected {
+  stroke: #1a5fb4;
+  stroke-width: 3px;
+}
+
+.workspace[data-tool="select"] text.label {
+  cursor: move;
+}
+
+.workspace text.label.selected {
+  fill: #1a5fb4;
+  font-weight: bold;
+}
+
+/* Editor-only hit areas of junctions, drawn under the labels. */
+.workspace .junction {
+  fill: transparent;
+}
+
+.workspace[data-tool="select"] .junction {
+  cursor: pointer;
+}
+
+.workspace .junction.selected {
+  fill: rgba(26, 95, 180, 0.25);
+  stroke: #1a5fb4;
+  stroke-width: 1;
+}
+
+.workspace .preview {
+  stroke: #cc3333;
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  pointer-events: none;
+}
+
+.status {
+  padding: 3px 8px;
+  white-space: pre;
+  background: #f0f0f0;
+  border-top: 1px solid #c8c8c8;
+}
+
+.context-menu {
+  position: fixed;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  min-width: 140px;
+  padding: 3px 0;
+  background: #fff;
+  border: 1px solid #b8b8b8;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+
+.context-menu button {
+  font: inherit;
+  text-align: left;
+  padding: 5px 14px;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+.context-menu button:hover {
+  background: #e6eef8;
+}
+
+.context-menu button.checked::before {
+  content: "\2713";
+  position: absolute;
+  margin-left: -11px;
+}
+
+/* Inline editor of a street name. */
+.name-editor {
+  position: fixed;
+  z-index: 10;
+  font: 12px Arial, sans-serif;
+  padding: 1px 3px;
+  text-align: center;
+  transform: translate(-50%, -50%);
+}
