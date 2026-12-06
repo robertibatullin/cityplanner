@@ -4,7 +4,8 @@
  *
  * Layers, bottom to top: land, districts, parks, water, fringes (quays and
  * beaches), street and square fills, street and square side lines,
- * shorelines, railways, tunnels, buildings, landmarks, labels. Streets and squares are split into fills and
+ * shorelines, railways, tunnels, buildings, landmarks, labels, street grids (not drawn: their
+ * streets are drawn as streets). Streets and squares are split into fills and
  * side lines so that no fill covers another street's side lines. Pedestrian
  * fills lie under the others: a crossing of an auto and a pedestrian street is
  * auto. All labels are on top, street and waterway labels last.
@@ -25,7 +26,7 @@
  * back by svgio.parseMap): <g class="street"> (railways and waterways too),
  * <g class="landmark">, <polygon class="park">, <polygon class="district">,
  * <polygon class="building">, <polygon class="square">,
- * <polygon class="basin">, <polygon class="sea">, <g class="fringe">.
+ * <polygon class="basin">, <polygon class="sea">, <g class="fringe">, <polygon class="grid">.
  * Every shape and label of an object carries data-<kind> with the object's
  * id; the main shape comes first. The map style is kept in data-* attributes
  * of the root <svg>.
@@ -40,7 +41,8 @@ import {
   roadPieces, roadSides, seaOutline, shapeOutline, sharedParts, streetOutline, streetPath,
 } from "./geometry";
 import {
-  type Basin, type BasinShape, type Building, type CityMap, type District, type Fringe, isSquare,
+  type Basin, type BasinShape, type Building, type CityMap, type District, type Fringe, type Grid,
+  isSquare,
   isWater, type Landmark, type LandmarkKind, pairKey, type Park, type Road, roadKind, type Sea,
   type ShoreEnd, type Square, type Street, type UpperOf, upperStreet,
 } from "./model";
@@ -62,6 +64,15 @@ const LANDMARK_ICONS: Record<LandmarkKind, string> = {
     + "M-4-2A1.5 1.5 0 1 1-1-2A1.5 1.5 0 1 1-4-2Z"
     + "M1-2A1.5 1.5 0 1 1 4-2A1.5 1.5 0 1 1 1-2Z"
     + "M-4 2Q0 6 4 2Q0 4-4 2Z",
+  // A government building (ministry, parliament, town hall...): a pediment, windows and a
+  // door, a flag on the roof.
+  Government: "M-7-1H7V8H-7ZM-5.5 1H-3.5V4H-5.5ZM3.5 1H5.5V4H3.5ZM-1.5 3H1.5V8H-1.5Z"
+    + "M-8-1L0-5L8-1ZM-0.4-11H0.4V-5.2H-0.4ZM0.4-11H6L4.5-9.5L6-8H0.4Z",
+  // A building with a sawtooth roof and windows, a chimney with puffs of smoke.
+  Factory: "M-7 1H7V8H-7ZM-5 3H-3V5H-5ZM-1 3H1V5H-1Z"
+    + "M-7 1L-7-3L-3 1ZM-3 1L-3-3L1 1ZM2.5-5H5V1H2.5Z"
+    + "M2.6-7.5A1.2 1.2 0 1 1 5-7.5A1.2 1.2 0 1 1 2.6-7.5Z"
+    + "M4.8-10.2A1.6 1.6 0 1 1 8-10.2A1.6 1.6 0 1 1 4.8-10.2Z",
 };
 
 /** Numbers in the file: at most 3 decimals, no trailing zeros. */
@@ -135,30 +146,32 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
   const tunnelSides = svgEl(doc, "g", { class: "tunnels" });
   const landmarks = svgEl(doc, "g", { class: "landmarks" });
   const labels = svgEl(doc, "g", { class: "labels" });
+  // A nameless object has no label.
   for (const d of map.districts) {
     districts.append(renderDistrict(doc, d));
-    labels.append(renderDistrictLabel(doc, d, st));
+    if (d.name) labels.append(renderDistrictLabel(doc, d, st));
   }
   for (const p of map.parks) {
     parks.append(renderPark(doc, p, st));
-    labels.append(renderAreaLabel(doc, "park", p, st.fontSize, st.parkLabelColor));
+    if (p.name) labels.append(renderAreaLabel(doc, "park", p, st.fontSize, st.parkLabelColor));
   }
   for (const l of map.landmarks) {
     landmarks.append(renderLandmark(doc, l, st));
+    if (!l.name) continue;
     labels.append(renderLabel(doc, "landmark", l.id, l.name, l.x + l.labelDx, l.y + l.labelDy,
       st.fontSize, st.labelColor));
   }
   for (const b of map.buildings) {
     buildings.append(...renderBuilding(doc, b, st));
-    labels.append(renderAreaLabel(doc, "building", b, st.fontSize, st.labelColor));
+    if (b.name) labels.append(renderAreaLabel(doc, "building", b, st.fontSize, st.labelColor));
   }
-  for (const q of map.squares) {
+  for (const q of map.squares.filter((o) => o.name)) {
     labels.append(renderAreaLabel(doc, "square", q, st.fontSize, st.labelColor));
   }
   for (const w of waters) {
     water.append(renderWater(doc, w, st));
     shorelines.append(...renderRoadSides(doc, w, hiders.get(w.id)!, st));
-    if (!("curved" in w)) {
+    if (!("curved" in w) && w.name) {
       labels.append(renderAreaLabel(doc, roadKind(w), w, st.fontSize, st.waterStroke));
     }
   }
@@ -196,20 +209,38 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
     tunnelSides.append(...renderTunnel(doc, map.getRoad(id)!, tunnel, st));
   }
   // Street and waterway labels last.
-  for (const s of map.streets.filter((r) => r.type !== "railway")) {
-    labels.append(renderStreetLabel(doc, defs, s,
+  for (const s of map.streets.filter((r) => r.name)) {
+    labels.append(...renderStreetLabel(doc, defs, s,
       isWater(s) ? st.waterStroke : st.labelColor, st));
   }
-  for (const f of map.fringes) {
+  for (const f of map.fringes.filter((o) => o.name)) {
     const line = fringeLabelLine(f, shores.get(f.id)!, waters);
     const lp = pathLabelPlacement(line, f, st.fontSize);
     const color = f.type === "beach" ? st.beachStroke : st.labelColor;
     labels.append(renderPathLabel(doc, defs, "fringe", f.id, f.name, lp, color, st));
   }
+  const grids = svgEl(doc, "g", { class: "grids" });
+  grids.append(...map.grids.map((g) => renderGrid(doc, g)));
   if (defs.childElementCount > 0) svg.append(defs);
   svg.append(districts, parks, water, fringes, fills, sides, shorelines, railways, tunnelSides,
-    buildings, landmarks, labels);
+    buildings, landmarks, labels, grids);
   return svg;
+}
+
+/** A street grid's main shape: its polygon, not drawn; its streets are drawn as streets. */
+function renderGrid(doc: Document, g: Grid): SVGPolygonElement {
+  return svgEl(doc, "polygon", {
+    class: "grid",
+    "data-grid": String(g.id),
+    "data-type": g.type,
+    "data-dx": g.dx, "data-dy": g.dy, "data-angle": g.angle,
+    "data-counts": g.counts.join(" "),
+    "data-width": g.width,
+    "data-randomness": g.randomness,
+    "data-seed": String(g.seed),
+    "data-streets": g.streets.join(" "),
+    points: pointsAttr(g.points), fill: "none", stroke: "none",
+  });
 }
 
 /**
@@ -465,6 +496,7 @@ function streetGroup(doc: Document, s: Street): SVGGElement {
     "data-width": s.width,
     "data-label-pos": s.labelPos,
   };
+  if (s.ring) attrs["data-ring"] = "true";
   if (s.over.length > 0) attrs["data-over"] = s.over.join(" ");
   return svgEl(doc, "g", attrs);
 }
@@ -547,26 +579,35 @@ function pathData(points: Point[]): string {
   return `M${points.map(([x, y]) => `${fmt(x)} ${fmt(y)}`).join("L")}`;
 }
 
-/** A straight street's label is rotated along it; a curved one's bends along it. */
+/**
+ * A straight street's label is rotated along it; a curved one's bends along
+ * it. A ring has 2 labels alike, on opposite sides: at labelPos and half the
+ * ring further.
+ */
 function renderStreetLabel(
   doc: Document, defs: SVGDefsElement, s: Street, color: string, st: MapStyle,
-): SVGTextElement {
+): SVGTextElement[] {
   if (!s.curved) {
     const lp = labelPlacement(s, st.fontSize);
     const text = renderLabel(doc, "street", s.id, s.name, lp.x, lp.y, st.fontSize, color);
     text.setAttribute("transform", `rotate(${fmt(lp.angle)} ${fmt(lp.x)} ${fmt(lp.y)})`);
-    return text;
+    return [text];
   }
-  return renderPathLabel(doc, defs, "street", s.id, s.name,
-    curvedLabelPlacement(s, st.fontSize), color, st);
+  const label = (labelPos: number, part: string) => renderPathLabel(doc, defs, "street", s.id,
+    s.name, curvedLabelPlacement({ ...s, labelPos }, st.fontSize), color, st, part);
+  if (!s.ring) return [label(s.labelPos, "")];
+  return [label(s.labelPos, ""), label((s.labelPos + 0.5) % 1, "-2")];
 }
 
-/** A label bent along a line, of a curved street or a fringe. */
+/**
+ * A label bent along a line, of a curved street or a fringe; `part` tells
+ * apart the paths of an object's labels, if it has more than one.
+ */
 function renderPathLabel(
   doc: Document, defs: SVGDefsElement, kind: string, id: number, name: string,
-  lp: CurvedLabelPlacement, color: string, st: MapStyle,
+  lp: CurvedLabelPlacement, color: string, st: MapStyle, part = "",
 ): SVGTextElement {
-  const pathId = `${kind}-label-path-${id}`;
+  const pathId = `${kind}-label-path-${id}${part}`;
   defs.append(svgEl(doc, "path", { id: pathId, d: pathData(lp.path) }));
   const text = renderLabel(doc, kind, id, "", 0, 0, st.fontSize, color);
   text.removeAttribute("x");

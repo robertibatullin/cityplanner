@@ -3,7 +3,8 @@
 import { fitSea, fringeCourse, type Point, shoreRuns } from "./geometry";
 import {
   type Basin, BASIN_SHAPES, type BasinShape, type Building, CityMap, DEFAULT_MAP_HEIGHT,
-  DEFAULT_MAP_WIDTH, type District, type Fringe, FRINGE_TYPES, type FringeType, isBoxShape,
+  DEFAULT_MAP_WIDTH, type District, type Fringe, FRINGE_TYPES, type FringeType, type Grid,
+  GRID_TYPES, type GridType, isBoxShape,
   isWater, LANDMARK_KINDS, type Landmark, type LandmarkKind, type Park, type Sea, SHAPE_KINDS,
   type ShapeKind, type ShoreEnd, type Square, STREET_TYPES, type Street, type StreetType,
 } from "./model";
@@ -74,7 +75,31 @@ export function parseMap(text: string): CityMap {
     const course = fringeCourse(f.from, f.to, runs, waters, false);
     if (course) Object.assign(f, { from: course.from, to: course.to, via: course.via });
   }
+  map.grids = all("polygon.grid").map(parseGrid);
+  for (const g of map.grids) g.streets = g.streets.filter((id) => map.getStreet(id));
   return map;
+}
+
+function parseGrid(el: Element): Grid {
+  const type = el.getAttribute("data-type") as GridType;
+  if (!GRID_TYPES.includes(type)) malformed("data-type", type ?? "");
+  const counts = parseIds(el, "data-counts");
+  if (counts.length !== 2 || counts.some((n) => n < 0)) {
+    malformed("data-counts", el.getAttribute("data-counts") ?? "");
+  }
+  return {
+    id: requiredNumber(el, "data-grid"),
+    type,
+    points: parsePoints(el, "points", 3),
+    dx: requiredNumber(el, "data-dx"),
+    dy: requiredNumber(el, "data-dy"),
+    angle: requiredNumber(el, "data-angle"),
+    counts: [counts[0], counts[1]],
+    width: requiredNumber(el, "data-width"),
+    randomness: requiredNumber(el, "data-randomness"),
+    seed: requiredNumber(el, "data-seed"),
+    streets: parseIds(el, "data-streets"),
+  };
 }
 
 /**
@@ -132,13 +157,17 @@ function parseStyle(root: Element): MapStyle {
   return style;
 }
 
-/** Files of older versions have only straight auto streets, with ends in data-x1 ... data-y2. */
+/**
+ * Files of older versions have only straight auto streets, with ends in
+ * data-x1 ... data-y2. A ring has the 4 corners of its box.
+ */
 function parseStreet(g: Element): Street {
   const type = (g.getAttribute("data-type") ?? "auto") as StreetType;
   if (!STREET_TYPES.includes(type)) malformed("data-type", type);
-  const curved = g.getAttribute("data-curved") === "true";
+  const ring = g.getAttribute("data-ring") === "true";
+  const curved = ring || g.getAttribute("data-curved") === "true";
   const points: Point[] = g.hasAttribute("data-points")
-    ? parsePoints(g, "data-points", 2, curved ? Infinity : 2)
+    ? parsePoints(g, "data-points", ring ? 4 : 2, ring ? 4 : curved ? Infinity : 2)
     : [
       [requiredNumber(g, "data-x1"), requiredNumber(g, "data-y1")],
       [requiredNumber(g, "data-x2"), requiredNumber(g, "data-y2")],
@@ -149,6 +178,7 @@ function parseStreet(g: Element): Street {
     type,
     points,
     curved,
+    ring,
     width: requiredNumber(g, "data-width"),
     labelPos: optionalNumber(g, "data-label-pos", 0.5),
     over: parseIds(g, "data-over"),
@@ -248,7 +278,7 @@ function parsePoints(el: Element, attr: string, min: number, max = Infinity): Po
   return points;
 }
 
-/** Space-separated street ids; a missing attribute means none. */
+/** Space-separated street ids (or other integers); a missing attribute means none. */
 function parseIds(el: Element, attr: string): number[] {
   const raw = el.getAttribute(attr) ?? "";
   return raw.split(/\s+/).filter((part) => part !== "").map((part) => {

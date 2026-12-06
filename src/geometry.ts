@@ -11,8 +11,8 @@
  */
 
 import {
-  type BasinShape, type Fringe, isWater, pairKey, type Park, type Road, type Sea, type ShoreEnd,
-  type Street,
+  type BasinShape, type Fringe, type Grid, isWater, pairKey, type Park, type Road, type Sea,
+  type ShoreEnd, type Street,
 } from "./model";
 
 export type Point = [number, number];
@@ -71,8 +71,12 @@ export function closedCurvePoints(ctrl: Point[]): Point[] {
   return curvePoints([join, ...ctrl, join]).slice(0, -1);
 }
 
-/** Centre line of the street. */
+/** Centre line of the street; a ring's is closed: its last point is its first. */
 export function streetPath(s: Street): Point[] {
+  if (s.ring) {
+    const ellipse = shapeOutline("ellipse", s.points);
+    return [...ellipse, ellipse[0]];
+  }
   return s.curved ? curvePoints(s.points) : s.points;
 }
 
@@ -91,12 +95,17 @@ function normals(line: Point[]): Point[] {
   });
 }
 
-/** The polyline moved sideways by d, along the normal (-dy, dx) for d > 0; mitred at bends. */
+/**
+ * The polyline moved sideways by d, along the normal (-dy, dx) for d > 0;
+ * mitred at bends, and at its ends if it is closed (ends where it starts).
+ */
 export function offsetPolyline(line: Point[], d: number): Point[] {
   const ns = normals(line);
+  const closed = line.length > 2 && dist(line[0], line[line.length - 1]) < 1e-9;
   return line.map(([x, y], i): Point => {
-    const a = ns[Math.max(0, i - 1)];
-    const b = ns[Math.min(ns.length - 1, i)];
+    const end = closed && (i === 0 || i === line.length - 1);
+    const a = end ? ns[ns.length - 1] : ns[Math.max(0, i - 1)];
+    const b = end ? ns[0] : ns[Math.min(ns.length - 1, i)];
     let mx = a[0] + b[0];
     let my = a[1] + b[1];
     const ml = Math.hypot(mx, my);
@@ -1141,6 +1150,213 @@ export function fringeLabelLine(f: Fringe, shores: Point[][], waters: Road[]): P
   return cutLoops(offsetPolyline(longest, ((f.type === "beach" ? -1 : 1) * f.width) / 2));
 }
 
+// ---------- street grids ----------
+
+/** Segments of a grid's ring, cropped by its polygon. */
+const GRID_RING_SEGMENTS = 96;
+/** Distance from a grid's origin to its anchor if its centre has no edge above it. */
+const GRID_ANCHOR_REACH = 20;
+
+/** A street of a grid, or a piece of one cropped by the grid's polygon (see Street). */
+export interface GridStreet {
+  points: Point[];
+  curved: boolean;
+  ring: boolean;
+}
+
+/**
+ * A grid's frame: the origin its streets are laid out from, the direction u
+ * of its horizontal streets and its "up", u turned 90 degrees counter-
+ * clockwise on screen.
+ */
+export function gridFrame(g: Grid): { origin: Point; u: Point; up: Point } {
+  const [cx, cy] = polygonCenter(g.points);
+  const a = (g.angle * Math.PI) / 180;
+  return {
+    origin: [cx + g.dx, cy + g.dy], u: [Math.cos(a), Math.sin(a)], up: [Math.sin(a), -Math.cos(a)],
+  };
+}
+
+/** Distance from p along unit direction d to the nearest polygon edge ahead; null if none. */
+function rayToEdge([px, py]: Point, [dx, dy]: Point, poly: Point[]): number | null {
+  let best: number | null = null;
+  poly.forEach(([ax, ay], i) => {
+    const [bx, by] = poly[(i + 1) % poly.length];
+    const den = cross(dx, dy, bx - ax, by - ay);
+    if (Math.abs(den) < 1e-12) return;
+    const t = cross(ax - px, ay - py, bx - ax, by - ay) / den;
+    const s = cross(ax - px, ay - py, dx, dy) / den;
+    if (t > 1e-9 && s >= 0 && s <= 1 && (best === null || t < best)) best = t;
+  });
+  return best;
+}
+
+/** Distance from p to the segment a-b. */
+function segmentDistance(p: Point, a: Point, b: Point): number {
+  const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+  const l2 = dx * dx + dy * dy;
+  const t = l2 === 0 ? 0 : Math.min(1, Math.max(0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2));
+  return dist(p, [a[0] + t * dx, a[1] + t * dy]);
+}
+
+/**
+ * A grid's anchor: above its origin, as far as midway from the polygon's
+ * centre to the edge above it.
+ */
+export function gridAnchor(g: Grid): Point {
+  const { origin, up } = gridFrame(g);
+  const reach = rayToEdge(polygonCenter(g.points), up, g.points);
+  const h = reach === null ? GRID_ANCHOR_REACH : reach / 2;
+  return [origin[0] + up[0] * h, origin[1] + up[1] * h];
+}
+
+/** Parts of segment p-q inside the polygon (even-odd rule), as parameter ranges. */
+function segmentInPolygon(p: Point, q: Point, poly: Point[]): [number, number][] {
+  const [dx, dy] = [q[0] - p[0], q[1] - p[1]];
+  const ts = [0, 1];
+  poly.forEach(([ax, ay], i) => {
+    const [bx, by] = poly[(i + 1) % poly.length];
+    const den = cross(dx, dy, bx - ax, by - ay);
+    if (Math.abs(den) < 1e-12) return;
+    const t = cross(ax - p[0], ay - p[1], bx - ax, by - ay) / den;
+    const s = cross(ax - p[0], ay - p[1], dx, dy) / den;
+    if (t > 0 && t < 1 && s >= 0 && s <= 1) ts.push(t);
+  });
+  ts.sort((a, b) => a - b);
+  const out: [number, number][] = [];
+  ts.slice(1).forEach((t, i) => {
+    const m = (ts[i] + t) / 2;
+    if (t - ts[i] < 1e-12 || !pointInPolygon([p[0] + m * dx, p[1] + m * dy], poly)) return;
+    const last = out.at(-1);
+    if (last && last[1] === ts[i]) last[1] = t;
+    else out.push([ts[i], t]);
+  });
+  return out;
+}
+
+/** Unbroken runs of the polyline inside the polygon. */
+function polylineInPolygon(line: Point[], poly: Point[]): Point[][] {
+  const runs: Point[][] = [];
+  line.slice(1).forEach((q, i) => {
+    const p = line[i];
+    for (const [a, b] of segmentInPolygon(p, q, poly)) {
+      const at = (t: number): Point => [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])];
+      const run = runs.at(-1);
+      if (run && a === 0 && dist(run[run.length - 1], p) < 1e-9) run.push(at(b));
+      else runs.push([at(a), at(b)]);
+    }
+  });
+  return runs;
+}
+
+/** Random numbers in [-1, 1), the same for the same seed (mulberry32). */
+function seededRandom(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1;
+  };
+}
+
+/**
+ * The control points of a curved street along the arc of the circle of
+ * centre c and radius r, from angle a by span (radians, clockwise on screen):
+ * the ends, and between them the corners of tangents to arcs of at most 45
+ * degrees, so that the street's quadratic Beziers (see curvePoints) follow it.
+ */
+function arcPoints([cx, cy]: Point, r: number, a: number, span: number): Point[] {
+  const n = Math.max(1, Math.ceil(span / (Math.PI / 4)));
+  const step = span / n;
+  const at = (angle: number, radius: number): Point =>
+    [cx + radius * Math.cos(angle), cy + radius * Math.sin(angle)];
+  const corners = Array.from({ length: n },
+    (_, k) => at(a + (k + 0.5) * step, r / Math.cos(step / 2)));
+  return [at(a, r), ...corners, at(a + span, r)];
+}
+
+/**
+ * The streets of a grid (see Grid), cropped by its polygon; pieces shorter
+ * than minLength are left out. A rectangular grid's streets of each
+ * direction are spaced evenly across the polygon's extent, the middle one
+ * (or pair) around the origin; a radial grid's radii run from the origin at
+ * even angles, the first up, and its rings are spaced evenly out to the
+ * circle inscribed in the polygon around its centre. Randomness shifts each
+ * from its even place by up to that share of the spacing. A ring the polygon
+ * crops is cut into curved streets.
+ */
+export function gridStreets(g: Grid, minLength: number): GridStreet[] {
+  const poly = g.points;
+  const { origin: o, u, up } = gridFrame(g);
+  const random = seededRandom(g.seed);
+  const shift = (step: number) => (random() * g.randomness * step) / 100;
+  const [x1, y1, x2, y2] = boundingBox([...poly, o]);
+  const reach = 2 * Math.hypot(x2 - x1, y2 - y1);
+  const out: GridStreet[] = [];
+  const straight = (from: Point, dir: Point) => {
+    const to: Point = [from[0] + dir[0] * reach, from[1] + dir[1] * reach];
+    for (const run of polylineInPolygon([from, to], poly)) {
+      const ends = [run[0], run[run.length - 1]];
+      if (dist(ends[0], ends[1]) < minLength) continue;
+      out.push({ points: ends, curved: false, ring: false });
+    }
+  };
+  const [n1, n2] = g.counts;
+  if (g.type === "rectangular") {
+    // Horizontal streets run along u, spaced along up; vertical ones the other way round.
+    for (const [n, along, across] of [[n1, u, up], [n2, up, u]] as [number, Point, Point][]) {
+      const offsets = poly.map(([x, y]) => (x - o[0]) * across[0] + (y - o[1]) * across[1]);
+      const step = (Math.max(...offsets) - Math.min(...offsets)) / (n + 1);
+      for (let k = 0; k < n; k++) {
+        const off = (k - (n - 1) / 2) * step + shift(step);
+        const c: Point = [o[0] + across[0] * off, o[1] + across[1] * off];
+        straight([c[0] - along[0] * reach / 2, c[1] - along[1] * reach / 2], along);
+      }
+    }
+    return out;
+  }
+  // Radii start half a street width behind the origin, so that together they cover it.
+  for (let k = 0; k < n1; k++) {
+    const step = (2 * Math.PI) / n1;
+    const dir = rotatePoint(up, [0, 0], k * step + shift(step));
+    straight([o[0] - (dir[0] * g.width) / 2, o[1] - (dir[1] * g.width) / 2], dir);
+  }
+  const centre = polygonCenter(poly);
+  const inradius = Math.min(
+    ...poly.map((p, i) => segmentDistance(centre, p, poly[(i + 1) % poly.length])));
+  for (let k = 1; k <= n2; k++) {
+    const r = (inradius * k) / n2 + shift(inradius / n2);
+    if (r * Math.PI < minLength) continue;
+    const circle = Array.from({ length: GRID_RING_SEGMENTS + 1 }, (_, i): Point => {
+      const a = (2 * Math.PI * i) / GRID_RING_SEGMENTS;
+      return [o[0] + r * Math.cos(a), o[1] + r * Math.sin(a)];
+    });
+    const runs = polylineInPolygon(circle, poly);
+    const whole = runs.length === 1 && pathLength(runs[0]) > pathLength(circle) - 1e-6;
+    if (whole) {
+      out.push({ points: boxCorners(o, u, r, r), curved: true, ring: true });
+      continue;
+    }
+    // A run through the circle's start is cut there: join its two parts.
+    const [first, last] = [runs[0], runs[runs.length - 1]];
+    if (runs.length > 1 && dist(first[0], circle[0]) < 1e-9
+      && dist(last[last.length - 1], circle[0]) < 1e-9) {
+      runs[0] = [...last, ...first.slice(1)];
+      runs.pop();
+    }
+    for (const run of runs.filter((w) => pathLength(w) >= minLength)) {
+      const angle = ([x, y]: Point) => Math.atan2(y - o[1], x - o[0]);
+      const a = angle(run[0]);
+      const turn = 2 * Math.PI;
+      const span = (((angle(run[run.length - 1]) - a) % turn) + turn) % turn;
+      out.push({ points: arcPoints(o, r, a, span), curved: true, ring: false });
+    }
+  }
+  return out;
+}
+
 /**
  * Direction of a straight street normalised to [-90, 90) so text is never
  * upside down. Vertical streets get -90: text reads bottom-to-top.
@@ -1203,7 +1419,14 @@ export interface CurvedLabelPlacement {
  * if wide enough, otherwise beside it, above the text baseline.
  */
 export function curvedLabelPlacement(s: Street, fontSize: number): CurvedLabelPlacement {
-  return pathLabelPlacement(streetPath(s), s, fontSize);
+  if (!s.ring) return pathLabelPlacement(streetPath(s), s, fontSize);
+  // A ring's label runs along the half of it centred on the label, so as not to be upside down.
+  const path = streetPath(s);
+  const [a, b] = [s.labelPos - 0.25, s.labelPos + 0.25];
+  const half = a < 0 ? [...subPath(path, a + 1, 1), ...subPath(path, 0, b).slice(1)]
+    : b > 1 ? [...subPath(path, a, 1), ...subPath(path, 0, b - 1).slice(1)]
+      : subPath(path, a, b);
+  return pathLabelPlacement(half, { width: s.width, labelPos: 0.5 }, fontSize);
 }
 
 /**

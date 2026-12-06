@@ -7,20 +7,124 @@ import {
   labelPlacement, nearestEdgePoint, offsetPolyline, type Point, pointInPolygon, polygonCenter,
   polylineOutside, projectOnStreet, resizeBox, roadSides, rotatePoint, seaOutline,
   segmentOutside, shapeBox, shapeFits, shapeOutline, shoreRuns, streetOutline, streetPieces,
-  streetSides,
+  streetPath, streetSides, gridAnchor, gridStreets,
 } from "../src/geometry";
 import {
-  CityMap, type Fringe, isWater, type Sea, type ShoreEnd, type Square, type Street,
+  CityMap, type Fringe, type Grid, type GridType, isWater, type Sea, type ShoreEnd, type Square,
+  type Street,
 } from "../src/model";
+
+describe("street grid", () => {
+  const SQUARE: Point[] = [[0, 0], [200, 0], [200, 200], [0, 200]];
+
+  function grid(type: GridType, points = SQUARE, changes: Partial<Grid> = {}): Grid {
+    return { ...new CityMap().addGrid(type, points), seed: 7, ...changes };
+  }
+
+  it("rectangular: crosses its streets at the centre, ends on the polygon", () => {
+    const streets = gridStreets(grid("rectangular"), 10);
+    expect(streets.map((s) => s.points)).toEqual([[[0, 100], [200, 100]], [[100, 200], [100, 0]]]);
+    expect(streets.every((s) => !s.curved && !s.ring)).toBe(true);
+  });
+
+  it("rectangular: spaces streets evenly, the middle one around the origin", () => {
+    const streets = gridStreets(grid("rectangular", SQUARE, { counts: [3, 0], dx: 10, dy: 10 }), 10);
+    expect(streets.map((s) => s.points[0][1])).toEqual([160, 110, 60]);
+  });
+
+  it("crops a street into pieces where the polygon is not convex", () => {
+    const u: Point[] = [[0, 0], [60, 0], [60, 100], [140, 100], [140, 0], [200, 0], [200, 200],
+      [0, 200]];
+    const g = grid("rectangular", u, { counts: [1, 0] });
+    g.dy = 50 - (gridStreets(g, 10)[0].points[0][1] - g.dy); // the street at y = 50
+    const pieces = gridStreets(g, 10);
+    expect(pieces).toHaveLength(2);
+    expectPoints(pieces.flatMap((s) => s.points), [[0, 50], [60, 50], [140, 50], [200, 50]]);
+  });
+
+  it("radial: radii from the origin, the first up, and a ring inscribed in the polygon", () => {
+    const streets = gridStreets(grid("radial", SQUARE, { width: 10 }), 10);
+    expect(streets).toHaveLength(4);
+    const [up] = streets;
+    expect(up.points[0][0]).toBeCloseTo(100);
+    expect(up.points[0][1]).toBeCloseTo(100 + 10 / 2); // half a street width behind the origin
+    expect(up.points[1][1]).toBeCloseTo(0);
+    expect(streets[3]).toMatchObject({ ring: true, curved: true });
+    expect(streets[3].points).toEqual([[0, 0], [200, 0], [200, 200], [0, 200]]);
+  });
+
+  it("radial: a ring the polygon crops becomes a curved street along its arc", () => {
+    const streets = gridStreets(grid("radial", SQUARE, { counts: [0, 1], dx: 50 }), 10);
+    expect(streets).toHaveLength(1);
+    expect(streets[0]).toMatchObject({ ring: false, curved: true });
+    for (const [x, y] of curvePoints(streets[0].points)) {
+      expect(Math.hypot(x - 150, y - 100)).toBeCloseTo(100, 0);
+      expect(x).toBeLessThanOrEqual(200 + 1e-6);
+    }
+  });
+
+  it("shifts streets at random, the same for the same seed", () => {
+    const g = grid("rectangular", SQUARE, { counts: [4, 4], randomness: 50 });
+    const even = gridStreets({ ...g, randomness: 0 }, 10);
+    expect(gridStreets(g, 10)).toEqual(gridStreets(g, 10));
+    expect(gridStreets(g, 10)).not.toEqual(even);
+    gridStreets(g, 10).forEach((s, i) => {
+      const k = i < 4 ? 1 : 0; // horizontal streets vary in y, vertical in x
+      // At most half the spacing (40) off.
+      expect(Math.abs(s.points[0][k] - even[i].points[0][k])).toBeLessThanOrEqual(20);
+    });
+  });
+
+  it("has its anchor above the origin, midway from the centre to the edge", () => {
+    expect(gridAnchor(grid("rectangular"))).toEqual([100, 50]);
+    expect(gridAnchor(grid("rectangular", SQUARE, { dx: 20, dy: 10 }))).toEqual([120, 60]);
+  });
+});
 
 const FONT = 12;
 
 function street(x1: number, y1: number, x2: number, y2: number, width = 20, id = 1): Street {
   return {
-    id, name: "S", type: "auto", points: [[x1, y1], [x2, y2]], curved: false, width,
+    id, name: "S", type: "auto", points: [[x1, y1], [x2, y2]], curved: false, ring: false, width,
     labelPos: 0.5, over: [],
   };
 }
+
+/** A ring in the box (x1, y1)-(x2, y2). */
+function ring(x1: number, y1: number, x2: number, y2: number, width = 10): Street {
+  return {
+    ...street(0, 0, 1, 0, width), points: boxFromDiagonal([x1, y1], [x2, y2]), curved: true,
+    ring: true,
+  };
+}
+
+describe("ring street", () => {
+  it("runs around the ellipse of its box, closed", () => {
+    const path = streetPath(ring(0, 0, 200, 100));
+    expect(path[0]).toEqual(path[path.length - 1]);
+    for (const [x, y] of path) expect(((x - 100) / 100) ** 2 + ((y - 50) / 50) ** 2).toBeCloseTo(1);
+  });
+
+  it("has sides mitred at the seam as elsewhere", () => {
+    const [outer] = streetSides(ring(0, 0, 100, 100, 10));
+    // The ellipse starts at its rightmost point (100, 50): the side there is 5 px off, level.
+    expect(outer[0]).toEqual(outer[outer.length - 1]);
+    expect(Math.abs(outer[0][0] - 100)).toBeCloseTo(5, 1); // a little more: mitred
+    expect(outer[0][1]).toBeCloseTo(50);
+  });
+
+  it("meets a street across it at 2 places", () => {
+    expect(junctionAreas(ring(0, 0, 100, 100), street(-50, 50, 150, 50))).toHaveLength(2);
+  });
+
+  it("bends its label along the half of it around the label, left to right", () => {
+    for (const labelPos of [0.05, 0.25, 0.5, 0.75, 0.95]) {
+      const lp = curvedLabelPlacement({ ...ring(0, 0, 200, 200, 20), labelPos }, FONT);
+      expect(lp.pos).toBe(0.5);
+      expect(lp.path[lp.path.length - 1][0]).toBeGreaterThanOrEqual(lp.path[0][0]);
+    }
+  });
+});
 
 function curve(points: Point[], width = 20, id = 1): Street {
   return { ...street(0, 0, 1, 0, width, id), points, curved: true };

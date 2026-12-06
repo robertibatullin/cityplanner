@@ -64,7 +64,8 @@ body {
 .workspace polygon.building.selected,
 .workspace polygon.square.selected,
 .workspace polygon.basin.selected,
-.workspace polygon.sea.selected {
+.workspace polygon.sea.selected,
+.workspace polygon.grid.selected {
   stroke: #1a5fb4;
   stroke-width: 3px;
   stroke-dasharray: 6 3;
@@ -80,6 +81,11 @@ body {
 
 .workspace .handle.center {
   fill: #1a5fb4;
+}
+
+/* A street grid's anchor: moves and rotates its streets. */
+.workspace .handle.anchor {
+  fill: #f6d32d;
 }
 
 /* Invisible halo so narrow streets are easy to right-click. */

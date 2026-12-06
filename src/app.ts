@@ -4,7 +4,8 @@ import { type MenuItem, showContextMenu } from "./contextMenu";
 import { Editor, type Tool } from "./editor";
 import { canChooseSaveTarget, chooseSaveTarget, downloadFile, openFile, writeFile } from "./files";
 import {
-  BASIN_SHAPES, type BasinShape, CityMap, type FringeType, LANDMARK_KINDS, SHAPE_KINDS,
+  BASIN_SHAPES, type BasinShape, CityMap, type FringeType, type GridType, LANDMARK_KINDS,
+  SHAPE_KINDS,
   SHAPE_NAMES, type WaterwayType,
 } from "./model";
 import type { MapStyle } from "./style";
@@ -15,7 +16,7 @@ const APP_NAME = "CityPlanner";
 /**
  * Tools chosen by a plain key press (KeyboardEvent.code). L opens a menu of
  * landmark kinds, B and Q menus of building and square shapes, W a menu of
- * waterway types, F a menu of shoreline fringe types.
+ * waterway types, F a menu of shoreline fringe types, G a menu of street grid types.
  */
 const TOOL_KEYS: Record<string, Tool> = {
   Space: "select", KeyS: "street", KeyC: "curve", KeyR: "railway", KeyP: "park", KeyD: "district",
@@ -191,11 +192,16 @@ export class App {
     }
     return [
       {
-        label: "Street", checked: ed.tool === "street" || ed.tool === "curve",
+        label: "Street", checked: ed.tool === "street" || ed.tool === "curve" || ed.tool === "ring",
         submenu: [
           { label: "Straight", shortcut: "S", ...tool("street") },
           { label: "Curved", shortcut: "C", ...tool("curve") },
+          { label: "Ring", ...tool("ring") },
         ],
+      },
+      {
+        label: "Street grid", shortcut: "G", checked: ed.tool === "grid",
+        submenu: this.gridItems(),
       },
       { label: "Railway", shortcut: "R", ...tool("railway") },
       {
@@ -240,6 +246,20 @@ export class App {
       },
     });
     return [item("Quay", "quay"), item("Beach", "beach")];
+  }
+
+  /** Choices of the street grid tool: rectangular or radial. */
+  private gridItems(): MenuItem[] {
+    const ed = this.editor;
+    const item = (label: string, type: GridType): MenuItem => ({
+      label,
+      checked: ed.tool === "grid" && ed.gridType === type,
+      action: () => {
+        ed.gridType = type;
+        ed.tool = "grid";
+      },
+    });
+    return [item("Rectangular", "rectangular"), item("Radial", "radial")];
   }
 
   /** Choices of the building, square or basin tool: one per shape. */
@@ -301,10 +321,14 @@ export class App {
     switch (ed.tool) {
       case "select":
         return "Select: click an object (Del deletes it), drag its control points to move "
-          + "or reshape it, right-drag to rotate; drag a name to move it, click it to rename";
+          + "or reshape it, right-drag to rotate; drag a name to move it, click it to rename; "
+          + "a grid's anchor moves and rotates its streets";
       case "street":
         return drawing ? "Street: click the end point (Esc to cancel)"
           : "Street: click the start point";
+      case "ring":
+        return drawing ? "Ring: click the opposite corner of its box (Esc to cancel)"
+          : "Ring: click a corner of its box";
       case "curve":
       case "railway":
       case "waterway": {
@@ -348,7 +372,8 @@ export class App {
           : `${what}: click the first vertex`;
       }
       default: {
-        const what = ed.tool === "park" ? "Park" : "District";
+        const what = ed.tool === "park" ? "Park" : ed.tool === "district" ? "District"
+          : ed.gridType === "rectangular" ? "Rectangular street grid" : "Radial street grid";
         return drawing
           ? `${what}: click more vertices; finish at the first vertex, by double-click `
             + "or Enter (Esc to cancel)"
@@ -378,6 +403,8 @@ export class App {
       showContextMenu(this.mouse.x, this.mouse.y, this.waterwayItems());
     } else if (plain && !e.shiftKey && e.code === "KeyF") {
       showContextMenu(this.mouse.x, this.mouse.y, this.fringeItems());
+    } else if (plain && !e.shiftKey && e.code === "KeyG") {
+      showContextMenu(this.mouse.x, this.mouse.y, this.gridItems());
     } else if (plain && !e.shiftKey && (e.code === "KeyB" || e.code === "KeyQ")) {
       const items = this.shapeItems(e.code === "KeyB" ? "building" : "square");
       showContextMenu(this.mouse.x, this.mouse.y, items);

@@ -22,10 +22,18 @@ export interface Street {
   id: number;
   name: string;
   type: StreetType;
-  /** Control points: a straight street has its two ends. */
+  /**
+   * Control points: a straight street has its two ends; a ring the corners of
+   * its box, as a box shape (see SHAPE_KINDS).
+   */
   points: Point[];
-  /** A curved street runs from the first to the last point, pulled toward those between. */
+  /**
+   * A curved street runs from the first to the last point, pulled toward those
+   * between. A ring is curved too.
+   */
   curved: boolean;
+  /** A ring street: a closed ellipse inscribed in the box of its points. */
+  ring: boolean;
   width: number;
   /** Position of the label centre along the street: 0 = start, 1 = end. */
   labelPos: number;
@@ -33,7 +41,9 @@ export interface Street {
   over: number[];
 }
 
-export const LANDMARK_KINDS = ["Monument", "Church", "Museum", "Theatre"] as const;
+export const LANDMARK_KINDS = [
+  "Monument", "Church", "Museum", "Theatre", "Government", "Factory",
+] as const;
 export type LandmarkKind = (typeof LANDMARK_KINDS)[number];
 
 /** Where a new landmark's label goes: this far below the landmark. */
@@ -175,6 +185,42 @@ export interface Fringe {
   labelPos: number;
 }
 
+export const GRID_TYPES = ["rectangular", "radial"] as const;
+export type GridType = (typeof GRID_TYPES)[number];
+
+/**
+ * A street grid: streets laid out in a polygon and cropped by it (see
+ * geometry.gridStreets). Its streets are real, nameless streets of the map,
+ * listed in `streets`: rebuilt whenever the grid changes, keeping their ids
+ * in order, and with them how they meet other ways. The grid itself is
+ * nameless and not drawn.
+ */
+export interface Grid {
+  id: number;
+  type: GridType;
+  /** Vertices of the polygon. */
+  points: Point[];
+  /** The origin the streets are laid out from, relative to the polygon's centre. */
+  dx: number;
+  dy: number;
+  /** Direction of the horizontal streets, degrees clockwise on screen from the x axis. */
+  angle: number;
+  /** Rectangular: numbers of horizontal and vertical streets; radial: of radii and rings. */
+  counts: [number, number];
+  width: number;
+  /** 0 to 100: how far streets are shifted at random from even spacing, in % of it. */
+  randomness: number;
+  /** Seed of the random shifts, so they stay the same. */
+  seed: number;
+  /** Ids of its streets. */
+  streets: number[];
+}
+
+/** Numbers of streets of a new grid. */
+export const GRID_COUNTS: Record<GridType, [number, number]> = {
+  rectangular: [1, 1], radial: [3, 1],
+};
+
 /**
  * Streets, railways, squares and water: what meets by crossings, bridges and
  * tunnels.
@@ -214,11 +260,12 @@ export interface MapObjects {
   basin: Basin;
   sea: Sea;
   fringe: Fringe;
+  grid: Grid;
 }
 
 export type ObjectKind = keyof MapObjects;
 export const OBJECT_KINDS: ObjectKind[] = [
-  "street", "landmark", "park", "district", "building", "square", "basin", "sea", "fringe",
+  "street", "landmark", "park", "district", "building", "square", "basin", "sea", "fringe", "grid",
 ];
 
 export interface ObjectRef {
@@ -423,6 +470,7 @@ export class CityMap {
   basins: Basin[] = [];
   seas: Sea[] = [];
   fringes: Fringe[] = [];
+  grids: Grid[] = [];
 
   constructor(width = DEFAULT_MAP_WIDTH, height = DEFAULT_MAP_HEIGHT) {
     this.width = width;
@@ -442,6 +490,7 @@ export class CityMap {
     copy.basins = structuredClone(this.basins);
     copy.seas = structuredClone(this.seas);
     copy.fringes = structuredClone(this.fringes);
+    copy.grids = structuredClone(this.grids);
     return copy;
   }
 
@@ -449,7 +498,7 @@ export class CityMap {
     const lists: { [P in ObjectKind]: MapObjects[P][] } = {
       street: this.streets, landmark: this.landmarks, park: this.parks, district: this.districts,
       building: this.buildings, square: this.squares, basin: this.basins, sea: this.seas,
-      fringe: this.fringes,
+      fringe: this.fringes, grid: this.grids,
     };
     return lists[kind];
   }
@@ -487,10 +536,19 @@ export class CityMap {
     }
     const id = this.nextStreetId();
     const street: Street = {
-      id, name: `Street #${id}`, type: "auto", points, curved, width, labelPos: 0.5, over: [],
+      id, name: `Street #${id}`, type: "auto", points, curved, ring: false, width, labelPos: 0.5,
+      over: [],
     };
     this.streets.push(street);
     return street;
+  }
+
+  /** A ring street of the box of the corners TL, TR, BR, BL (see Street). */
+  addRing(corners: Point[]): Street {
+    if (corners.length !== 4) throw new Error("A ring needs the 4 corners of its box");
+    const ring = this.addStreet(corners, true);
+    ring.ring = true;
+    return ring;
   }
 
   addRailway(points: Point[]): Street {
@@ -614,11 +672,34 @@ export class CityMap {
     return fringe;
   }
 
+  /**
+   * A grid of the type and polygon, of the default numbers of streets (see
+   * GRID_COUNTS) as wide as a new street, with no streets yet: see Grid.
+   */
+  addGrid(type: GridType, points: Point[]): Grid {
+    const grid: Grid = {
+      id: nextId(this.grids), type, points, dx: 0, dy: 0, angle: 0, counts: [...GRID_COUNTS[type]],
+      width: this.style.streetWidth, randomness: 0, seed: Math.floor(Math.random() * 2 ** 32),
+      streets: [],
+    };
+    this.grids.push(grid);
+    return grid;
+  }
+
+  /** Delete a grid, with its streets unless `separate`: then they stay, as streets of their own. */
+  deleteGrid(id: number, separate = false): void {
+    const grid = this.get("grid", id);
+    if (!grid) return;
+    this.grids = this.grids.filter((g) => g !== grid);
+    if (!separate) grid.streets.forEach((s) => this.deleteStreet(s));
+  }
+
   delete(ref: ObjectRef): void {
     const { kind, id } = ref;
     if (kind === "street" || kind === "square" || kind === "basin" || kind === "sea") {
       this.deleteStreet(id);
     }
+    else if (kind === "grid") this.deleteGrid(id);
     else if (kind === "fringe") this.fringes = this.fringes.filter((f) => f.id !== id);
     else if (kind === "landmark") this.landmarks = this.landmarks.filter((l) => l.id !== id);
     else if (kind === "park") this.parks = this.parks.filter((p) => p.id !== id);
@@ -639,5 +720,6 @@ export class CityMap {
     this.fringes = this.fringes.filter((f) => f.from.water !== id && f.to.water !== id);
     for (const f of this.fringes) f.via = f.via.filter(([w]) => w !== id);
     for (const r of this.roads()) r.over = r.over.filter((other) => other !== id);
+    for (const g of this.grids) g.streets = g.streets.filter((s) => s !== id);
   }
 }

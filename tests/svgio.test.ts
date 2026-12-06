@@ -22,6 +22,32 @@ describe("SVG file format", () => {
     expect(loaded.nextStreetId()).toBe(5);
   });
 
+  it("round-trips rings, with 2 labels, and nameless objects, which have none", () => {
+    const m = new CityMap();
+    m.addRing([[100, 100], [300, 100], [300, 200], [100, 200]]).labelPos = 0.3;
+    m.addStreet([[0, 0], [100, 0]]).name = "";
+    m.addPark([[0, 0], [50, 0], [0, 50]]).name = "";
+
+    const text = serializeMap(m);
+    const loaded = parseMap(text);
+    expect(loaded.streets).toEqual(m.streets);
+    expect(loaded.parks).toEqual(m.parks);
+    const doc = new DOMParser().parseFromString(text, "image/svg+xml");
+    expect(Array.from(doc.querySelectorAll("text.label"), (t) => t.textContent!.trim()))
+      .toEqual(["Street #1", "Street #1"]);
+  });
+
+  it("round-trips street grids, their streets drawn as streets", () => {
+    const m = new CityMap();
+    const g = m.addGrid("radial", [[0, 0], [200, 0], [200, 200], [0, 200]]);
+    Object.assign(g, { dx: 5.5, dy: -3, angle: 30, counts: [4, 2], randomness: 40 });
+    g.streets = [m.addStreet([[0, 0], [100, 0]]).id];
+
+    const loaded = parseMap(serializeMap(m));
+    expect(loaded.grids).toEqual(m.grids);
+    expect(loaded.streets).toEqual(m.streets);
+  });
+
   it("round-trips waterways, basins and seas", () => {
     const m = new CityMap(900, 600);
     const s = m.addStreet([[0, 300], [900, 300]]);
@@ -275,7 +301,7 @@ describe("SVG file format", () => {
       const layers = Array.from(doc.documentElement.children)
         .map((el) => el.getAttribute("class"));
       expect(layers).toEqual(["land", "districts", "parks", "water", "fringes", "fills", "sides",
-        "shorelines", "railways", "tunnels", "buildings", "landmarks", "labels"]);
+        "shorelines", "railways", "tunnels", "buildings", "landmarks", "labels", "grids"]);
       const labels = Array.from(doc.querySelectorAll("text.label")).map((el) => el.textContent);
       expect(labels).toEqual(
         ["District #1", "Park #1", "Church #1", "Building #1", "Square #1", "Street #1"]);

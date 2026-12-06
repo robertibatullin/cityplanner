@@ -4,30 +4,32 @@ import { type MenuItem, showContextMenu } from "./contextMenu";
 import {
   areaCenter, boundingBox, boxesOverlap, closedCurvePoints, convexPieces, curvePoints,
   edgeCorners, edgeDistance, findJunctions, fitSea, fringeCourse, fringeLabelLine, fringeShores,
+  gridAnchor, gridFrame, gridStreets,
   type Junction, junctionKey, nearestEdgePoint, pathLength, type Point, pointInPolygon,
+  polygonCenter,
   pointOnPath, projectOnPath, projectOnStreet, resizeBox, roadSides, rotatePoint, seaOutline,
   shapeBox, shapeFits, shapeOutline, sharedAreas, type ShoreRun, shorePoint, shoreRuns,
   streetCenter, wetPairs,
 } from "./geometry";
 import {
   type BasinShape, type Building, CityMap, type District, fixedJunction, type FringeType,
-  isBoxShape, isWater,
+  type Grid, type GridType, isBoxShape, isWater,
   LANDMARK_KINDS, LANDMARK_LABEL_OFFSET, LANDMARK_LABEL_RANGE, type LandmarkKind, type Layers,
   type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, pairKey, possibleLayers,
   type Road, type ShoreEnd,
-  setUpperStreet, type ShapeKind, type Square, type SquareType, upperIn,
+  setUpperStreet, type ShapeKind, type Square, type SquareType, type Street, upperIn,
   type UpperOf, upperStreet, validLayers, wayLevels, wayName, type WaterwayType,
 } from "./model";
 import { pointsAttr, renderMap, svgEl } from "./render";
 import { DISTRICT_COLORS, type MapStyle } from "./style";
 
 /**
- * street: a straight street; curve: a curved street; waterway: a canal or
- * river; fringe: a quay or beach.
+ * street: a straight street; curve: a curved street; ring: a ring street;
+ * waterway: a canal or river; fringe: a quay or beach; grid: a street grid.
  */
 export type Tool =
-  | "select" | "street" | "curve" | "railway" | "landmark" | "park" | "district" | "building"
-  | "square" | "waterway" | "basin" | "sea" | "fringe";
+  | "select" | "street" | "curve" | "ring" | "railway" | "landmark" | "park" | "district"
+  | "building" | "square" | "waterway" | "basin" | "sea" | "fringe" | "grid";
 
 /** A point of a shoreline, as a shoreline end and on the map. */
 interface ShorePoint {
@@ -71,6 +73,8 @@ export const PASTE_OFFSET = 20;
 const MAX_LAYER_ITEMS = 12;
 /** ...and the junction has no more than this many ways; otherwise chosen in a dialog. */
 const MAX_LISTED_WAYS = 5;
+/** Most streets of a grid in one direction, radii or rings. */
+const MAX_GRID_STREETS = 50;
 
 const OBJECT_SELECTOR = OBJECT_KINDS.map((kind) => `[data-${kind}]`).join(",");
 
@@ -102,6 +106,8 @@ export class Editor {
   waterwayType: WaterwayType = "river";
   /** Type of fringe the fringe tool draws. */
   fringeType: FringeType = "quay";
+  /** Type of street grid the grid tool draws. */
+  gridType: GridType = "rectangular";
   selection: Selection = null;
   /** Called after every change of the map, the tool or the drawing state. */
   onChange: () => void = () => {};
@@ -212,9 +218,14 @@ export class Editor {
     return tool === "building" || tool === "square" || tool === "basin";
   }
 
-  /** The building, square or basin tool draws a box shape: by 2 corners. */
+  /** The tool draws a box shape by 2 corners: a ring, or a building, square or basin. */
   private get drawsBox(): boolean {
-    return this.drawsShape && isBoxShape(this.shapeKind);
+    return this.currentTool === "ring" || (this.drawsShape && isBoxShape(this.shapeKind));
+  }
+
+  /** Shape of what the tool draws: a ring is an ellipse. */
+  private get drawnShape(): BasinShape {
+    return this.currentTool === "ring" ? "ellipse" : this.shapeKind;
   }
 
   private get drawsCurvedPolygon(): boolean {
@@ -230,7 +241,8 @@ export class Editor {
 
   private showPreview(points: Point[]): void {
     if (this.drawsBox && points.length === 2) {
-      const outline = shapeOutline(this.shapeKind, shapeBox(this.shapeKind, points[0], points[1]));
+      const shape = this.drawnShape;
+      const outline = shapeOutline(shape, shapeBox(shape, points[0], points[1]));
       this.preview?.setAttribute("points", pointsAttr([...outline, outline[0]]));
       return;
     }
@@ -292,7 +304,9 @@ export class Editor {
     const sel = this.selection;
     let el: Element | null = null;
     if (sel?.kind === "label") {
-      el = this.svg.querySelector(`text.label[data-${sel.of}="${sel.id}"]`);
+      // A ring has 2 labels alike: both are selected.
+      this.svg.querySelectorAll(`text.label[data-${sel.of}="${sel.id}"]`)
+        .forEach((l) => l.classList.add("selected"));
     } else if (sel?.kind === "junction") {
       // A curve may meet a street more than once: all these junctions are one.
       this.svg.querySelectorAll(`.junction[data-ways="${sel.ids.join(" ")}"]`)
@@ -311,10 +325,11 @@ export class Editor {
       return;
     }
     const points = this.controlPoints(sel);
-    // A fringe has no centre: it moves with its shoreline.
+    // A fringe has no centre: it moves with its shoreline. A grid has an anchor before it.
     const center = sel.kind === "fringe" ? -1 : points.length - 1;
+    const anchor = sel.kind === "grid" ? points.length - 2 : -1;
     points.forEach(([x, y], i) => this.svg.append(svgEl(document, "circle", {
-      class: i === center ? "handle center" : "handle",
+      class: i === center ? "handle center" : i === anchor ? "handle anchor" : "handle",
       "data-handle": String(i), cx: x, cy: y, r: HANDLE_RADIUS,
     })));
   }
@@ -446,8 +461,9 @@ export class Editor {
   }
 
   /**
-   * Handle a click of the building, square or basin tool drawing a box shape:
-   * the first click places a corner, the second the opposite corner.
+   * Handle a click of the ring tool, or the building, square or basin tool
+   * drawing a box shape: the first click places a corner, the second the
+   * opposite corner.
    */
   boxClick(x: number, y: number): void {
     if (this.pending.length === 0) {
@@ -457,7 +473,15 @@ export class Editor {
     }
     const [sx, sy] = this.pending[0];
     if (Math.abs(x - sx) < MIN_STREET_LENGTH || Math.abs(y - sy) < MIN_STREET_LENGTH) return;
-    this.addShape(shapeBox(this.shapeKind, [sx, sy], [x, y]));
+    const corners = shapeBox(this.drawnShape, [sx, sy], [x, y]);
+    if (this.currentTool !== "ring") {
+      this.addShape(corners);
+      return;
+    }
+    this.saveUndo();
+    this.map.addRing(corners);
+    this.pending = [];
+    this.changed();
   }
 
   /**
@@ -519,7 +543,7 @@ export class Editor {
     return want;
   }
 
-  /** Handle a click of the park or district tool: add a vertex, or close the polygon. */
+  /** Handle a click of the park, district or grid tool: add a vertex, or close the polygon. */
   polygonClick(x: number, y: number): void {
     const pts = this.pending;
     if (pts.length >= 3 && Math.hypot(x - pts[0][0], y - pts[0][1]) < CLOSE_DISTANCE) {
@@ -531,8 +555,9 @@ export class Editor {
 
   /**
    * Enter or double-click: make a curved street, railway or river of the
-   * control points placed (at least 2), or a park, district, or polygon or
-   * curved polygon building, square or basin of the vertices (at least 3).
+   * control points placed (at least 2), or a park, district, street grid, or
+   * polygon or curved polygon building, square or basin of the vertices (at
+   * least 3).
    */
   finishDrawing(): void {
     const tool = this.currentTool;
@@ -546,11 +571,12 @@ export class Editor {
     } else if (this.drawsShape && !this.drawsBox) {
       if (pts.length >= 3) this.addShape(pts);
       return;
-    } else if (tool === "park" || tool === "district") {
+    } else if (tool === "park" || tool === "district" || tool === "grid") {
       if (pts.length < 3) return;
       this.saveUndo();
       if (tool === "park") this.map.addPark(pts);
-      else this.map.addDistrict(pts);
+      else if (tool === "district") this.map.addDistrict(pts);
+      else this.fitGrid(this.map.addGrid(this.gridType, pts));
     } else {
       return;
     }
@@ -586,13 +612,18 @@ export class Editor {
 
   // ---------- selecting ----------
 
-  /** The object drawn by the given element (any of its shapes or its label), if any. */
+  /**
+   * The object drawn by the given element (any of its shapes or its label), if
+   * any; a street of a grid stands for its grid.
+   */
   objectAt(target: EventTarget | null): ObjectRef | undefined {
     const el = target instanceof Element ? target.closest(OBJECT_SELECTOR) : null;
     if (!el) return undefined;
     for (const kind of OBJECT_KINDS) {
-      const id = el.getAttribute(`data-${kind}`);
-      if (id !== null) return { kind, id: Number(id) };
+      const id = Number(el.getAttribute(`data-${kind}`) ?? NaN);
+      if (Number.isNaN(id)) continue;
+      const grid = kind === "street" ? this.map.grids.find((g) => g.streets.includes(id)) : null;
+      return grid ? { kind: "grid", id: grid.id } : { kind, id };
     }
     return undefined;
   }
@@ -634,11 +665,15 @@ export class Editor {
     }
     const junction = this.junctionAt(target);
     const obj = this.objectAt(target);
-    if (obj && target?.closest("text.label")) {
+    const label = target?.closest("text.label");
+    if (obj && label) {
+      // Of a ring's 2 labels, the one clicked is edited.
+      const rect = label.getBoundingClientRect();
+      const at: Point = [rect.left + rect.width / 2, rect.top + rect.height / 2];
       this.startDrag(e, (_, to) => {
         this.moveLabel(obj, ...to);
         return true;
-      }, () => this.editName(obj));
+      }, () => this.editName(obj, at));
     } else if (junction) {
       this.select({ kind: "junction", ids: junction.ways.map((w) => w.id) });
     } else if (obj) {
@@ -686,13 +721,20 @@ export class Editor {
 
   /**
    * Points an object is dragged by. A street has its control points (ends of
-   * a straight one) and centre, a park or district its vertices and centre, a
+   * a straight one, box corners of a ring) and centre, a park or district its
+   * vertices and centre, a
    * building, square or basin its vertices or box corners and centre, a sea
    * its shoreline's control points and centre, a landmark its position. The
    * last point moves the whole object; the others reshape it, or rotate it
-   * around the last one. A fringe has only its ends, on its shoreline.
+   * around the last one. A fringe has only its ends, on its shoreline. A
+   * street grid has its vertices, its anchor (see geometry.gridAnchor) and
+   * centre.
    */
   controlPoints(ref: ObjectRef): Point[] {
+    if (ref.kind === "grid") {
+      const g = this.map.get("grid", ref.id)!;
+      return [...g.points, gridAnchor(g), polygonCenter(g.points)];
+    }
     if (ref.kind === "fringe") {
       const f = this.map.get("fringe", ref.id)!;
       const waters = this.map.roads().filter(isWater);
@@ -720,13 +762,24 @@ export class Editor {
    * side may not get shorter than MIN_STREET_LENGTH nor a capsule or D-shape
    * too narrow (see shapeFits), a building or square may not overlap another
    * of its kind, a fringe may not get shorter than MIN_STREET_LENGTH, and a
-   * sea, bound to the canvas edge, does not move whole.
+   * sea, bound to the canvas edge, does not move whole. A grid's anchor moves
+   * its streets, not its polygon.
    */
   moveControlPoint(ref: ObjectRef, index: number, from: Point, to: Point): boolean {
     const dx = to[0] - from[0];
     const dy = to[1] - from[1];
     const whole = index === this.controlPoints(ref).length - 1;
-    if (ref.kind === "fringe") {
+    if (ref.kind === "grid") {
+      const g = this.map.get("grid", ref.id)!;
+      if (index === g.points.length) {
+        g.dx += dx;
+        g.dy += dy;
+      } else {
+        g.points = g.points.map(([x, y], i): Point =>
+          whole || i === index ? [x + dx, y + dy] : [x, y]);
+      }
+      this.fitGrid(g);
+    } else if (ref.kind === "fringe") {
       const f = this.map.get("fringe", ref.id)!;
       const hit = this.shorePointAt(to);
       if (!hit) return false;
@@ -751,6 +804,13 @@ export class Editor {
       fitSea(sea, this.map.width, this.map.height);
     } else if (ref.kind === "street") {
       const s = this.map.get("street", ref.id)!;
+      if (s.ring && !whole) {
+        const corners = resizeBox(s.points, index, [dx, dy], MIN_STREET_LENGTH);
+        if (!corners) return false;
+        s.points = corners;
+        this.changed();
+        return true;
+      }
       const points = s.points.map(([x, y], i): Point =>
         whole || i === index ? [x + dx, y + dy] : [x, y]);
       const tooClose = points.slice(1).some(([x, y], i) =>
@@ -795,20 +855,32 @@ export class Editor {
    * area label turns with it. One step of a drag. Returns false if refused:
    * the centre does not rotate, nor does a landmark, a sea or a fringe, and
    * a building or square may not overlap another of its kind. A building's
-   * landmark icon stays upright.
+   * landmark icon stays upright. A grid's anchor rotates its streets around
+   * their origin, not its polygon.
    */
   rotateControlPoint(ref: ObjectRef, index: number, from: Point, to: Point): boolean {
     const points = this.controlPoints(ref);
     if (ref.kind === "landmark" || ref.kind === "sea" || ref.kind === "fringe"
       || index === points.length - 1) return false;
-    const center = points[points.length - 1];
+    const grid = ref.kind === "grid" ? this.map.get("grid", ref.id)! : null;
+    const byAnchor = grid !== null && index === grid.points.length;
+    const center = byAnchor ? gridFrame(grid).origin : points[points.length - 1];
     const [cx, cy] = center;
     if (Math.hypot(from[0] - cx, from[1] - cy) < 1 || Math.hypot(to[0] - cx, to[1] - cy) < 1) {
       return false; // no direction this near the centre
     }
     const angle = Math.atan2(to[1] - cy, to[0] - cx) - Math.atan2(from[1] - cy, from[0] - cx);
     const turn = (p: Point) => rotatePoint(p, center, angle);
-    if (ref.kind === "street") {
+    if (ref.kind === "grid") {
+      const g = grid!;
+      // Turned whole, its streets' origin turns with its polygon.
+      if (!byAnchor) {
+        g.points = g.points.map(turn);
+        [g.dx, g.dy] = rotatePoint([g.dx, g.dy], [0, 0], angle);
+      }
+      g.angle += (angle * 180) / Math.PI;
+      this.fitGrid(g);
+    } else if (ref.kind === "street") {
       const s = this.map.get("street", ref.id)!;
       s.points = s.points.map(turn);
     } else {
@@ -824,11 +896,13 @@ export class Editor {
 
   /**
    * Move the object's label to (x, y): a street's or fringe's label to the
-   * nearest point of it, a landmark label no farther than
+   * nearest point of it (either label of a ring: they are alike, the other
+   * follows on the opposite side), a landmark label no farther than
    * LANDMARK_LABEL_RANGE from it. One step of a drag: the drag saves the
    * undo state once, at its start.
    */
   moveLabel(ref: ObjectRef, x: number, y: number): void {
+    if (ref.kind === "grid") return; // nameless
     if (ref.kind === "street") {
       const s = this.map.get("street", ref.id)!;
       s.labelPos = projectOnStreet(s, x, y);
@@ -852,27 +926,36 @@ export class Editor {
     this.changed();
   }
 
-  /** Select the object's label and open a text box over it to edit the name. */
-  editName(ref: ObjectRef): void {
+  /**
+   * Select the object's label and open a text box to edit the name: at window
+   * point `at` if given (the label clicked, or where a nameless object, with
+   * no label, was right-clicked), otherwise over its label. An empty name
+   * makes the object nameless.
+   */
+  editName(ref: ObjectRef, at?: Point): void {
     this.endNameEdit?.(true);
     const obj = this.map.get(ref.kind, ref.id);
-    if (!obj) return;
+    if (!obj || !("name" in obj)) return; // a grid is nameless
     this.select({ kind: "label", of: ref.kind, id: ref.id });
-    const label = this.svg.querySelector(`text.label[data-${ref.kind}="${ref.id}"]`)!;
-    const rect = label.getBoundingClientRect();
+    const label = this.svg.querySelector(`text.label[data-${ref.kind}="${ref.id}"]`);
+    let [x, y] = at ?? [0, 0];
+    if (!at && label) {
+      const rect = label.getBoundingClientRect();
+      [x, y] = [rect.left + rect.width / 2, rect.top + rect.height / 2];
+    }
     const input = document.createElement("input");
     input.className = "name-editor";
     input.value = obj.name;
     input.size = Math.max(obj.name.length + 2, 12);
-    input.style.left = `${rect.left + rect.width / 2}px`;
-    input.style.top = `${rect.top + rect.height / 2}px`;
+    input.style.left = `${x}px`;
+    input.style.top = `${y}px`;
 
     const end = (commit: boolean) => {
       if (this.endNameEdit !== end) return;
       this.endNameEdit = null;
       input.remove();
       const name = input.value.trim();
-      if (commit && name && name !== obj.name) this.setName(obj, name);
+      if (commit && name !== obj.name) this.setName(obj, name);
     };
     this.endNameEdit = end;
     input.addEventListener("keydown", (e) => {
@@ -898,13 +981,96 @@ export class Editor {
       showContextMenu(e.clientX, e.clientY, this.junctionMenu(j));
     } else if (obj) {
       this.select(obj);
-      showContextMenu(e.clientX, e.clientY, this.objectMenu(obj));
+      showContextMenu(e.clientX, e.clientY, this.objectMenu(obj, [e.clientX, e.clientY]));
     } else {
       this.select(null);
     }
   }
 
-  private objectMenu(ref: ObjectRef): MenuItem[] {
+  /**
+   * The object's menu; a nameless object other than a railway, which has no
+   * name, offers "Add label" first, opening the name editor at window point `at`.
+   */
+  private objectMenu(ref: ObjectRef, at: Point): MenuItem[] {
+    const obj = this.map.get(ref.kind, ref.id)!;
+    if (ref.kind === "grid") return this.gridMenu(obj as Grid);
+    const items = this.objectItems(ref);
+    if (!("name" in obj) || obj.name || ("type" in obj && obj.type === "railway")) return items;
+    return [{ label: "Add label", action: () => this.editName(ref, at) }, ...items];
+  }
+
+  /**
+   * A street grid's menu: its numbers of streets, the width of its streets,
+   * their randomness; Separate, which leaves its streets as streets of their own.
+   */
+  private gridMenu(g: Grid): MenuItem[] {
+    const count = (label: string, i: 0 | 1): MenuItem => ({
+      label: `${label}…`,
+      action: () => this.askGridNumber(g, label, g.counts[i], MAX_GRID_STREETS, (n) => {
+        g.counts[i] = n;
+      }),
+    });
+    const counts = g.type === "rectangular"
+      ? [count("Number of horizontal streets", 0), count("Number of vertical streets", 1)]
+      : [count("Number of radii", 0), count("Number of rings", 1)];
+    return [
+      ...counts,
+      { label: "Street width…", action: () => this.askStreetWidth(g) },
+      {
+        label: "Randomness…",
+        action: () => this.askGridNumber(g, "Randomness", g.randomness, 100, (n) => {
+          g.randomness = n;
+        }),
+      },
+      { label: "Separate", action: () => this.separateGrid(g) },
+      { label: "Delete grid", action: () => this.deleteSelected() },
+    ];
+  }
+
+  /** Ask a whole number from 0 to max for the grid, set it and rebuild the grid's streets. */
+  private askGridNumber(
+    g: Grid, label: string, value: number, max: number, set: (n: number) => void,
+  ): void {
+    const answer = window.prompt(`${label} (0 to ${max}):`, String(value));
+    if (answer === null) return;
+    const n = Number(answer);
+    if (!Number.isInteger(n) || n < 0 || n > max) {
+      window.alert(`${label} must be a whole number from 0 to ${max}.`);
+      return;
+    }
+    if (n === value) return;
+    this.saveUndo();
+    set(n);
+    this.fitGrid(g);
+    this.changed();
+  }
+
+  /**
+   * Rebuild the grid's streets (see geometry.gridStreets): its streets so far
+   * take the new places in order, keeping their ids and how they meet other
+   * ways; new ones are added, those left over deleted.
+   */
+  private fitGrid(g: Grid): void {
+    const places = gridStreets(g, MIN_STREET_LENGTH);
+    const old = g.streets.map((id) => this.map.getStreet(id))
+      .filter((s): s is Street => s !== undefined);
+    old.slice(places.length).forEach((s) => this.map.deleteStreet(s.id));
+    g.streets = places.map((place, i) => {
+      const s = old[i] ?? this.map.addStreet(place.points, true);
+      Object.assign(s, place, { name: "", width: g.width });
+      return s.id;
+    });
+  }
+
+  /** Remove the grid, leaving its streets as streets of their own. */
+  separateGrid(g: Grid): void {
+    this.saveUndo();
+    this.map.deleteGrid(g.id, true);
+    this.selection = null;
+    this.changed();
+  }
+
+  private objectItems(ref: ObjectRef): MenuItem[] {
     const street = ref.kind === "street" ? this.map.get("street", ref.id)! : null;
     const fringe = ref.kind === "fringe" ? this.map.get("fringe", ref.id)! : null;
     const special = street && (street.type === "railway" || isWater(street));
@@ -1037,7 +1203,7 @@ export class Editor {
     this.changed();
   }
 
-  /** Ask the width of a street, railway, waterway or fringe. */
+  /** Ask the width of a street, railway, waterway, fringe, or the streets of a grid. */
   private askStreetWidth(street: { width: number }): void {
     const answer = window.prompt("Width (px):", String(street.width));
     if (answer === null) return;
@@ -1055,9 +1221,12 @@ export class Editor {
     this.changed();
   }
 
+  /** Set the width of a street, railway, waterway, fringe, or the streets of a grid. */
   setStreetWidth(street: { width: number }, width: number): void {
     this.saveUndo();
     street.width = width;
+    const grid = this.map.grids.find((g) => g === street);
+    if (grid) this.fitGrid(grid);
     this.changed();
   }
 
@@ -1158,6 +1327,8 @@ export class Editor {
     }
     this.saveUndo();
     const copy = this.map.addCopy(clip.kind, clip.obj);
+    // A grid copy gets streets of its own when moved into place.
+    if (clip.kind === "grid") (copy as Grid).streets = [];
     const ref: ObjectRef = { kind: clip.kind, id: copy.id };
     this.selection = ref;
     const center = this.controlPoints(ref).length - 1;
