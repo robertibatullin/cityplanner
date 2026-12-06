@@ -138,6 +138,43 @@ export interface Sea extends Park {
   over: number[];
 }
 
+export const FRINGE_TYPES = ["quay", "beach"] as const;
+export type FringeType = (typeof FRINGE_TYPES)[number];
+
+/**
+ * A point of a water's own shoreline: of shoreline `side` of water `water`
+ * (see geometry.roadSides: a waterway has 2), at position `pos` along it:
+ * 0 = start, 1 = end, by length.
+ */
+export interface ShoreEnd {
+  water: number;
+  side: number;
+  pos: number;
+}
+
+/**
+ * A shoreline fringe: a band along a stretch of a shoreline, a quay on its
+ * land side or a beach on its water side. Where water objects meet, their
+ * shorelines merge into one (see geometry.shoreRuns); a fringe follows the
+ * merged shoreline from one end to the other, wherever the waters move, but
+ * only along the water shorelines it was drawn along: water added across it
+ * later breaks it. Its outer border moves with its width; its inner border
+ * is the shoreline. It lies in the water's layer.
+ */
+export interface Fringe {
+  id: number;
+  name: string;
+  type: FringeType;
+  /** Its ends: it runs from `from` to `to` with land on its right on screen. */
+  from: ShoreEnd;
+  to: ShoreEnd;
+  /** The water shorelines it runs along, as [water id, side]. */
+  via: [number, number][];
+  width: number;
+  /** Position of the label centre along the fringe: 0 = start, 1 = end. */
+  labelPos: number;
+}
+
 /**
  * Streets, railways, squares and water: what meets by crossings, bridges and
  * tunnels.
@@ -176,11 +213,12 @@ export interface MapObjects {
   square: Square;
   basin: Basin;
   sea: Sea;
+  fringe: Fringe;
 }
 
 export type ObjectKind = keyof MapObjects;
 export const OBJECT_KINDS: ObjectKind[] = [
-  "street", "landmark", "park", "district", "building", "square", "basin", "sea",
+  "street", "landmark", "park", "district", "building", "square", "basin", "sea", "fringe",
 ];
 
 export interface ObjectRef {
@@ -384,6 +422,7 @@ export class CityMap {
   squares: Square[] = [];
   basins: Basin[] = [];
   seas: Sea[] = [];
+  fringes: Fringe[] = [];
 
   constructor(width = DEFAULT_MAP_WIDTH, height = DEFAULT_MAP_HEIGHT) {
     this.width = width;
@@ -402,6 +441,7 @@ export class CityMap {
     copy.squares = structuredClone(this.squares);
     copy.basins = structuredClone(this.basins);
     copy.seas = structuredClone(this.seas);
+    copy.fringes = structuredClone(this.fringes);
     return copy;
   }
 
@@ -409,6 +449,7 @@ export class CityMap {
     const lists: { [P in ObjectKind]: MapObjects[P][] } = {
       street: this.streets, landmark: this.landmarks, park: this.parks, district: this.districts,
       building: this.buildings, square: this.squares, basin: this.basins, sea: this.seas,
+      fringe: this.fringes,
     };
     return lists[kind];
   }
@@ -558,23 +599,45 @@ export class CityMap {
     return sea;
   }
 
+  /**
+   * A quay or beach of the course (see Fringe), as wide as a new street.
+   * Named and numbered per type: "Quay #1", ...
+   */
+  addFringe(type: FringeType, course: Pick<Fringe, "from" | "to" | "via">): Fringe {
+    const number = this.fringes.filter((f) => f.type === type).length + 1;
+    const fringe: Fringe = {
+      id: nextId(this.fringes), name: `${type === "quay" ? "Quay" : "Beach"} #${number}`,
+      type, from: course.from, to: course.to, via: course.via,
+      width: this.style.streetWidth, labelPos: 0.5,
+    };
+    this.fringes.push(fringe);
+    return fringe;
+  }
+
   delete(ref: ObjectRef): void {
     const { kind, id } = ref;
     if (kind === "street" || kind === "square" || kind === "basin" || kind === "sea") {
       this.deleteStreet(id);
     }
+    else if (kind === "fringe") this.fringes = this.fringes.filter((f) => f.id !== id);
     else if (kind === "landmark") this.landmarks = this.landmarks.filter((l) => l.id !== id);
     else if (kind === "park") this.parks = this.parks.filter((p) => p.id !== id);
     else if (kind === "building") this.buildings = this.buildings.filter((b) => b.id !== id);
     else this.districts = this.districts.filter((d) => d.id !== id);
   }
 
-  /** Remove the street, square or water and the bridges and tunnels others have over it. */
+  /**
+   * Remove the street, square or water, the bridges and tunnels others have
+   * over it, and the fringes with an end on water; fringes running along it
+   * between their ends lose that stretch.
+   */
   deleteStreet(id: number): void {
     this.streets = this.streets.filter((s) => s.id !== id);
     this.squares = this.squares.filter((s) => s.id !== id);
     this.basins = this.basins.filter((s) => s.id !== id);
     this.seas = this.seas.filter((s) => s.id !== id);
+    this.fringes = this.fringes.filter((f) => f.from.water !== id && f.to.water !== id);
+    for (const f of this.fringes) f.via = f.via.filter(([w]) => w !== id);
     for (const r of this.roads()) r.over = r.over.filter((other) => other !== id);
   }
 }

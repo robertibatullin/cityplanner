@@ -1,11 +1,11 @@
 /** Converting maps to and from SVG file text. */
 
-import { fitSea, type Point } from "./geometry";
+import { fitSea, fringeCourse, type Point, shoreRuns } from "./geometry";
 import {
   type Basin, BASIN_SHAPES, type BasinShape, type Building, CityMap, DEFAULT_MAP_HEIGHT,
-  DEFAULT_MAP_WIDTH, type District, isBoxShape, LANDMARK_KINDS, type Landmark, type LandmarkKind,
-  type Park, type Sea, SHAPE_KINDS, type ShapeKind, type Square, STREET_TYPES, type Street,
-  type StreetType,
+  DEFAULT_MAP_WIDTH, type District, type Fringe, FRINGE_TYPES, type FringeType, isBoxShape,
+  isWater, LANDMARK_KINDS, type Landmark, type LandmarkKind, type Park, type Sea, SHAPE_KINDS,
+  type ShapeKind, type ShoreEnd, type Square, STREET_TYPES, type Street, type StreetType,
 } from "./model";
 import { renderMap, styleAttr, SVG_NS } from "./render";
 import { DEFAULT_STYLE, DISTRICT_COLORS, type MapStyle } from "./style";
@@ -58,7 +58,66 @@ export function parseMap(text: string): CityMap {
   map.basins = all("polygon.basin").map(parseBasin).sort((a, b) => a.id - b.id);
   map.seas = all("polygon.sea").map(parseSea).sort((a, b) => a.id - b.id);
   for (const sea of map.seas) fitSea(sea, map.width, map.height);
+  map.fringes = all("g.fringe").map(parseFringe).sort((a, b) => a.id - b.id);
+  const waters = map.roads().filter(isWater);
+  for (const f of map.fringes) {
+    for (const [attr, end] of [["data-from", f.from], ["data-to", f.to]] as const) {
+      const water = waters.find((w) => w.id === end.water);
+      if (!water || end.side > ("curved" in water ? 1 : 0)) malformed(attr, String(end.water));
+    }
+    f.via = f.via.filter(([w]) => waters.some((o) => o.id === w));
+  }
+  // Fringes of older files ran along one water's shoreline: find their course on the merged one.
+  const runs = shoreRuns(waters);
+  for (const f of map.fringes.filter((o) => o.via.length === 0)) {
+    f.via = [[f.from.water, f.from.side]];
+    const course = fringeCourse(f.from, f.to, runs, waters, false);
+    if (course) Object.assign(f, { from: course.from, to: course.to, via: course.via });
+  }
   return map;
+}
+
+/**
+ * Files of an older version keep a fringe's water and side apart from its
+ * ends' positions, and no `via`: left empty here, to be found once the
+ * waters are read.
+ */
+function parseFringe(g: Element): Fringe {
+  const type = g.getAttribute("data-type") as FringeType;
+  if (!FRINGE_TYPES.includes(type)) malformed("data-type", type ?? "");
+  const old = g.hasAttribute("data-water");
+  const end = (attr: string): ShoreEnd => {
+    if (old) {
+      return {
+        water: requiredNumber(g, "data-water"), side: requiredNumber(g, "data-side"),
+        pos: requiredNumber(g, attr),
+      };
+    }
+    const raw = g.getAttribute(attr) ?? "";
+    const [water, side, pos] = raw.split(",").map(Number);
+    const valid = Number.isInteger(water) && Number.isInteger(side) && side >= 0
+      && pos >= 0 && pos <= 1;
+    if (!valid) {
+      malformed(attr, raw);
+    }
+    return { water, side, pos };
+  };
+  const via = old ? [] : (g.getAttribute("data-via") ?? "").split(/\s+/).filter((p) => p !== "")
+    .map((part): [number, number] => {
+      const [w, s] = part.split(",").map(Number);
+      if (!Number.isInteger(w) || !Number.isInteger(s)) malformed("data-via", part);
+      return [w, s];
+    });
+  return {
+    id: requiredNumber(g, "data-id"),
+    name: g.getAttribute("data-name") ?? "",
+    type,
+    from: end("data-from"),
+    to: end("data-to"),
+    via,
+    width: requiredNumber(g, "data-width"),
+    labelPos: optionalNumber(g, "data-label-pos", 0.5),
+  };
 }
 
 function parseStyle(root: Element): MapStyle {

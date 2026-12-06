@@ -3,25 +3,37 @@
 import { type MenuItem, showContextMenu } from "./contextMenu";
 import {
   areaCenter, boundingBox, boxesOverlap, closedCurvePoints, convexPieces, curvePoints,
-  edgeCorners, edgeDistance, findJunctions, fitSea, type Junction, junctionKey, nearestEdgePoint,
-  type Point, pointInPolygon, projectOnStreet, resizeBox, rotatePoint, seaOutline, shapeBox,
-  shapeFits, shapeOutline, sharedAreas, streetCenter, wetPairs,
+  edgeCorners, edgeDistance, findJunctions, fitSea, fringeCourse, fringeLabelLine, fringeShores,
+  type Junction, junctionKey, nearestEdgePoint, pathLength, type Point, pointInPolygon,
+  pointOnPath, projectOnPath, projectOnStreet, resizeBox, roadSides, rotatePoint, seaOutline,
+  shapeBox, shapeFits, shapeOutline, sharedAreas, type ShoreRun, shorePoint, shoreRuns,
+  streetCenter, wetPairs,
 } from "./geometry";
 import {
-  type BasinShape, type Building, CityMap, type District, fixedJunction, isBoxShape, isWater,
+  type BasinShape, type Building, CityMap, type District, fixedJunction, type FringeType,
+  isBoxShape, isWater,
   LANDMARK_KINDS, LANDMARK_LABEL_OFFSET, LANDMARK_LABEL_RANGE, type LandmarkKind, type Layers,
   type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, pairKey, possibleLayers,
-  type Road,
-  setUpperStreet, type ShapeKind, type Square, type SquareType, type Street, upperIn,
+  type Road, type ShoreEnd,
+  setUpperStreet, type ShapeKind, type Square, type SquareType, upperIn,
   type UpperOf, upperStreet, validLayers, wayLevels, wayName, type WaterwayType,
 } from "./model";
 import { pointsAttr, renderMap, svgEl } from "./render";
 import { DISTRICT_COLORS, type MapStyle } from "./style";
 
-/** street: a straight street; curve: a curved street; waterway: a canal or river. */
+/**
+ * street: a straight street; curve: a curved street; waterway: a canal or
+ * river; fringe: a quay or beach.
+ */
 export type Tool =
   | "select" | "street" | "curve" | "railway" | "landmark" | "park" | "district" | "building"
-  | "square" | "waterway" | "basin" | "sea";
+  | "square" | "waterway" | "basin" | "sea" | "fringe";
+
+/** A point of a shoreline, as a shoreline end and on the map. */
+interface ShorePoint {
+  end: ShoreEnd;
+  point: Point;
+}
 
 /** Buildings may not overlap buildings, nor squares squares. */
 export const CLASH_MESSAGES = {
@@ -88,6 +100,8 @@ export class Editor {
   shapeKind: BasinShape = "rectangle";
   /** Kind of waterway the waterway tool draws. */
   waterwayType: WaterwayType = "river";
+  /** Type of fringe the fringe tool draws. */
+  fringeType: FringeType = "quay";
   selection: Selection = null;
   /** Called after every change of the map, the tool or the drawing state. */
   onChange: () => void = () => {};
@@ -108,6 +122,8 @@ export class Editor {
   private drag: Drag | null = null;
   /** The junctions of the map as drawn. */
   private junctions: Junction[] = [];
+  /** The runs of the merged shorelines of the map as drawn (see shoreRuns). */
+  private runs: ShoreRun[] = [];
   /** Pairs of ways meeting in water there (see wetPairs). */
   private wet = new Set<string>();
   /** How a pair of ways meets on the map as drawn (see upperStreet). */
@@ -218,6 +234,13 @@ export class Editor {
       this.preview?.setAttribute("points", pointsAttr([...outline, outline[0]]));
       return;
     }
+    if (this.currentTool === "fringe" && points.length === 2) {
+      // Along the shoreline, if the mouse is at the same one as the first end.
+      const [start, end] = points.map((p) => this.shorePointAt(p));
+      const course = start && end && this.fringeCourse(start.end, end.end, false);
+      this.preview?.setAttribute("points", pointsAttr(course ? course.line : points));
+      return;
+    }
     if (this.seaShoreDone && points.length > this.pending.length) {
       const outline = seaOutline(this.seaOf(this.pending, points[points.length - 1]));
       this.preview?.setAttribute("points", pointsAttr([...outline, outline[0]]));
@@ -255,6 +278,7 @@ export class Editor {
    */
   private addJunctionAreas(): void {
     this.junctions = findJunctions(this.map.roads());
+    this.runs = shoreRuns(this.map.roads().filter(isWater));
     this.wet = wetPairs(this.junctions);
     const areas = this.junctions
       .filter((j) => j.pairs.some(([a, b]) => !fixedJunction(a, b)))
@@ -287,8 +311,10 @@ export class Editor {
       return;
     }
     const points = this.controlPoints(sel);
+    // A fringe has no centre: it moves with its shoreline.
+    const center = sel.kind === "fringe" ? -1 : points.length - 1;
     points.forEach(([x, y], i) => this.svg.append(svgEl(document, "circle", {
-      class: i === points.length - 1 ? "handle center" : "handle",
+      class: i === center ? "handle center" : "handle",
       "data-handle": String(i), cx: x, cy: y, r: HANDLE_RADIUS,
     })));
   }
@@ -356,6 +382,60 @@ export class Editor {
     if (last && Math.hypot(x - last[0], y - last[1]) < MIN_STREET_LENGTH) return;
     this.pending.push([x, y]);
     this.redraw();
+  }
+
+  /**
+   * The shoreline point nearest to p, within EDGE_SNAP of it, where the
+   * shoreline shows: not where other water covers it. Null if none.
+   */
+  private shorePointAt([x, y]: Point): ShorePoint | null {
+    let best: ShorePoint | null = null;
+    let bestDist = EDGE_SNAP;
+    for (const run of this.runs) {
+      const point = pointOnPath(run.line, projectOnPath(run.line, x, y));
+      const d = Math.hypot(point[0] - x, point[1] - y);
+      if (d >= bestDist) continue;
+      const line = roadSides(this.map.getRoad(run.water)!)[run.side];
+      const pos = projectOnPath(line, ...point);
+      best = { end: { water: run.water, side: run.side, pos }, point };
+      bestDist = d;
+    }
+    return best;
+  }
+
+  /**
+   * The course of a fringe from shoreline end a to b (see
+   * geometry.fringeCourse), at least MIN_STREET_LENGTH long.
+   */
+  private fringeCourse(a: ShoreEnd, b: ShoreEnd, keepOrder: boolean, via?: [number, number][]):
+    ReturnType<typeof fringeCourse> {
+    const waters = this.map.roads().filter(isWater);
+    const course = fringeCourse(a, b, this.runs, waters, keepOrder, via);
+    return course && pathLength(course.line) >= MIN_STREET_LENGTH ? course : null;
+  }
+
+  /**
+   * Handle a click of the fringe tool: the first click places one end of the
+   * quay or beach at the nearest shoreline point, the second the other end,
+   * on the same merged shoreline; around a closed one the fringe runs
+   * clockwise on screen from the first end to the second. Clicks off a
+   * shoreline, and a second click on another shoreline, are ignored.
+   */
+  fringeClick(x: number, y: number): void {
+    const hit = this.shorePointAt([x, y]);
+    if (!hit) return;
+    if (this.pending.length === 0) {
+      this.pending = [hit.point];
+      this.redraw();
+      return;
+    }
+    const start = this.shorePointAt(this.pending[0]);
+    const course = start && this.fringeCourse(start.end, hit.end, false);
+    if (!course) return;
+    this.saveUndo();
+    this.map.addFringe(this.fringeType, course);
+    this.pending = [];
+    this.changed();
   }
 
   /** Place a landmark of the current kind at (x, y). */
@@ -492,6 +572,7 @@ export class Editor {
     if (this.drawsLine) this.streetClick(...p);
     else if (this.currentTool === "landmark") this.placeLandmark(...p);
     else if (this.currentTool === "sea") this.seaClick(...p);
+    else if (this.currentTool === "fringe") this.fringeClick(...p);
     else if (this.drawsCurve) this.curveClick(...p);
     else if (this.drawsBox) this.boxClick(...p);
     else this.polygonClick(...p);
@@ -609,9 +690,14 @@ export class Editor {
    * building, square or basin its vertices or box corners and centre, a sea
    * its shoreline's control points and centre, a landmark its position. The
    * last point moves the whole object; the others reshape it, or rotate it
-   * around the last one.
+   * around the last one. A fringe has only its ends, on its shoreline.
    */
   controlPoints(ref: ObjectRef): Point[] {
+    if (ref.kind === "fringe") {
+      const f = this.map.get("fringe", ref.id)!;
+      const waters = this.map.roads().filter(isWater);
+      return [shorePoint(f.from, waters), shorePoint(f.to, waters)];
+    }
     if (ref.kind === "street") {
       const s = this.map.get("street", ref.id)!;
       return [...s.points, streetCenter(s)];
@@ -628,17 +714,37 @@ export class Editor {
    * Move control point `index` of the object by the mouse travel from-to.
    * One step of a drag: the drag saves the undo state once, at its start.
    * A box corner resizes the box around its centre. The ends of a sea's
-   * shoreline slide along the canvas edge. Returns false if refused: a
+   * shoreline slide along the canvas edge, the ends of a fringe along its
+   * shoreline, to the point nearest the mouse. Returns false if refused: a
    * street's control point may not come too close to the next one, a box
    * side may not get shorter than MIN_STREET_LENGTH nor a capsule or D-shape
    * too narrow (see shapeFits), a building or square may not overlap another
-   * of its kind, and a sea, bound to the canvas edge, does not move whole.
+   * of its kind, a fringe may not get shorter than MIN_STREET_LENGTH, and a
+   * sea, bound to the canvas edge, does not move whole.
    */
   moveControlPoint(ref: ObjectRef, index: number, from: Point, to: Point): boolean {
     const dx = to[0] - from[0];
     const dy = to[1] - from[1];
     const whole = index === this.controlPoints(ref).length - 1;
-    if (ref.kind === "sea") {
+    if (ref.kind === "fringe") {
+      const f = this.map.get("fringe", ref.id)!;
+      const hit = this.shorePointAt(to);
+      if (!hit) return false;
+      const { water, side } = hit.end;
+      // It runs on along the shorelines it ran along, and that of the end moved.
+      const via: [number, number][] = [...f.via, [water, side]];
+      const [a, b] = index === 0 ? [hit.end, f.to] : [f.from, hit.end];
+      const course = this.fringeCourse(a, b, true, via);
+      if (course) {
+        Object.assign(f, { from: course.from, to: course.to, via: course.via });
+      } else if (f.via.some(([w, s]) => w === water && s === side)) {
+        // Broken by water added across it: it stays broken.
+        if (index === 0) f.from = hit.end;
+        else f.to = hit.end;
+      } else {
+        return false;
+      }
+    } else if (ref.kind === "sea") {
       if (whole) return false;
       const sea = this.map.get("sea", ref.id)!;
       sea.points = sea.points.map(([x, y], i): Point => (i === index ? [x + dx, y + dy] : [x, y]));
@@ -687,13 +793,14 @@ export class Editor {
    * Rotate the object around its centre (its last control point) by the
    * angle the mouse travel from-to turns control point `index` by. A moved
    * area label turns with it. One step of a drag. Returns false if refused:
-   * the centre does not rotate, nor does a landmark or a sea, and a building
-   * or square may not overlap another of its kind. A building's landmark icon
-   * stays upright.
+   * the centre does not rotate, nor does a landmark, a sea or a fringe, and
+   * a building or square may not overlap another of its kind. A building's
+   * landmark icon stays upright.
    */
   rotateControlPoint(ref: ObjectRef, index: number, from: Point, to: Point): boolean {
     const points = this.controlPoints(ref);
-    if (ref.kind === "landmark" || ref.kind === "sea" || index === points.length - 1) return false;
+    if (ref.kind === "landmark" || ref.kind === "sea" || ref.kind === "fringe"
+      || index === points.length - 1) return false;
     const center = points[points.length - 1];
     const [cx, cy] = center;
     if (Math.hypot(from[0] - cx, from[1] - cy) < 1 || Math.hypot(to[0] - cx, to[1] - cy) < 1) {
@@ -716,14 +823,20 @@ export class Editor {
   }
 
   /**
-   * Move the object's label to (x, y): a street label to the nearest point of
-   * the street, a landmark label no farther than LANDMARK_LABEL_RANGE from it.
-   * One step of a drag: the drag saves the undo state once, at its start.
+   * Move the object's label to (x, y): a street's or fringe's label to the
+   * nearest point of it, a landmark label no farther than
+   * LANDMARK_LABEL_RANGE from it. One step of a drag: the drag saves the
+   * undo state once, at its start.
    */
   moveLabel(ref: ObjectRef, x: number, y: number): void {
     if (ref.kind === "street") {
       const s = this.map.get("street", ref.id)!;
       s.labelPos = projectOnStreet(s, x, y);
+    } else if (ref.kind === "fringe") {
+      const f = this.map.get("fringe", ref.id)!;
+      const waters = this.map.roads().filter(isWater);
+      const line = fringeLabelLine(f, fringeShores(f, this.runs, waters), waters);
+      f.labelPos = projectOnPath(line, x, y);
     } else if (ref.kind === "landmark") {
       const l = this.map.get("landmark", ref.id)!;
       const scale = Math.min(1, LANDMARK_LABEL_RANGE / (Math.hypot(x - l.x, y - l.y) || 1));
@@ -793,12 +906,14 @@ export class Editor {
 
   private objectMenu(ref: ObjectRef): MenuItem[] {
     const street = ref.kind === "street" ? this.map.get("street", ref.id)! : null;
+    const fringe = ref.kind === "fringe" ? this.map.get("fringe", ref.id)! : null;
     const special = street && (street.type === "railway" || isWater(street));
-    const what = special ? street.type : ref.kind;
+    const what = special ? street.type : fringe ? fringe.type : ref.kind;
     const del: MenuItem = { label: `Delete ${what}`, action: () => this.deleteSelected() };
     if (street?.type === "railway") return [del];
-    if (street && isWater(street)) {
-      return [{ label: "Set width…", action: () => this.askStreetWidth(street) }, del];
+    const banded = fringe ?? (street && isWater(street) ? street : null);
+    if (banded) {
+      return [{ label: "Set width…", action: () => this.askStreetWidth(banded) }, del];
     }
     const road = street ?? (ref.kind === "square" ? this.map.get("square", ref.id)! : null);
     if (road) {
@@ -922,8 +1037,9 @@ export class Editor {
     this.changed();
   }
 
-  private askStreetWidth(street: Street): void {
-    const answer = window.prompt("Street width (px):", String(street.width));
+  /** Ask the width of a street, railway, waterway or fringe. */
+  private askStreetWidth(street: { width: number }): void {
+    const answer = window.prompt("Width (px):", String(street.width));
     if (answer === null) return;
     const width = Number(answer);
     if (!Number.isFinite(width) || width < 1 || width > 1000) {
@@ -939,7 +1055,7 @@ export class Editor {
     this.changed();
   }
 
-  setStreetWidth(street: Street, width: number): void {
+  setStreetWidth(street: { width: number }, width: number): void {
     this.saveUndo();
     street.width = width;
     this.changed();
@@ -1008,10 +1124,11 @@ export class Editor {
     return sel.kind === "label" ? { kind: sel.of, id: sel.id } : sel;
   }
 
-  /** A sea, bound to the canvas edge, is not copied. */
+  /** A sea, bound to the canvas edge, is not copied, nor a fringe, bound to its shoreline. */
   get canCopy(): boolean {
     const ref = this.selectedObject();
-    return this.currentTool === "select" && ref !== null && ref.kind !== "sea";
+    return this.currentTool === "select" && ref !== null && ref.kind !== "sea"
+      && ref.kind !== "fringe";
   }
 
   get canPaste(): boolean {

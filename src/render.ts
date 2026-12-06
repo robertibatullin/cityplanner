@@ -2,9 +2,9 @@
  * Builds the SVG picture of a map. The same element tree is shown in the
  * editor and written to the file, so the screen and the file always match.
  *
- * Layers, bottom to top: land, districts, parks, water, street and square
- * fills, street and square side lines, shorelines, railways, tunnels,
- * buildings, landmarks, labels. Streets and squares are split into fills and
+ * Layers, bottom to top: land, districts, parks, water, fringes (quays and
+ * beaches), street and square fills, street and square side lines,
+ * shorelines, railways, tunnels, buildings, landmarks, labels. Streets and squares are split into fills and
  * side lines so that no fill covers another street's side lines. Pedestrian
  * fills lie under the others: a crossing of an auto and a pedestrian street is
  * auto. All labels are on top, street and waterway labels last.
@@ -16,26 +16,33 @@
  * water, it is not filled (a mask cuts the water out of its fill) and its
  * sides are drawn dashed.
  *
+ * A fringe lies in its water's layer: a street passing over the water passes
+ * over its quays and beaches too, a street under it goes under them. A street
+ * that meets a quay but not the water it runs along crosses it: the street's sides are
+ * hidden on the quay, and the street's fill covers the quay's border.
+ *
  * Each object's main shape holds its model values in data-* attributes (read
  * back by svgio.parseMap): <g class="street"> (railways and waterways too),
  * <g class="landmark">, <polygon class="park">, <polygon class="district">,
  * <polygon class="building">, <polygon class="square">,
- * <polygon class="basin">, <polygon class="sea">.
+ * <polygon class="basin">, <polygon class="sea">, <g class="fringe">.
  * Every shape and label of an object carries data-<kind> with the object's
  * id; the main shape comes first. The map style is kept in data-* attributes
  * of the root <svg>.
  */
 
 import {
-  areaCenter, boundingBox, boxesOverlap, curvedLabelPlacement, findJunctions,
+  areaCenter, type Band, bandOutline, bandPieces, boundingBox, boxesOverlap,
+  type CurvedLabelPlacement,
+  curvedLabelPlacement, findJunctions, fringeBands, fringeLabelLine, fringeShores, shoreRuns,
   junctionAreas, wetPairs,
-  labelPlacement, type Point, polygonCenter, polylineOutside, roadOutline, roadPieces, roadSides,
-  seaOutline, shapeOutline, sharedParts, streetOutline, streetPath,
+  labelPlacement, pathLabelPlacement, type Point, polygonCenter, polylineOutside, roadOutline,
+  roadPieces, roadSides, seaOutline, shapeOutline, sharedParts, streetOutline, streetPath,
 } from "./geometry";
 import {
-  type Basin, type BasinShape, type Building, type CityMap, type District, isSquare, isWater,
-  type Landmark, type LandmarkKind, pairKey, type Park, type Road, roadKind, type Sea,
-  type Square, type Street, type UpperOf, upperStreet,
+  type Basin, type BasinShape, type Building, type CityMap, type District, type Fringe, isSquare,
+  isWater, type Landmark, type LandmarkKind, pairKey, type Park, type Road, roadKind, type Sea,
+  type ShoreEnd, type Square, type Street, type UpperOf, upperStreet,
 } from "./model";
 import {
   DISTRICT_COLORS, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING, DISTRICT_STROKE_WIDTH,
@@ -97,12 +104,28 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
   }));
 
   const wet = wetPairs(findJunctions(map.roads()));
-  const { hiders, patches, tunnels } = streetOverlaps(map.roads(),
-    (a, b) => upperStreet(a, b, wet.has(pairKey(a, b))));
+  const upper: UpperOf = (a, b) => upperStreet(a, b, wet.has(pairKey(a, b)));
+  const { hiders, patches, tunnels } = streetOverlaps(map.roads(), upper);
+  const waters = map.roads().filter(isWater);
+  // Streets and squares, not railways nor water.
+  const roads = map.roads().filter((r) => r.type !== "railway" && !isWater(r));
+  const runs = shoreRuns(waters);
+  const shores = new Map(map.fringes.map((f) => [f.id, fringeShores(f, runs, waters)]));
+  const bands = fringeBands(map.fringes.map((f) => ({ fringe: f, shores: shores.get(f.id)! })));
+  hideUnderQuays(map, bands, roads, hiders, upper);
+  const bridges = quayBridges(map, bands, waters, hiders);
+  // Per id of water, the outlines of the quays along it: over a street in a tunnel under it.
+  const quays = new Map<number, Point[][]>();
+  for (const f of map.fringes.filter((q) => q.type === "quay")) {
+    for (const [w] of f.via) {
+      quays.set(w, [...(quays.get(w) ?? []), ...bands.get(f.id)!.map(bandOutline)]);
+    }
+  }
 
   const defs = svgEl(doc, "defs");
   const districts = svgEl(doc, "g", { class: "districts" });
   const water = svgEl(doc, "g", { class: "water" });
+  const fringes = svgEl(doc, "g", { class: "fringes" });
   const parks = svgEl(doc, "g", { class: "parks" });
   const buildings = svgEl(doc, "g", { class: "buildings" });
   const fills = svgEl(doc, "g", { class: "fills" });
@@ -132,7 +155,6 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
   for (const q of map.squares) {
     labels.append(renderAreaLabel(doc, "square", q, st.fontSize, st.labelColor));
   }
-  const waters = map.roads().filter(isWater);
   for (const w of waters) {
     water.append(renderWater(doc, w, st));
     shorelines.append(...renderRoadSides(doc, w, hiders.get(w.id)!, st));
@@ -140,8 +162,10 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
       labels.append(renderAreaLabel(doc, roadKind(w), w, st.fontSize, st.waterStroke));
     }
   }
+  for (const f of map.fringes) {
+    fringes.append(renderFringe(doc, f, bands.get(f.id)!, bridges.get(f.id) ?? [], st));
+  }
   // Pedestrian fills first, under the auto ones.
-  const roads = map.roads().filter((r) => r.type !== "railway" && !isWater(r));
   for (const r of [...roads.filter((r) => r.type === "pedestrian"),
     ...roads.filter((r) => r.type === "auto")]) {
     if (isSquare(r)) {
@@ -150,7 +174,9 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
       const fill = renderStreetFill(doc, r as Street, st);
       // A street in a tunnel is not filled under the water over it.
       const tunnel = tunnels.get(r.id);
-      if (tunnel) fill.lastElementChild!.setAttribute("mask", tunnelMask(doc, defs, r, tunnel));
+      if (tunnel) {
+        fill.lastElementChild!.setAttribute("mask", tunnelMask(doc, defs, r, tunnel, quays));
+      }
       fills.append(fill);
     }
   }
@@ -174,10 +200,66 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
     labels.append(renderStreetLabel(doc, defs, s,
       isWater(s) ? st.waterStroke : st.labelColor, st));
   }
+  for (const f of map.fringes) {
+    const line = fringeLabelLine(f, shores.get(f.id)!, waters);
+    const lp = pathLabelPlacement(line, f, st.fontSize);
+    const color = f.type === "beach" ? st.beachStroke : st.labelColor;
+    labels.append(renderPathLabel(doc, defs, "fringe", f.id, f.name, lp, color, st));
+  }
   if (defs.childElementCount > 0) svg.append(defs);
-  svg.append(districts, parks, water, fills, sides, shorelines, railways, tunnelSides, buildings,
-    landmarks, labels);
+  svg.append(districts, parks, water, fringes, fills, sides, shorelines, railways, tunnelSides,
+    buildings, landmarks, labels);
   return svg;
+}
+
+/**
+ * Where quays pass over water other than that they run along, by a bridge:
+ * per id of quay, the runs of its shoreline side over that water, drawn as a
+ * bridge's side. The water's shorelines are hidden under the quay.
+ */
+function quayBridges(
+  map: CityMap, bands: Map<number, Band[]>, waters: Road[], hiders: Map<number, Point[][]>,
+): Map<number, Point[][]> {
+  const bridges = new Map<number, Point[][]>();
+  for (const f of map.fringes.filter((q) => q.type === "quay")) {
+    const pieces = bands.get(f.id)!.flatMap(bandPieces);
+    if (pieces.length === 0) continue;
+    const box = boundingBox(pieces.flat());
+    const lines: Point[][] = [];
+    for (const w of waters) {
+      if (f.via.some(([id]) => id === w.id) || !boxesOverlap(box, boundingBox(roadOutline(w)))) {
+        continue;
+      }
+      const under = roadPieces(w);
+      const over = bands.get(f.id)!.flatMap(([shore]) => polylineOutside(shore, under, true));
+      if (over.length === 0) continue;
+      lines.push(...over);
+      hiders.get(w.id)!.push(...pieces);
+    }
+    bridges.set(f.id, lines);
+  }
+  return bridges;
+}
+
+/**
+ * Hide the sides of streets and squares where they meet a quay, unless they
+ * pass over water the quay runs along: then they pass over the quay too.
+ */
+function hideUnderQuays(
+  map: CityMap, bands: Map<number, Band[]>, roads: Road[], hiders: Map<number, Point[][]>,
+  upper: UpperOf,
+): void {
+  for (const f of map.fringes.filter((q) => q.type === "quay")) {
+    const pieces = bands.get(f.id)!.flatMap(bandPieces);
+    if (pieces.length === 0) continue;
+    const waters = f.via.map(([w]) => map.getRoad(w)).filter((w): w is Road => w !== undefined);
+    const box = boundingBox(pieces.flat());
+    for (const r of roads) {
+      if (!boxesOverlap(box, boundingBox(roadOutline(r)))) continue;
+      const over = waters.some((w) => upper(r, w) === r.id && junctionAreas(r, w).length > 0);
+      if (!over) hiders.get(r.id)!.push(...pieces);
+    }
+  }
 }
 
 /** Attribute every shape of a street, square or water carries its id in. */
@@ -251,17 +333,22 @@ function streetFill(s: Road, st: MapStyle): string {
 }
 
 /**
- * A mask that hides a street's fill under the water of its tunnel, so that
- * the water, and anything over the water, shows there.
+ * A mask that hides a street's fill under the water of its tunnel and that
+ * water's quays (quays: outlines per id of water), so that the water, and
+ * anything over the water, shows there.
  */
-function tunnelMask(doc: Document, defs: SVGDefsElement, r: Road, tunnel: Tunnel): string {
+function tunnelMask(
+  doc: Document, defs: SVGDefsElement, r: Road, tunnel: Tunnel, quays: Map<number, Point[][]>,
+): string {
   const id = `tunnel-mask-${r.id}`;
   const [x1, y1, x2, y2] = boundingBox(roadOutline(r));
   const box = { x: x1 - 1, y: y1 - 1, width: x2 - x1 + 2, height: y2 - y1 + 2 };
   const mask = svgEl(doc, "mask", { id, maskUnits: "userSpaceOnUse", ...box });
   mask.append(svgEl(doc, "rect", { ...box, fill: "white" }));
   for (const w of tunnel.waters) {
-    mask.append(svgEl(doc, "polygon", { points: pointsAttr(roadOutline(w)), fill: "black" }));
+    for (const outline of [roadOutline(w), ...(quays.get(w.id) ?? [])]) {
+      mask.append(svgEl(doc, "polygon", { points: pointsAttr(outline), fill: "black" }));
+    }
   }
   defs.append(mask);
   return `url(#${id})`;
@@ -307,6 +394,63 @@ function renderWater(doc: Document, w: Road, st: MapStyle): SVGElement {
   const attrs = shapedAttrs("basin", basin);
   if (basin.over.length > 0) attrs["data-over"] = basin.over.join(" ");
   return svgEl(doc, "polygon", { ...attrs, ...paint });
+}
+
+/**
+ * A shoreline end as "water,side,pos": the position finer than fmt, as a
+ * shoreline may be long.
+ */
+function shoreEndAttr({ water, side, pos }: ShoreEnd): string {
+  return `${water},${side},${Math.round(pos * 1e6) / 1e6}`;
+}
+
+/**
+ * A quay or beach: its main shape, an invisible outline of all its bands to
+ * click and mark it by; then, per band of it (see geometry.fringeBands), its
+ * fill and its outer border. Its inner border is the shoreline, drawn with
+ * the water's; where a quay passes over other water by a bridge (`bridges`),
+ * it is drawn as the bridge's side.
+ */
+function renderFringe(
+  doc: Document, f: Fringe, bands: Band[], bridges: Point[][], st: MapStyle,
+): SVGGElement {
+  const g = svgEl(doc, "g", {
+    class: "fringe",
+    "data-id": String(f.id),
+    "data-name": f.name,
+    "data-type": f.type,
+    "data-from": shoreEndAttr(f.from),
+    "data-to": shoreEndAttr(f.to),
+    "data-via": f.via.map(([w, s]) => `${w},${s}`).join(" "),
+    "data-width": f.width,
+    "data-label-pos": f.labelPos,
+  });
+  const id = String(f.id);
+  g.append(svgEl(doc, "path", {
+    class: "hit", "data-fringe": id,
+    d: bands.map((band) => `${pathData(bandOutline(band))}Z`).join(""),
+    fill: "none", stroke: "none",
+  }));
+  const quay = f.type === "quay";
+  for (const band of bands) {
+    g.append(
+      svgEl(doc, "polygon", {
+        "data-fringe": id, points: pointsAttr(bandOutline(band)),
+        fill: quay ? st.streetFill : st.beachFill, stroke: "none",
+      }),
+      svgEl(doc, "polyline", {
+        "data-fringe": id, points: pointsAttr(band[1]), fill: "none",
+        stroke: quay ? st.streetStroke : st.beachStroke, "stroke-width": STREET_STROKE_WIDTH,
+      }),
+    );
+  }
+  for (const line of bridges) {
+    g.append(svgEl(doc, "polyline", {
+      "data-fringe": id, points: pointsAttr(line), fill: "none",
+      stroke: st.streetStroke, "stroke-width": STREET_STROKE_WIDTH,
+    }));
+  }
+  return g;
 }
 
 /** The street's main shape, holding its model values. */
@@ -413,14 +557,22 @@ function renderStreetLabel(
     text.setAttribute("transform", `rotate(${fmt(lp.angle)} ${fmt(lp.x)} ${fmt(lp.y)})`);
     return text;
   }
-  const lp = curvedLabelPlacement(s, st.fontSize);
-  const pathId = `street-label-path-${s.id}`;
+  return renderPathLabel(doc, defs, "street", s.id, s.name,
+    curvedLabelPlacement(s, st.fontSize), color, st);
+}
+
+/** A label bent along a line, of a curved street or a fringe. */
+function renderPathLabel(
+  doc: Document, defs: SVGDefsElement, kind: string, id: number, name: string,
+  lp: CurvedLabelPlacement, color: string, st: MapStyle,
+): SVGTextElement {
+  const pathId = `${kind}-label-path-${id}`;
   defs.append(svgEl(doc, "path", { id: pathId, d: pathData(lp.path) }));
-  const text = renderLabel(doc, "street", s.id, "", 0, 0, st.fontSize, color);
+  const text = renderLabel(doc, kind, id, "", 0, 0, st.fontSize, color);
   text.removeAttribute("x");
   text.removeAttribute("y");
   const textPath = svgEl(doc, "textPath", { href: `#${pathId}`, startOffset: `${fmt(lp.pos * 100)}%` });
-  textPath.textContent = s.name;
+  textPath.textContent = name;
   text.append(textPath);
   return text;
 }

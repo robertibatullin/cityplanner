@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeContextMenu } from "../src/contextMenu";
 import { Editor, PASTE_OFFSET } from "../src/editor";
-import { findJunctions } from "../src/geometry";
-import { CityMap, LANDMARK_LABEL_RANGE, upperStreet } from "../src/model";
+import { findJunctions, fringeShores, shoreRuns } from "../src/geometry";
+import { CityMap, isWater, LANDMARK_LABEL_RANGE, type ShoreEnd, upperStreet } from "../src/model";
 import { DEFAULT_STYLE, DISTRICT_COLORS } from "../src/style";
 
 let host: HTMLElement;
@@ -1021,5 +1021,89 @@ describe("Water", () => {
     menuButtons()[3].click();
     expect(editor.map.getRoad(2)!.over).toEqual([1]);
     expect(host.querySelectorAll(`g.tunnels [data-street="1"]`)).toHaveLength(2);
+  });
+});
+
+describe("Shoreline fringes", () => {
+  /** A basin of the corners, drawn by the map: its shoreline 800 long. */
+  function basin(corners: [number, number][]) {
+    const b = editor.map.addBasin("polygon", corners);
+    editor.tool = "fringe";
+    return b;
+  }
+
+  /** A shoreline end, its position rounded. */
+  const rounded = ({ water, side, pos }: ShoreEnd) => ({ water, side, pos: Math.round(pos * 1e6) / 1e6 });
+
+  it("draws a quay by two clicks on one shoreline, clockwise around a basin", () => {
+    basin([[100, 100], [300, 100], [300, 300], [100, 300]]);
+    editor.fringeClick(200, 50); // too far from the shoreline
+    expect(editor.pending).toEqual([]);
+    editor.fringeClick(200, 95);
+    expect(editor.pending).toEqual([[200, 100]]);
+    editor.fringeClick(303, 200);
+    const [f] = editor.map.fringes;
+    expect({ ...f, from: rounded(f.from), to: rounded(f.to) }).toEqual({
+      id: 1, name: "Quay #1", type: "quay",
+      // Kept with land on its right: counterclockwise around the basin.
+      from: { water: 1, side: 0, pos: 0.375 }, to: { water: 1, side: 0, pos: 0.125 },
+      via: [[1, 0]], width: DEFAULT_STYLE.streetWidth, labelPos: 0.5,
+    });
+    expect(host.querySelector("text.label[data-fringe]")?.textContent).toBe("Quay #1");
+  });
+
+  it("runs clockwise on screen also around a basin drawn the other way", () => {
+    basin([[100, 100], [100, 300], [300, 300], [300, 100]]);
+    editor.fringeType = "beach";
+    editor.fringeClick(200, 100);
+    editor.fringeClick(300, 200);
+    const f = editor.map.fringes[0];
+    const waters = editor.map.roads().filter(isWater);
+    const [shore] = fringeShores(f, shoreRuns(waters), waters);
+    expect(f.type).toBe("beach");
+    expect(shore.some(([x, y]) => x === 300 && y === 100)).toBe(true); // the corner between
+    expect(shore).toHaveLength(3);
+  });
+
+  it("draws along a shoreline merged of two waters, not across to another", () => {
+    editor.map.addWaterway("canal", [[0, 200], [300, 200]]);
+    basin([[250, 100], [400, 100], [400, 300], [250, 300]]);
+    editor.map.addWaterway("canal", [[600, 0], [600, 400]]);
+    editor.tool = "fringe";
+    editor.fringeClick(100, 210); // the first canal's lower bank
+    editor.fringeClick(590, 200); // the other canal: not connected
+    expect(editor.map.fringes).toEqual([]);
+    editor.fringeClick(250, 260); // the basin's left side, below the first canal
+    expect(editor.map.fringes[0].via).toEqual([[1, 0], [2, 0]]);
+    expect(host.querySelectorAll("g.fringe polygon")).toHaveLength(1);
+  });
+
+  it("follows its water, slides its ends along the shoreline, and is not rotated", () => {
+    const b = basin([[100, 100], [300, 100], [300, 300], [100, 300]]);
+    editor.fringeClick(200, 100);
+    editor.fringeClick(300, 200);
+    const ref = { kind: "fringe", id: 1 } as const;
+    const points = () => editor.controlPoints(ref).map((p) => p.map(Math.round));
+    editor.moveControlPoint({ kind: "basin", id: b.id }, 4, [0, 0], [10, 20]);
+    expect(points()).toEqual([[310, 220], [210, 120]]);
+    expect(editor.moveControlPoint(ref, 0, [310, 220], [250, 330])).toBe(true);
+    expect(points()[0]).toEqual([250, 320]);
+    expect(editor.moveControlPoint(ref, 0, [250, 320], [250, 500])).toBe(false); // off the shoreline
+    expect(editor.rotateControlPoint(ref, 0, [210, 120], [210, 0])).toBe(false);
+  });
+
+  it("has a menu to set its width and delete it", () => {
+    basin([[100, 100], [300, 100], [300, 300], [100, 300]]);
+    editor.fringeClick(200, 100);
+    editor.fringeClick(300, 200);
+    editor.tool = "select";
+    rightClick(host.querySelector("g.fringe path.hit")!);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Set width…", "Delete quay"]);
+    vi.spyOn(window, "prompt").mockReturnValue("35");
+    menuButtons()[0].click();
+    expect(editor.map.fringes[0].width).toBe(35);
+    expect(editor.canCopy).toBe(false);
+    editor.deleteSelected();
+    expect(editor.map.fringes).toEqual([]);
   });
 });

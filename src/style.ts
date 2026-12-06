@@ -16,6 +16,12 @@ export interface MapStyle {
   waterFill: string;
   /** Shorelines, tunnels under water, and water labels. */
   waterStroke: string;
+  /**
+   * Beaches are filled in beachFill and outlined toward the water in
+   * beachStroke; their labels are in beachStroke too.
+   */
+  beachFill: string;
+  beachStroke: string;
   /** Font size of street, landmark and park labels, px. District labels are larger. */
   fontSize: number;
   /** Width of new streets, px. */
@@ -35,6 +41,8 @@ export const DEFAULT_STYLE: MapStyle = {
   buildingFill: "#d6ccb4",
   waterFill: "#b3d7f2",
   waterStroke: "#1f5a96",
+  beachFill: "#fcec8c",
+  beachStroke: "#e3ac1c",
   fontSize: 12,
   streetWidth: 20,
 };

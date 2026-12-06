@@ -4,31 +4,34 @@
 
 # TODOs
 
-Add water bodies. They are represented by 3 primitives: waterway, basin and sea. All are filled with light blue, stroked and labelled by dark blue. The shorelines of all 3 are implemented as a separate object that will share common methods in the future ("add beach", "add queue").
+## Shoreline fringe
 
-## Waterway
+To Draw, add 2 kinds of Shoreline Fringe (hotkey "F"): Quay and Beach.
 
-A waterway (hotkey W) is a river or a canal (selected from a dropdown menu). A canal is a full equivalent of a straight street, and a river a full equivalent of a curved street i.e. a quadratic Bezier polyline. Labelling and dragging behavior is the same as for streets. The default width of a canal is the same as for a street, and of a river, twice as it.
+Their common traits:
 
-Junction and overlap behavior for both waterways:
+* They follow the shoreline and cannot be separately rotated or moved. When the shoreline is moved or rotated or otherwise altered, the fringe follows it.
 
-* Waterway/street and waterway/railway: Bridge (default) or tunnel. A tunnel (for both street and railway) is rendered as a pair of dashed dark blue strokes.
+* They are created by placing 2 endpoints, both belonging to the same shoreline.
 
-* Waterway/waterway: Always a crossing. The shoreline objects should merge, so that later when we implement quays and beaches they would always follow actual shorelines.
+* These endpoints can be moved along the shoreline, and the width can be altered the same way as street/waterway. It can also be renamed and deleted in the same way.
 
-* Waterway/square, park, building, landmark: A waterway lays below.
+* When 2 water objects intersect, the shorelines are not preserved, but recalculated as mergers of both components. A fringe should follow the actual shoreline.
 
-* Waterway/district: A waterway lays above.
+* The fringe is always the same layer as water objects. When e.g. a street crosses a river with a fringe as a bridge, it crosses the fringe as a bridge, too. There is no individual street/fringe junctions.
 
-## Basin
+* When a water object has a fringe, and an overlapping water object is added, the fringe is split into 2 objects, sharing the same name.
 
-Basin is a closed body of water. Drawn like building or square, plus one more shape: a closed curve (find a proper name for it). The latter is drawn like a polygon but vertices serve control points for quadratic Bezier curves.
+## Quay
 
-Junction and overlap behavior: same as waterway. Waterway/basin: always a crossing.
+* A quay is rendered as a street, but only its land-facing border is stroked. The water-facing border is the shoreline, stroked with the shoreline color.
 
-## Sea
+* On width change, only land-facing border moves. The shoreline stays.
 
-A sea is a one-sided shoreline. It is drawn as an unclosed quadratic Bezier polyline. The starting point must belong to a canvas edge. When a point is placed on an another canvas edge, the shoreline is complete. Then one more point is needed to define which part of the canvas will be filled.
+## Beach
 
-Junction and overlap behavior: same as waterway and basin. Sea/waterway and sea/basin: always a crossing. The shoreline objects should merge, so that later when we implement quays and beaches they would always follow actual shorelines.
+* A beach is rendered as a stripe filled with light yellow and stroked with dark yellow. Only its water-facing border is stroked. The land-facing border is the shoreline, stroked with the shoreline color.
 
+* On width change, only water-facing border moves. The shoreline stays.
+
+* The stripe is capped as shown in this image: ![](./temp/sketch_beach_capping.png)

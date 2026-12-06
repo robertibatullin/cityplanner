@@ -4,8 +4,8 @@ import { type MenuItem, showContextMenu } from "./contextMenu";
 import { Editor, type Tool } from "./editor";
 import { canChooseSaveTarget, chooseSaveTarget, downloadFile, openFile, writeFile } from "./files";
 import {
-  BASIN_SHAPES, type BasinShape, CityMap, LANDMARK_KINDS, SHAPE_KINDS, SHAPE_NAMES,
-  type WaterwayType,
+  BASIN_SHAPES, type BasinShape, CityMap, type FringeType, LANDMARK_KINDS, SHAPE_KINDS,
+  SHAPE_NAMES, type WaterwayType,
 } from "./model";
 import type { MapStyle } from "./style";
 import { parseMap, serializeMap } from "./svgio";
@@ -15,7 +15,7 @@ const APP_NAME = "CityPlanner";
 /**
  * Tools chosen by a plain key press (KeyboardEvent.code). L opens a menu of
  * landmark kinds, B and Q menus of building and square shapes, W a menu of
- * waterway types.
+ * waterway types, F a menu of shoreline fringe types.
  */
 const TOOL_KEYS: Record<string, Tool> = {
   Space: "select", KeyS: "street", KeyC: "curve", KeyR: "railway", KeyP: "park", KeyD: "district",
@@ -35,6 +35,8 @@ const COLOR_FIELDS: [keyof MapStyle, string][] = [
   ["buildingFill", "Buildings"],
   ["waterFill", "Water"],
   ["waterStroke", "Shorelines and water labels"],
+  ["beachFill", "Beaches"],
+  ["beachStroke", "Beach sides and labels"],
 ];
 
 interface FormField {
@@ -219,7 +221,25 @@ export class App {
         submenu: this.shapeItems("basin"),
       },
       { label: "Sea", ...tool("sea") },
+      {
+        label: "Shoreline fringe", shortcut: "F", checked: ed.tool === "fringe",
+        submenu: this.fringeItems(),
+      },
     ];
+  }
+
+  /** Choices of the fringe tool: quay or beach. */
+  private fringeItems(): MenuItem[] {
+    const ed = this.editor;
+    const item = (label: string, type: FringeType): MenuItem => ({
+      label,
+      checked: ed.tool === "fringe" && ed.fringeType === type,
+      action: () => {
+        ed.fringeType = type;
+        ed.tool = "fringe";
+      },
+    });
+    return [item("Quay", "quay"), item("Beach", "beach")];
   }
 
   /** Choices of the building, square or basin tool: one per shape. */
@@ -304,6 +324,13 @@ export class App {
           ? "Sea: click on the sea side of the shoreline (Esc to cancel)"
           : "Sea: click more control points; click at the canvas edge to end the shoreline "
             + "(Esc to cancel)";
+      case "fringe": {
+        const what = ed.fringeType === "quay" ? "Quay" : "Beach";
+        return drawing
+          ? `${what}: click the other end on the same shoreline; around a basin it runs `
+            + "clockwise from the first end (Esc to cancel)"
+          : `${what}: click a shoreline at one end`;
+      }
       case "landmark":
         return `Landmark (${ed.landmarkKind}): click to place`;
       case "building":
@@ -349,6 +376,8 @@ export class App {
       showContextMenu(this.mouse.x, this.mouse.y, this.landmarkItems());
     } else if (plain && !e.shiftKey && e.code === "KeyW") {
       showContextMenu(this.mouse.x, this.mouse.y, this.waterwayItems());
+    } else if (plain && !e.shiftKey && e.code === "KeyF") {
+      showContextMenu(this.mouse.x, this.mouse.y, this.fringeItems());
     } else if (plain && !e.shiftKey && (e.code === "KeyB" || e.code === "KeyQ")) {
       const items = this.shapeItems(e.code === "KeyB" ? "building" : "square");
       showContextMenu(this.mouse.x, this.mouse.y, items);

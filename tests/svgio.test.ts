@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { CityMap, setUpperStreet } from "../src/model";
+import { fringeCourse, fringeShores, shoreRuns } from "../src/geometry";
+import { CityMap, type FringeType, isWater, setUpperStreet, type ShoreEnd } from "../src/model";
 import { SVG_NS } from "../src/render";
 import { DEFAULT_STYLE } from "../src/style";
 import { parseMap, serializeMap } from "../src/svgio";
@@ -34,6 +35,105 @@ describe("SVG file format", () => {
     expect(loaded.streets).toEqual(m.streets);
     expect(loaded.basins).toEqual(m.basins);
     expect(loaded.seas).toEqual(m.seas);
+  });
+
+  /** A fringe along the map's merged shorelines from a to b (see geometry.fringeCourse). */
+  function addFringe(m: CityMap, type: FringeType, a: ShoreEnd, b: ShoreEnd) {
+    const waters = m.roads().filter(isWater);
+    return m.addFringe(type, fringeCourse(a, b, shoreRuns(waters), waters, false)!);
+  }
+
+  it("round-trips quays and beaches", () => {
+    const m = new CityMap(900, 600);
+    const river = m.addWaterway("river", [[300, 0], [350, 300], [300, 600]]);
+    const quay = addFringe(m, "quay",
+      { water: river.id, side: 1, pos: 0.123456 }, { water: river.id, side: 1, pos: 0.6 });
+    quay.labelPos = 0.25;
+    const basin = m.addBasin("rectangle", [[500, 100], [600, 100], [600, 200], [500, 200]]);
+    addFringe(m, "beach", { water: basin.id, side: 0, pos: 0.9 }, { water: basin.id, side: 0, pos: 0.2 })
+      .width = 35;
+    const text = serializeMap(m);
+    const loaded = parseMap(text);
+    expect(loaded.fringes).toHaveLength(2);
+    loaded.fringes.forEach((f, i) => {
+      const { from, to } = m.fringes[i];
+      expect(f).toEqual({ ...m.fringes[i], from: { ...from, pos: f.from.pos }, to: { ...to, pos: f.to.pos } });
+      expect(f.from.pos).toBeCloseTo(from.pos, 6);
+      expect(f.to.pos).toBeCloseTo(to.pos, 6);
+    });
+    const doc = new DOMParser().parseFromString(text, "image/svg+xml");
+    const colors = Array.from(doc.querySelectorAll("text.label[data-fringe]"),
+      (el) => el.getAttribute("fill"));
+    expect(colors).toEqual([DEFAULT_STYLE.labelColor, DEFAULT_STYLE.beachStroke]);
+  });
+
+  it("reads fringes of older files, kept along one water", () => {
+    const m = new CityMap(900, 600);
+    const canal = m.addWaterway("canal", [[0, 300], [900, 300]]);
+    const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
+    const g = doc.createElementNS(SVG_NS, "g");
+    // The ends in either order on an open shoreline.
+    for (const [name, value] of Object.entries({
+      class: "fringe", "data-id": "1", "data-name": "Old quay", "data-type": "quay",
+      "data-water": String(canal.id), "data-side": "1", "data-from": "0.8", "data-to": "0.2",
+      "data-width": "20",
+    })) g.setAttribute(name, value);
+    doc.querySelector("g.fringes")!.append(g);
+    const [f] = parseMap(new XMLSerializer().serializeToString(doc)).fringes;
+    expect(f.via).toEqual([[canal.id, 1]]);
+    const waters = [canal];
+    expect(fringeShores(f, shoreRuns(waters), waters)).toHaveLength(1);
+  });
+
+  it("draws a quay broken where water added across it covers its shoreline", () => {
+    const m = new CityMap();
+    const canal = m.addWaterway("canal", [[0, 100], [400, 100]]);
+    const quay = addFringe(m, "quay",
+      { water: canal.id, side: 0, pos: 0 }, { water: canal.id, side: 0, pos: 1 });
+    const doc = () => new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
+    const outer = () => doc().querySelectorAll(`g.fringe polyline[data-fringe="${quay.id}"]`);
+    expect(outer()).toHaveLength(1);
+    m.addWaterway("canal", [[200, 0], [200, 300]]);
+    expect(outer()).toHaveLength(2);
+    // Deleting the water deletes its fringes.
+    m.deleteStreet(canal.id);
+    expect(m.fringes).toEqual([]);
+  });
+
+  it("draws a quay over water added across it by a bridge", () => {
+    const m = new CityMap();
+    // Its quay on the lower bank of the canal, from y = 110 to 130.
+    const canal = m.addWaterway("canal", [[0, 100], [400, 100]]);
+    const quay = addFringe(m, "quay",
+      { water: canal.id, side: 0, pos: 0 }, { water: canal.id, side: 0, pos: 1 });
+    const cross = m.addWaterway("canal", [[200, 0], [200, 300]]); // x from 190 to 210
+    const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
+    // One band, its outer side, and its shoreline side over the crossing canal.
+    expect(doc.querySelectorAll(`g.fringe polygon[data-fringe="${quay.id}"]`)).toHaveLength(1);
+    const lines = doc.querySelectorAll(`g.fringe polyline[data-fringe="${quay.id}"]`);
+    expect(lines).toHaveLength(2);
+    const side = lines[1].getAttribute("points")!.split(" ");
+    expect([side[0], side.at(-1)]).toEqual(["190,110", "210,110"]);
+    // The crossing canal's shorelines stop at the quay's shoreline side.
+    const ys = Array.from(doc.querySelectorAll(`g.shorelines [data-street="${cross.id}"]`),
+      (el) => el.getAttribute("points")!.split(" ").map((p) => Number(p.split(",")[1])));
+    expect(ys.flat().some((y) => y > 110 && y < 130)).toBe(false);
+  });
+
+  it("hides street sides on a quay, unless the street passes over its water", () => {
+    const m = new CityMap();
+    // Canal from y=90 to y=110; side 0 (left of its direction) is the lower
+    // shoreline: its quay runs from y=110 to 130.
+    const canal = m.addWaterway("canal", [[0, 100], [400, 100]]);
+    addFringe(m, "quay", { water: canal.id, side: 0, pos: 0 }, { water: canal.id, side: 0, pos: 1 });
+    const land = m.addStreet([[50, 300], [50, 120]]); // ends on the quay
+    const bridge = m.addStreet([[300, 300], [300, 0]]); // crosses the canal
+    const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
+    const topY = (id: number) => Math.min(...Array.from(
+      doc.querySelectorAll(`g.sides polyline[data-street="${id}"]`),
+      (el) => Math.min(...el.getAttribute("points")!.split(" ").map((p) => Number(p.split(",")[1])))));
+    expect(topY(land.id)).toBeCloseTo(130);
+    expect(topY(bridge.id)).toBeCloseTo(0);
   });
 
   it("draws shorelines merged where water meets, tunnels dashed", () => {
@@ -174,7 +274,7 @@ describe("SVG file format", () => {
       const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
       const layers = Array.from(doc.documentElement.children)
         .map((el) => el.getAttribute("class"));
-      expect(layers).toEqual(["land", "districts", "parks", "water", "fills", "sides",
+      expect(layers).toEqual(["land", "districts", "parks", "water", "fringes", "fills", "sides",
         "shorelines", "railways", "tunnels", "buildings", "landmarks", "labels"]);
       const labels = Array.from(doc.querySelectorAll("text.label")).map((el) => el.textContent);
       expect(labels).toEqual(

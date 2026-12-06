@@ -92,9 +92,15 @@ body {
   user-select: none;
 }
 
-.workspace g.street polygon.selected {
+.workspace g.street polygon.selected,
+.workspace g.fringe > .hit.selected {
   stroke: #1a5fb4;
   stroke-width: 3px;
+}
+
+/* A fringe is clicked and marked by the outline of all its bands. */
+.workspace g.fringe > .hit {
+  pointer-events: all;
 }
 
 .workspace[data-tool="select"] text.label {

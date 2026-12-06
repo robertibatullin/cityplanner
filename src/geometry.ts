@@ -11,7 +11,8 @@
  */
 
 import {
-  type BasinShape, isWater, pairKey, type Park, type Road, type Sea, type Street,
+  type BasinShape, type Fringe, isWater, pairKey, type Park, type Road, type Sea, type ShoreEnd,
+  type Street,
 } from "./model";
 
 export type Point = [number, number];
@@ -120,7 +121,11 @@ export function streetOutline(s: Street): Point[] {
 
 /** Convex quadrilaterals tiling the street, one per segment of its centre line. */
 export function streetPieces(s: Street): Point[][] {
-  const [left, right] = streetSides(s);
+  return bandPieces(streetSides(s));
+}
+
+/** Quadrilaterals tiling the band between two lines of as many points, one per segment. */
+export function bandPieces([left, right]: [Point[], Point[]]): Point[][] {
   return left.slice(1).map((p, i) => [left[i], p, right[i + 1], right[i]]);
 }
 
@@ -128,8 +133,11 @@ function cross(ax: number, ay: number, bx: number, by: number): number {
   return ax * by - ay * bx;
 }
 
-/** Signed area: its sign tells the direction the vertices run in. */
-function signedArea(poly: Point[]): number {
+/**
+ * Signed area: its sign tells the direction the vertices run in, positive
+ * clockwise on screen (y down).
+ */
+export function signedArea(poly: Point[]): number {
   let area = 0;
   poly.forEach(([x, y], i) => {
     const [nx, ny] = poly[(i + 1) % poly.length];
@@ -712,6 +720,427 @@ export function projectOnStreet(s: Street, x: number, y: number): number {
   return projectOnPath(streetPath(s), x, y);
 }
 
+/** Length of the polyline. */
+export function pathLength(path: Point[]): number {
+  return path.slice(1).reduce((sum, q, i) => sum + dist(path[i], q), 0);
+}
+
+/** Distance along the polyline from its start to each of its points. */
+function pathDistances(path: Point[]): number[] {
+  let travelled = 0;
+  return path.map((p, i) => (travelled += i === 0 ? 0 : dist(path[i - 1], p)));
+}
+
+/**
+ * The part of the polyline from position a to position b (0 = start,
+ * 1 = end, by length), a <= b.
+ */
+export function subPath(path: Point[], a: number, b: number): Point[] {
+  const along = pathDistances(path);
+  const total = along[along.length - 1];
+  const at = (t: number): Point => {
+    const s = t * total;
+    const found = along.findIndex((d) => d >= s);
+    const i = found < 0 ? path.length - 1 : Math.max(1, found);
+    const [p, q] = [path[i - 1], path[i]];
+    const length = along[i] - along[i - 1];
+    const k = length === 0 ? 0 : (s - along[i - 1]) / length;
+    return [p[0] + k * (q[0] - p[0]), p[1] + k * (q[1] - p[1])];
+  };
+  if (total === 0) return [path[0], path[0]];
+  const inner = path.filter((_, i) => along[i] > a * total && along[i] < b * total);
+  return [at(a), ...inner, at(b)];
+}
+
+/** The point at position t (0 = start, 1 = end, by length) of the polyline. */
+export function pointOnPath(path: Point[], t: number): Point {
+  return subPath(path, t, t)[0];
+}
+
+/** The polyline with segments longer than `step` cut into equal shorter ones. */
+function densify(path: Point[], step: number): Point[] {
+  return path.flatMap((q, i): Point[] => {
+    if (i === 0) return [q];
+    const p = path[i - 1];
+    const n = Math.ceil(dist(p, q) / step);
+    return Array.from({ length: n }, (_, k): Point => {
+      const t = (k + 1) / n;
+      return [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])];
+    });
+  });
+}
+
+// ---------- shorelines and their fringes ----------
+
+/** A beach narrows to nothing over this many of its widths at each end. */
+const BEACH_TAPER = 2;
+/** Ends of shoreline runs this close (map px) join: where shorelines of two waters merge. */
+const JOIN_DISTANCE = 1e-3;
+
+/**
+ * Which way land lies from shoreline `side` of the water: 1 along the normal
+ * (-dy, dx) of offsetPolyline, -1 against it.
+ */
+function landSide(w: Road, side: number): number {
+  if ("curved" in w) return side === 0 ? 1 : -1;
+  // A positive area runs clockwise on screen, with the water on the normal's side.
+  return signedArea(roadOutline(w)) > 0 ? -1 : 1;
+}
+
+/**
+ * A run of shoreline: a part of shoreline `side` of water `water` that no
+ * other water covers, running with land on its right on screen (along the
+ * normal (-dy, dx)). Runs join end to start into the merged shorelines of
+ * the map: `next` and `prev` are the indexes of the runs joining it, if any.
+ */
+export interface ShoreRun {
+  water: number;
+  side: number;
+  line: Point[];
+  length: number;
+  next: number | null;
+  prev: number | null;
+}
+
+/** The runs of shoreline of the waters given (see ShoreRun). */
+export function shoreRuns(waters: Road[]): ShoreRun[] {
+  const pieces = waters.map(roadPieces);
+  const boxes = waters.map((w) => boundingBox(roadOutline(w)));
+  const runs: ShoreRun[] = [];
+  waters.forEach((w, i) => {
+    const others = waters.flatMap((_, j) =>
+      (j !== i && boxesOverlap(boxes[i], boxes[j]) ? pieces[j] : []));
+    roadSides(w).forEach((side, s) => {
+      const reverse = landSide(w, s) < 0;
+      for (const run of polylineOutside(side, others)) {
+        const length = pathLength(run);
+        if (length < 1e-6) continue;
+        runs.push({
+          water: w.id, side: s, line: reverse ? run.reverse() : run, length, next: null, prev: null,
+        });
+      }
+    });
+  });
+  runs.forEach((r, i) => {
+    const end = r.line[r.line.length - 1];
+    let best = JOIN_DISTANCE;
+    runs.forEach((o, j) => {
+      const d = dist(end, o.line[0]);
+      if (o.prev === null && d < best) {
+        best = d;
+        r.next = j;
+      }
+    });
+    if (r.next !== null) runs[r.next].prev = i;
+  });
+  return runs;
+}
+
+/** The point of a shoreline end (see ShoreEnd) on the map. */
+export function shorePoint(end: ShoreEnd, waters: Road[]): Point {
+  const w = waters.find((o) => o.id === end.water)!;
+  return pointOnPath(roadSides(w)[end.side], end.pos);
+}
+
+/** Where a shoreline end lies on the runs: run index and distance along it; null if covered. */
+interface RunPlace {
+  run: number;
+  at: number;
+}
+
+function placeOnRuns(end: ShoreEnd, runs: ShoreRun[], waters: Road[]): RunPlace | null {
+  const [x, y] = shorePoint(end, waters);
+  let best: RunPlace | null = null;
+  let bestDist = JOIN_DISTANCE;
+  runs.forEach((r, run) => {
+    if (r.water !== end.water || r.side !== end.side) return;
+    const t = projectOnPath(r.line, x, y);
+    const d = dist(pointOnPath(r.line, t), [x, y]);
+    if (d < bestDist) {
+      best = { run, at: t * r.length };
+      bestDist = d;
+    }
+  });
+  return best;
+}
+
+/** Stretches of runs walked: [run, from, to], distances along the run. */
+type Walk = { steps: [number, number, number][]; reached: boolean; broken: boolean };
+
+/**
+ * Walk the merged shoreline from place `start`, forward (dir 1) or back
+ * (-1), through runs `allowed` accepts, until reaching place `target`
+ * (reached), a run it does not accept (broken) or the end of the shoreline.
+ */
+function walkShore(
+  runs: ShoreRun[], start: RunPlace, dir: 1 | -1, target: RunPlace | null,
+  allowed: (r: ShoreRun) => boolean,
+): Walk {
+  const steps: Walk["steps"] = [];
+  let i = start.run;
+  let from = start.at;
+  for (let n = 0; n <= runs.length; n++) {
+    const r = runs[i];
+    const ahead = target && target.run === i && (dir > 0 ? target.at >= from : target.at <= from);
+    if (ahead) {
+      steps.push([i, from, target.at]);
+      return { steps, reached: true, broken: false };
+    }
+    steps.push([i, from, dir > 0 ? r.length : 0]);
+    const next = dir > 0 ? r.next : r.prev;
+    if (next === null) break;
+    if (!allowed(runs[next])) return { steps, reached: false, broken: true };
+    i = next;
+    from = dir > 0 ? 0 : runs[next].length;
+  }
+  return { steps, reached: false, broken: false };
+}
+
+/** The line of the stretches of a walk, in the direction walked. */
+function walkLine(runs: ShoreRun[], walk: Walk): Point[] {
+  const out: Point[] = [];
+  for (const [i, a, b] of walk.steps) {
+    const r = runs[i];
+    const part = subPath(r.line, Math.min(a, b) / r.length, Math.max(a, b) / r.length);
+    if (a > b) part.reverse();
+    const last = out.at(-1);
+    out.push(...(last && dist(last, part[0]) < JOIN_DISTANCE ? part.slice(1) : part));
+  }
+  return out;
+}
+
+/**
+ * The course of a fringe between shoreline points a and b, on one merged
+ * shoreline: its ends in the direction the shoreline runs, the water
+ * shorelines it runs along, and its line. Around a closed shoreline it runs
+ * clockwise on screen from a to b, or, if keepOrder, from a to b in the
+ * shoreline's direction. On an open one it runs either way, unless keepOrder:
+ * then only from a to b. If `via` is given, it runs only along those water
+ * shorelines ([water id, side]). Null if a and b are not on one shoreline.
+ */
+export function fringeCourse(
+  a: ShoreEnd, b: ShoreEnd, runs: ShoreRun[], waters: Road[], keepOrder: boolean,
+  via?: [number, number][],
+): (Pick<Fringe, "from" | "to" | "via"> & { line: Point[] }) | null {
+  const pa = placeOnRuns(a, runs, waters);
+  const pb = placeOnRuns(b, runs, waters);
+  if (!pa || !pb) return null;
+  const all = (r: ShoreRun) => !via || via.some(([w, s]) => w === r.water && s === r.side);
+  const forth = walkShore(runs, pa, 1, pb, all);
+  const back = walkShore(runs, pb, 1, pa, all);
+  let use: { walk: Walk; from: ShoreEnd; to: ShoreEnd } | null = null;
+  if (forth.reached && back.reached && !keepOrder) {
+    // A closed shoreline, running counterclockwise on screen if water is inside.
+    const loop = [...walkLine(runs, forth), ...walkLine(runs, back)];
+    use = signedArea(loop) > 0 ? { walk: forth, from: a, to: b } : { walk: back, from: b, to: a };
+  } else if (forth.reached) {
+    use = { walk: forth, from: a, to: b };
+  } else if (back.reached && !keepOrder) {
+    use = { walk: back, from: b, to: a };
+  }
+  if (!use) return null;
+  const along: [number, number][] = [];
+  for (const [i] of use.walk.steps) {
+    const { water, side } = runs[i];
+    if (!along.some(([w, s]) => w === water && s === side)) along.push([water, side]);
+  }
+  return { from: use.from, to: use.to, via: along, line: walkLine(runs, use.walk) };
+}
+
+/**
+ * The stretches of merged shoreline a fringe runs along, each with land on
+ * its right: one from end to end, through the shorelines of its `via`. A
+ * beach shows only where its shoreline does: where water not among them
+ * breaks it, it runs from either end to that water. A quay runs on along
+ * its own shorelines, over such water by a bridge (`runs` are not used for
+ * it). None if its ends are no longer on one shoreline.
+ */
+export function fringeShores(f: Fringe, runs: ShoreRun[], waters: Road[]): Point[][] {
+  const along = (id: number, side?: number) => f.via.some(([w, s]) =>
+    w === id && (side === undefined || s === side));
+  if (f.type === "quay") runs = shoreRuns(waters.filter((w) => along(w.id)));
+  const allowed = (r: ShoreRun) => along(r.water, r.side);
+  const pa = placeOnRuns(f.from, runs, waters);
+  const pb = placeOnRuns(f.to, runs, waters);
+  const lines: Point[][] = [];
+  if (pa) {
+    const forth = walkShore(runs, pa, 1, pb, allowed);
+    if (forth.reached) return [walkLine(runs, forth)];
+    if (forth.broken) lines.push(walkLine(runs, forth));
+  }
+  if (pb) {
+    const back = walkShore(runs, pb, -1, null, allowed);
+    if (back.broken) lines.push(walkLine(runs, back).reverse());
+  }
+  return lines.filter((line) => pathLength(line) > 1e-6);
+}
+
+/** A fringe's band along a stretch of its shoreline: the shoreline and its outer border. */
+export type Band = [Point[], Point[]];
+
+/** A fringe and the stretches of shoreline it runs along (see fringeShores). */
+export interface FringeShores {
+  fringe: Fringe;
+  shores: Point[][];
+}
+
+/** The point of the polyline nearest to p: its distance from p, and from the start along it. */
+function nearestOnPath(path: Point[], [x, y]: Point): { dist: number; at: number } {
+  let best = { dist: Infinity, at: 0 };
+  let travelled = 0;
+  path.slice(1).forEach((q, i) => {
+    const p = path[i];
+    const [dx, dy] = [q[0] - p[0], q[1] - p[1]];
+    const length = Math.hypot(dx, dy);
+    const t = length === 0 ? 0
+      : Math.min(1, Math.max(0, ((x - p[0]) * dx + (y - p[1]) * dy) / (length * length)));
+    const d = Math.hypot(p[0] + t * dx - x, p[1] + t * dy - y);
+    if (d < best.dist) best = { dist: d, at: travelled + t * length };
+    travelled += length;
+  });
+  return best;
+}
+
+/** 0 to 1 smoothly, with level ends, for t from 0 to 1. */
+function smoothStep(t: number): number {
+  const u = Math.min(1, Math.max(0, t));
+  return u * u * (3 - 2 * u);
+}
+
+/** A stretch of a fringe, densified, as blended with others (see fringeBands). */
+interface Stretch {
+  fringe: Fringe;
+  line: Point[];
+  along: number[];
+  length: number;
+  box: Box;
+  /** Lengths it overlaps others of its type at its start and its end; 0 if not. */
+  overlap: [number, number];
+}
+
+/**
+ * The bands of the fringes, by id: along each stretch of shoreline, the
+ * outer border lies toward land for a quay, toward the water for a beach. A
+ * quay keeps its width; a beach narrows to nothing at its ends. Where
+ * fringes of one type overlap along a shoreline, they merge: across the
+ * overlap the width passes smoothly from the one's to the other's, and an
+ * end inside another is not narrowed. Their bands there coincide.
+ */
+export function fringeBands(all: FringeShores[]): Map<number, Band[]> {
+  const stretches: Stretch[] = all.flatMap(({ fringe, shores }) => shores.map((shore) => {
+    const line = densify(shore, CURVE_STEP);
+    const along = pathDistances(line);
+    return {
+      fringe, line, along, length: along[along.length - 1], box: boundingBox(line),
+      overlap: [0, 0] as [number, number],
+    };
+  }));
+  const on = (s: Stretch, p: Point) => nearestOnPath(s.line, p).dist < JOIN_DISTANCE;
+  /** The others of its type it overlaps. */
+  const others = stretches.map((s) => stretches.filter((o) => o.fringe !== s.fringe
+    && o.fringe.type === s.fringe.type && boxesOverlap(s.box, o.box, 1)));
+  stretches.forEach((s, i) => {
+    const [start, end] = [s.line[0], s.line[s.line.length - 1]];
+    for (const o of others[i]) {
+      const [oStart, oEnd] = [o.line[0], o.line[o.line.length - 1]];
+      if (on(o, start)) {
+        const until = on(s, oEnd) ? nearestOnPath(s.line, oEnd).at : s.length;
+        s.overlap[0] = Math.max(s.overlap[0], until);
+      }
+      if (on(o, end)) {
+        const from = on(s, oStart) ? nearestOnPath(s.line, oStart).at : 0;
+        s.overlap[1] = Math.max(s.overlap[1], s.length - from);
+      }
+    }
+    // Inside another: the width blends in toward the middle from either end.
+    const sum = s.overlap[0] + s.overlap[1];
+    if (sum > s.length) s.overlap = [s.overlap[0] * s.length / sum, s.overlap[1] * s.length / sum];
+  });
+  /** A stretch's weight at distance `at` along it: falling to 0 at an end inside another. */
+  const weight = (s: Stretch, at: number) => {
+    const [a, b] = s.overlap;
+    return (a > 0 ? smoothStep(at / a) : 1) * (b > 0 ? smoothStep((s.length - at) / b) : 1);
+  };
+  /** A stretch's own width at distance `at` along it: a beach narrows at a free end. */
+  const width = (s: Stretch, at: number) => {
+    const w = s.fringe.width;
+    if (s.fringe.type !== "beach") return w;
+    const taper = Math.min(BEACH_TAPER * w, s.length / 2);
+    const end = Math.min(s.overlap[0] > 0 ? Infinity : at, s.overlap[1] > 0 ? Infinity : s.length - at);
+    return end < taper ? w * Math.sin((Math.PI / 2) * (end / taper)) : w;
+  };
+  const bands = new Map<number, Band[]>(all.map(({ fringe }) => [fringe.id, []]));
+  stretches.forEach((s, i) => {
+    const widths = s.line.map((p, k) => {
+      let sum = weight(s, s.along[k]);
+      let total = sum * width(s, s.along[k]);
+      for (const o of others[i]) {
+        const near = nearestOnPath(o.line, p);
+        if (near.dist >= JOIN_DISTANCE) continue;
+        const g = weight(o, near.at);
+        sum += g;
+        total += g * width(o, near.at);
+      }
+      return sum > 0 ? total / sum : width(s, s.along[k]);
+    });
+    const unit = offsetPolyline(s.line, s.fringe.type === "beach" ? -1 : 1);
+    const outer = s.line.map(([x, y], k): Point =>
+      [x + (unit[k][0] - x) * widths[k], y + (unit[k][1] - y) * widths[k]]);
+    bands.get(s.fringe.id)!.push([s.line, cutLoops(outer)]);
+  });
+  return bands;
+}
+
+/** The fringe's band along a stretch of its shoreline, alone (see fringeBands). */
+export function fringeBand(f: Fringe, shore: Point[]): Band {
+  return fringeBands([{ fringe: f, shores: [shore] }]).get(f.id)![0];
+}
+
+/** Where segments a-b and c-d cross, if they do. */
+function segmentCrossing(a: Point, b: Point, c: Point, d: Point): Point | null {
+  const [rx, ry] = [b[0] - a[0], b[1] - a[1]];
+  const [sx, sy] = [d[0] - c[0], d[1] - c[1]];
+  const den = cross(rx, ry, sx, sy);
+  if (Math.abs(den) < 1e-12) return null;
+  const t = cross(c[0] - a[0], c[1] - a[1], sx, sy) / den;
+  const u = cross(c[0] - a[0], c[1] - a[1], rx, ry) / den;
+  return t > 0 && t < 1 && u > 0 && u < 1 ? [a[0] + t * rx, a[1] + t * ry] : null;
+}
+
+/**
+ * The line with the loops it makes by crossing itself cut off, as a side
+ * moved out on the inner side of a sharp bend makes: the points of a loop
+ * all become the crossing point, so the line keeps its number of points.
+ */
+function cutLoops(line: Point[]): Point[] {
+  const out = line.slice();
+  for (let i = 0; i < out.length - 3; i++) {
+    for (let j = out.length - 2; j >= i + 2; j--) {
+      const p = segmentCrossing(out[i], out[i + 1], out[j], out[j + 1]);
+      if (!p) continue;
+      for (let k = i + 1; k <= j; k++) out[k] = p;
+      i = j - 1;
+      break;
+    }
+  }
+  return out;
+}
+
+/** Outline of a band: the shoreline forth, the outer border back. */
+export function bandOutline([shore, outer]: Band): Point[] {
+  return [...shore, ...outer.slice().reverse()];
+}
+
+/**
+ * The line a fringe's label runs along: the middle of its longest band, or,
+ * if none shows, the straight line between its ends.
+ */
+export function fringeLabelLine(f: Fringe, shores: Point[][], waters: Road[]): Point[] {
+  if (shores.length === 0) return [shorePoint(f.from, waters), shorePoint(f.to, waters)];
+  const longest = shores.reduce((p, q) => (pathLength(q) > pathLength(p) ? q : p));
+  return cutLoops(offsetPolyline(longest, ((f.type === "beach" ? -1 : 1) * f.width) / 2));
+}
+
 /**
  * Direction of a straight street normalised to [-90, 90) so text is never
  * upside down. Vertical streets get -90: text reads bottom-to-top.
@@ -724,13 +1153,13 @@ export function labelAngle(s: Street): number {
   return angle;
 }
 
-/** A street's label goes inside the street if the street is wide enough. */
-export function labelInside(s: Street, fontSize: number): boolean {
+/** A street's (or fringe's) label goes inside it if it is wide enough. */
+export function labelInside(s: { width: number }, fontSize: number): boolean {
   return s.width >= fontSize + 2 * LABEL_PADDING;
 }
 
 /** How far beside the centre line a label outside the street goes. */
-function labelOffset(s: Street, fontSize: number): number {
+function labelOffset(s: { width: number }, fontSize: number): number {
   return s.width / 2 + LABEL_GAP + fontSize / 2;
 }
 
@@ -774,14 +1203,24 @@ export interface CurvedLabelPlacement {
  * if wide enough, otherwise beside it, above the text baseline.
  */
 export function curvedLabelPlacement(s: Street, fontSize: number): CurvedLabelPlacement {
-  let path = streetPath(s);
-  let pos = s.labelPos;
+  return pathLabelPlacement(streetPath(s), s, fontSize);
+}
+
+/**
+ * Label at b.labelPos along a band of b.width around the centre line `path`,
+ * bent along it: inside the band if wide enough, otherwise beside it, above
+ * the text baseline.
+ */
+export function pathLabelPlacement(
+  path: Point[], b: { width: number; labelPos: number }, fontSize: number,
+): CurvedLabelPlacement {
+  let pos = b.labelPos;
   if (path[path.length - 1][0] < path[0][0]) { // so the text is not upside down
     path = path.slice().reverse();
     pos = 1 - pos;
   }
-  const inside = labelInside(s, fontSize);
+  const inside = labelInside(b, fontSize);
   // Text "up" is against the normal (-dy, dx) of a left-to-right line.
-  if (!inside) path = offsetPolyline(path, -labelOffset(s, fontSize));
+  if (!inside) path = offsetPolyline(path, -labelOffset(b, fontSize));
   return { path, pos, inside };
 }
