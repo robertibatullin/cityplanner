@@ -6,18 +6,7 @@
     <title>CityPlanner</title>
   </head>
   <body>
-    <header class="toolbar">
-      <button id="btn-new" type="button" title="New map">New</button>
-      <button id="btn-open" type="button" title="Open (Ctrl+O)">Open…</button>
-      <button id="btn-save" type="button" title="Save (Ctrl+S)">Save</button>
-      <button id="btn-save-as" type="button" title="Save as (Ctrl+Shift+S)">Save As…</button>
-      <span class="separator"></span>
-      <button id="btn-undo" type="button" title="Undo (Ctrl+Z)">Undo</button>
-      <button id="btn-redo" type="button" title="Redo (Ctrl+Y)">Redo</button>
-      <span class="separator"></span>
-      <label class="tool"><input type="radio" name="tool" value="select" />Select</label>
-      <label class="tool"><input type="radio" name="tool" value="street" checked />Street</label>
-    </header>
+    <header id="menubar" class="menubar"></header>
     <main id="workspace" class="workspace"></main>
     <footer id="status" class="status"></footer>
     <script type="module" src="/src/main.ts"></script>

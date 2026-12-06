@@ -55,6 +55,24 @@ function orientation(poly: Point[]): number {
   return signedArea(poly) >= 0 ? 1 : -1;
 }
 
+/** Centre (centroid) of a polygon; the average of its vertices if it has no area. */
+export function polygonCenter(points: Point[]): Point {
+  const area = signedArea(points);
+  if (Math.abs(area) < 1e-9) {
+    const sum = points.reduce(([sx, sy], [x, y]) => [sx + x, sy + y], [0, 0]);
+    return [sum[0] / points.length, sum[1] / points.length];
+  }
+  let cx = 0;
+  let cy = 0;
+  points.forEach(([x, y], i) => {
+    const [nx, ny] = points[(i + 1) % points.length];
+    const c = cross(x, y, nx, ny);
+    cx += (x + nx) * c;
+    cy += (y + ny) * c;
+  });
+  return [cx / (6 * area), cy / (6 * area)];
+}
+
 /** Intersection of two convex polygons (Sutherland-Hodgman); may be empty. */
 export function convexIntersection(subject: Point[], clip: Point[]): Point[] {
   const o = orientation(clip);

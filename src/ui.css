@@ -12,49 +12,22 @@ body {
   color: #222;
 }
 
-.toolbar {
+.menubar {
   display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 6px;
+  padding: 0 2px;
   background: #f0f0f0;
   border-bottom: 1px solid #c8c8c8;
 }
 
-.toolbar button,
-.toolbar .tool {
+.menubar button {
   font: inherit;
-  padding: 3px 12px;
-  border: 1px solid #b8b8b8;
-  border-radius: 3px;
-  background: #fafafa;
-  cursor: pointer;
+  padding: 4px 10px;
+  border: none;
+  background: none;
 }
 
-.toolbar button:hover:enabled,
-.toolbar .tool:hover {
+.menubar button:hover {
   background: #e6eef8;
-}
-
-.toolbar button:disabled {
-  color: #999;
-  cursor: default;
-}
-
-.toolbar .tool input {
-  display: none;
-}
-
-.toolbar .tool:has(input:checked) {
-  background: #cfe0f5;
-  border-color: #7a9cc6;
-}
-
-.toolbar .separator {
-  width: 1px;
-  align-self: stretch;
-  margin: 0 6px;
-  background: #c8c8c8;
 }
 
 .workspace {
@@ -69,8 +42,40 @@ body {
   box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
 }
 
-.workspace[data-tool="street"] > svg {
+.workspace:not([data-tool="select"]) > svg {
   cursor: crosshair;
+}
+
+/* A landmark is clicked anywhere in its icon's box, not only on the drawn parts. */
+.workspace g.landmark {
+  pointer-events: bounding-box;
+}
+
+.workspace[data-tool="select"] g.landmark {
+  cursor: move;
+}
+
+.workspace g.landmark.selected path {
+  fill: #1a5fb4;
+}
+
+.workspace polygon.park.selected,
+.workspace polygon.district.selected {
+  stroke: #1a5fb4;
+  stroke-width: 3px;
+  stroke-dasharray: 6 3;
+}
+
+/* Control points of the selected object. */
+.workspace .handle {
+  fill: #fff;
+  stroke: #1a5fb4;
+  stroke-width: 1.5;
+  cursor: move;
+}
+
+.workspace .handle.center {
+  fill: #1a5fb4;
 }
 
 /* Invisible halo so narrow streets are easy to right-click. */
@@ -113,6 +118,7 @@ body {
 }
 
 .workspace .preview {
+  fill: none;
   stroke: #cc3333;
   stroke-width: 1;
   stroke-dasharray: 4 3;
@@ -139,6 +145,9 @@ body {
 }
 
 .context-menu button {
+  display: flex;
+  gap: 24px;
+  width: 100%;
   font: inherit;
   text-align: left;
   padding: 5px 14px;
@@ -147,8 +156,40 @@ body {
   cursor: pointer;
 }
 
-.context-menu button:hover {
+.context-menu button > :first-child {
+  flex: 1;
+}
+
+.context-menu button:hover:enabled {
   background: #e6eef8;
+}
+
+.context-menu button:disabled {
+  color: #aaa;
+  cursor: default;
+}
+
+.context-menu .shortcut {
+  color: #777;
+}
+
+.context-menu button.has-submenu::after {
+  content: "\25B8";
+}
+
+.submenu-host {
+  position: relative;
+}
+
+.context-menu.submenu {
+  display: none;
+  position: absolute;
+  left: 100%;
+  top: -4px;
+}
+
+.submenu-host:hover > .submenu {
+  display: flex;
 }
 
 .context-menu button.checked::before {
@@ -157,7 +198,56 @@ body {
   margin-left: -11px;
 }
 
-/* Inline editor of a street name. */
+/* Modal form of the Edit menu: canvas size, colors, settings. */
+.dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 260px;
+  padding: 12px 16px;
+  background: #fff;
+  border: 1px solid #b8b8b8;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+}
+
+.dialog h2 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.dialog label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.dialog input[type="number"] {
+  width: 80px;
+}
+
+.dialog-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.dialog-buttons button {
+  min-width: 70px;
+}
+
+/* Inline editor of an object's name. */
 .name-editor {
   position: fixed;
   z-index: 10;

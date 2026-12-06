@@ -1,9 +1,50 @@
 /** Visual style of map objects, written into the SVG as presentation attributes. */
 
-export const LAND_FILL = "#ece8dc";
-export const STREET_FILL = "#ffffff";
-export const STREET_STROKE = "#555555";
+/** Colors and sizes kept per map, in its file: set in Edit > Colors and Edit > Settings. */
+export interface MapStyle {
+  landColor: string;
+  streetFill: string;
+  streetStroke: string;
+  labelColor: string;
+  landmarkColor: string;
+  parkFill: string;
+  parkLabelColor: string;
+  /** Font size of street, landmark and park labels, px. District labels are larger. */
+  fontSize: number;
+  /** Width of new streets, px. */
+  streetWidth: number;
+}
+
+export const DEFAULT_STYLE: MapStyle = {
+  landColor: "#ece8dc",
+  streetFill: "#ffffff",
+  streetStroke: "#555555",
+  labelColor: "#222222",
+  landmarkColor: "#5a3e2b",
+  parkFill: "#c5e3ad",
+  parkLabelColor: "#2e6b2e",
+  fontSize: 12,
+  streetWidth: 20,
+};
+
 export const STREET_STROKE_WIDTH = 1.5;
-export const LABEL_COLOR = "#222222";
+export const DISTRICT_STROKE_WIDTH = 2;
 export const FONT_FAMILY = "Arial, sans-serif";
-export const FONT_SIZE = 12; // px
+/** District label font size, relative to the map's font size. */
+export const DISTRICT_FONT_SCALE = 1.5;
+/** District label letter spacing, relative to its font size. */
+export const DISTRICT_LETTER_SPACING = 0.25;
+
+/** Light fills of districts, each with a darker hue of it for the outline and label. */
+export const DISTRICT_COLORS = [
+  { name: "Yellow", fill: "#f6ecb8", dark: "#8a6d0c" },
+  { name: "Pink", fill: "#f6d6dc", dark: "#a03447" },
+  { name: "Blue", fill: "#d5e5f7", dark: "#2c5b94" },
+  { name: "Lilac", fill: "#e3daf3", dark: "#5c4394" },
+  { name: "Peach", fill: "#f9dfc8", dark: "#9c5425" },
+  { name: "Teal", fill: "#d2efea", dark: "#24786d" },
+  { name: "Coral", fill: "#f8d3c6", dark: "#a5402a" },
+  { name: "Sky", fill: "#d2eef8", dark: "#1d6c8c" },
+  { name: "Olive", fill: "#e7e9c3", dark: "#696d1a" },
+  { name: "Grey", fill: "#e3e3e3", dark: "#555555" },
+];

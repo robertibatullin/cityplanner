@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   findJunctions, junctionArea, LABEL_GAP, labelAngle, labelPlacement, type Point,
-  projectOnStreet, segmentOutside, streetLongSides, streetPolygon,
+  polygonCenter, projectOnStreet, segmentOutside, streetLongSides, streetPolygon,
 } from "../src/geometry";
 import type { Street } from "../src/model";
 
@@ -131,5 +131,17 @@ describe("segmentOutside", () => {
 
   it("drops a segment wholly inside", () => {
     expect(segmentOutside([[45, 0], [55, 0]], [square])).toEqual([]);
+  });
+});
+
+describe("polygonCenter", () => {
+  it("is the centroid, not the vertex average", () => {
+    // An extra vertex on the bottom edge would pull the vertex average to y = 4.
+    expectPoints([polygonCenter([[0, 0], [10, 0], [20, 0], [20, 10], [0, 10]])], [[10, 5]]);
+    expectPoints([polygonCenter([[0, 0], [30, 0], [0, 30]])], [[10, 10]]);
+  });
+
+  it("falls back to the vertex average for a polygon without area", () => {
+    expectPoints([polygonCenter([[0, 0], [10, 0], [20, 0]])], [[10, 0]]);
   });
 });

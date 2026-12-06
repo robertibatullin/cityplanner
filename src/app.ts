@@ -1,11 +1,37 @@
-/** Application shell: toolbar, file commands, keyboard shortcuts, title and status. */
+/** Application shell: menu bar, file commands, dialogs, keyboard shortcuts, title and status. */
 
+import { type MenuItem, showContextMenu } from "./contextMenu";
 import { Editor, type Tool } from "./editor";
 import { canChooseSaveTarget, chooseSaveTarget, downloadFile, openFile, writeFile } from "./files";
-import { CityMap } from "./model";
+import { CityMap, LANDMARK_KINDS } from "./model";
+import type { MapStyle } from "./style";
 import { parseMap, serializeMap } from "./svgio";
 
 const APP_NAME = "CityPlanner";
+
+/** Tools chosen by a plain key press (KeyboardEvent.code). */
+const TOOL_KEYS: Record<string, Tool> = {
+  Space: "select", KeyS: "street", KeyL: "landmark", KeyP: "park", KeyD: "district",
+};
+
+/** Map colors set in Edit > Colors, in dialog order. */
+const COLOR_FIELDS: [keyof MapStyle, string][] = [
+  ["landColor", "Land"],
+  ["streetFill", "Streets"],
+  ["streetStroke", "Street sides"],
+  ["labelColor", "Labels"],
+  ["landmarkColor", "Landmarks"],
+  ["parkFill", "Parks"],
+  ["parkLabelColor", "Park labels"],
+];
+
+interface FormField {
+  label: string;
+  type: "color" | "number";
+  value: string | number;
+  min?: number;
+  max?: number;
+}
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -13,28 +39,86 @@ function byId<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
+/** A modal form. Resolves to the values entered, or null if cancelled. */
+function showForm(title: string, fields: FormField[]): Promise<string[] | null> {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "dialog-overlay";
+    const form = document.createElement("form");
+    form.className = "dialog";
+    const heading = document.createElement("h2");
+    heading.textContent = title;
+    form.append(heading);
+    const inputs = fields.map((field) => {
+      const label = document.createElement("label");
+      const caption = document.createElement("span");
+      caption.textContent = field.label;
+      const input = document.createElement("input");
+      input.type = field.type;
+      input.value = String(field.value);
+      if (field.type === "number") {
+        input.required = true;
+        input.step = "any";
+        if (field.min !== undefined) input.min = String(field.min);
+        if (field.max !== undefined) input.max = String(field.max);
+      }
+      label.append(caption, input);
+      form.append(label);
+      return input;
+    });
+    const buttons = document.createElement("div");
+    buttons.className = "dialog-buttons";
+    const ok = document.createElement("button");
+    ok.type = "submit";
+    ok.textContent = "OK";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "Cancel";
+    buttons.append(ok, cancel);
+    form.append(buttons);
+
+    const close = (values: string[] | null) => {
+      overlay.remove();
+      resolve(values);
+    };
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      close(inputs.map((input) => input.value));
+    });
+    cancel.addEventListener("click", () => close(null));
+    form.addEventListener("keydown", (e) => {
+      e.stopPropagation(); // keys typed here are not editor hotkeys
+      if (e.key === "Escape") close(null);
+    });
+    overlay.append(form);
+    document.body.append(overlay);
+    inputs[0]?.focus();
+  });
+}
+
 export class App {
   readonly editor: Editor;
   private fileName: string | null = null;
   private fileHandle: FileSystemFileHandle | null = null;
   private readonly status = byId("status");
-  private readonly undoButton = byId<HTMLButtonElement>("btn-undo");
-  private readonly redoButton = byId<HTMLButtonElement>("btn-redo");
-  private readonly toolInputs = Array.from(
-    document.querySelectorAll<HTMLInputElement>("input[name=tool]"));
+  /** The open menu of the menu bar, if any. */
+  private barMenu: HTMLElement | null = null;
 
   constructor() {
     this.editor = new Editor(byId("workspace"));
     this.editor.onChange = () => this.refresh();
 
-    byId("btn-new").addEventListener("click", () => this.newMap());
-    byId("btn-open").addEventListener("click", () => void this.open());
-    byId("btn-save").addEventListener("click", () => void this.save());
-    byId("btn-save-as").addEventListener("click", () => void this.saveAs());
-    this.undoButton.addEventListener("click", () => this.editor.undo());
-    this.redoButton.addEventListener("click", () => this.editor.redo());
-    for (const input of this.toolInputs) {
-      input.addEventListener("change", () => { this.editor.tool = input.value as Tool; });
+    const menubar = byId("menubar");
+    for (const name of ["File", "Edit", "Draw"]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = name;
+      button.addEventListener("click", () => this.openMenu(button, name));
+      // As in Windows: while a menu is open, hovering another title opens its menu.
+      button.addEventListener("mouseenter", () => {
+        if (this.barMenu?.isConnected) this.openMenu(button, name);
+      });
+      menubar.append(button);
     }
     document.addEventListener("keydown", (e) => this.onKeyDown(e));
     window.addEventListener("beforeunload", (e) => {
@@ -43,37 +127,107 @@ export class App {
     this.refresh();
   }
 
+  private openMenu(button: HTMLElement, name: string): void {
+    const rect = button.getBoundingClientRect();
+    this.barMenu = showContextMenu(rect.left, rect.bottom, this.menuItems(name));
+  }
+
+  /** Items of a menu of the menu bar, built when it opens, so they show the current state. */
+  private menuItems(name: string): MenuItem[] {
+    const ed = this.editor;
+    const tool = (t: Tool) => ({ checked: ed.tool === t, action: () => { ed.tool = t; } });
+    if (name === "File") {
+      return [
+        { label: "New", shortcut: "Ctrl+N", action: () => this.newMap() },
+        { label: "Open…", shortcut: "Ctrl+O", action: () => void this.open() },
+        { label: "Save", shortcut: "Ctrl+S", action: () => void this.save() },
+        { label: "Save As…", shortcut: "Ctrl+Shift+S", action: () => void this.saveAs() },
+      ];
+    }
+    if (name === "Edit") {
+      return [
+        { label: "Select", shortcut: "Space", ...tool("select") },
+        { label: "Undo", shortcut: "Ctrl+Z", disabled: !ed.canUndo, action: () => ed.undo() },
+        { label: "Redo", shortcut: "Ctrl+Y", disabled: !ed.canRedo, action: () => ed.redo() },
+        { label: "Canvas size…", action: () => void this.askCanvasSize() },
+        { label: "Colors…", action: () => void this.askColors() },
+        { label: "Settings…", action: () => void this.askSettings() },
+      ];
+    }
+    return [
+      {
+        label: "Street", checked: ed.tool === "street",
+        submenu: [{ label: "Straight", shortcut: "S", ...tool("street") }],
+      },
+      {
+        label: "Landmark", shortcut: "L", checked: ed.tool === "landmark",
+        submenu: LANDMARK_KINDS.map((kind) => ({
+          label: kind,
+          checked: ed.tool === "landmark" && ed.landmarkKind === kind,
+          action: () => {
+            ed.landmarkKind = kind;
+            ed.tool = "landmark";
+          },
+        })),
+      },
+      { label: "Park", shortcut: "P", ...tool("park") },
+      { label: "District", shortcut: "D", ...tool("district") },
+    ];
+  }
+
   private refresh(): void {
     const name = this.fileName ?? "Untitled";
     document.title = `${this.editor.dirty ? "*" : ""}${name} - ${APP_NAME}`;
-    for (const input of this.toolInputs) input.checked = input.value === this.editor.tool;
-    this.undoButton.disabled = !this.editor.canUndo;
-    this.redoButton.disabled = !this.editor.canRedo;
-    let msg = "Select: click a street (Del deletes it) or junction; "
-      + "drag a street name to move it, click it to rename";
-    if (this.editor.tool === "street") {
-      msg = this.editor.pendingStart
-        ? "Street: click the end point (Esc to cancel)"
-        : "Street: click the start point";
+    this.status.textContent = `${this.hint()}    |    Right-click an object to edit it`;
+  }
+
+  /** What the current tool expects next. */
+  private hint(): string {
+    const ed = this.editor;
+    const drawing = ed.pending.length > 0;
+    switch (ed.tool) {
+      case "select":
+        return "Select: click an object (Del deletes it), drag its control points to move "
+          + "or reshape it; drag a name to move it, click it to rename";
+      case "street":
+        return drawing ? "Street: click the end point (Esc to cancel)"
+          : "Street: click the start point";
+      case "landmark":
+        return `Landmark (${ed.landmarkKind}): click to place`;
+      default: {
+        const what = ed.tool === "park" ? "Park" : "District";
+        return drawing
+          ? `${what}: click more vertices; finish at the first vertex, by double-click `
+            + "or Enter (Esc to cancel)"
+          : `${what}: click the first vertex`;
+      }
     }
-    this.status.textContent = `${msg}    |    Right-click a street or junction to edit it`;
   }
 
   private onKeyDown(e: KeyboardEvent): void {
-    // Keys typed into a text box (the street name editor) are its own.
+    // Keys typed into a text box (the name editor) are its own.
     const typing = e.target instanceof HTMLInputElement;
+    const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
     if (e.key === "Escape") {
       this.editor.cancel();
     } else if (typing) {
       return;
     } else if (e.key === "Delete") {
       this.editor.deleteSelected();
+    } else if (e.key === "Enter") {
+      this.editor.finishPolygon();
+    } else if (plain && !e.shiftKey && e.code in TOOL_KEYS) {
+      e.preventDefault(); // Space would scroll the page or press a focused button
+      this.editor.tool = TOOL_KEYS[e.code];
     } else if (e.ctrlKey && (e.code === "KeyY" || (e.shiftKey && e.code === "KeyZ"))) {
       e.preventDefault();
       this.editor.redo();
     } else if (e.ctrlKey && e.code === "KeyZ") {
       e.preventDefault();
       this.editor.undo();
+    } else if (e.ctrlKey && e.code === "KeyN") {
+      e.preventDefault();
+      this.newMap();
     } else if (e.ctrlKey && e.code === "KeyO") {
       e.preventDefault();
       void this.open();
@@ -82,6 +236,44 @@ export class App {
       void (e.shiftKey ? this.saveAs() : this.save());
     }
   }
+
+  // ---------- Edit menu dialogs ----------
+
+  private async askCanvasSize(): Promise<void> {
+    const values = await showForm("Canvas size", [
+      { label: "Width (px)", type: "number", value: this.editor.map.width, min: 100, max: 20000 },
+      { label: "Height (px)", type: "number", value: this.editor.map.height, min: 100, max: 20000 },
+    ]);
+    if (values) this.editor.setCanvasSize(Number(values[0]), Number(values[1]));
+  }
+
+  private async askColors(): Promise<void> {
+    const style = this.editor.map.style;
+    const values = await showForm("Colors", COLOR_FIELDS.map(([key, label]) => (
+      { label, type: "color", value: style[key] })));
+    if (!values) return;
+    const changed = { ...style };
+    COLOR_FIELDS.forEach(([key], i) => Object.assign(changed, { [key]: values[i] }));
+    this.editor.setStyle(changed);
+  }
+
+  private async askSettings(): Promise<void> {
+    const style = this.editor.map.style;
+    const values = await showForm("Settings", [
+      { label: "Font size (px)", type: "number", value: style.fontSize, min: 4, max: 72 },
+      {
+        label: "Default street width (px)", type: "number", value: style.streetWidth,
+        min: 1, max: 1000,
+      },
+    ]);
+    if (values) {
+      this.editor.setStyle({
+        ...style, fontSize: Number(values[0]), streetWidth: Number(values[1]),
+      });
+    }
+  }
+
+  // ---------- files ----------
 
   private confirmDiscard(): boolean {
     return !this.editor.dirty || window.confirm("The map has unsaved changes. Discard them?");

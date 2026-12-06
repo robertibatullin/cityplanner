@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { CityMap } from "../src/model";
 import { SVG_NS } from "../src/render";
+import { DEFAULT_STYLE } from "../src/style";
 import { parseMap, serializeMap } from "../src/svgio";
 
 describe("SVG file format", () => {
@@ -54,12 +55,50 @@ describe("SVG file format", () => {
     expect([sideLines(m, a.id), sideLines(m, b.id)]).toEqual([4, 2]);
   });
 
-  it("draws all fills under all side lines, and labels on top", () => {
+  it("draws districts, parks, streets, landmarks, then labels, street labels last", () => {
     const m = new CityMap();
     m.addStreet(0, 0, 100, 0);
+    m.addLandmark("Church", 50, 50);
+    m.addPark([[0, 0], [10, 0], [10, 10]]);
+    m.addDistrict([[0, 0], [10, 0], [10, 10]]);
     const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
     const layers = Array.from(doc.documentElement.children).map((el) => el.getAttribute("class"));
-    expect(layers).toEqual(["land", "fills", "sides", "labels"]);
+    expect(layers).toEqual(
+      ["land", "districts", "parks", "fills", "sides", "landmarks", "labels"]);
+    const labels = Array.from(doc.querySelectorAll("text.label")).map((el) => el.textContent);
+    expect(labels).toEqual(["District #1", "Park #1", "Church #1", "Street #1"]);
+  });
+
+  it("round-trips landmarks, parks, districts and the map style", () => {
+    const m = new CityMap();
+    m.style = { ...m.style, landColor: "#123456", fontSize: 15, streetWidth: 9 };
+    const l = m.addLandmark("Theatre", 10.5, 20);
+    l.labelDx = -3;
+    l.name = "Opera";
+    const p = m.addPark([[0, 0], [100, 0], [50, 80.25]]);
+    p.labelDy = 7;
+    m.addDistrict([[0, 0], [10, 0], [10, 10], [0, 10]]);
+    m.addDistrict([[5, 5], [20, 5], [20, 20]]).name = "Old <Town>";
+
+    const loaded = parseMap(serializeMap(m));
+    expect(loaded.style).toEqual(m.style);
+    expect(loaded.landmarks).toEqual(m.landmarks);
+    expect(loaded.parks).toEqual(m.parks);
+    expect(loaded.districts).toEqual(m.districts);
+  });
+
+  it("gives files without a style the default one", () => {
+    const old = `<svg xmlns="${SVG_NS}"/>`;
+    expect(parseMap(old).style).toEqual(DEFAULT_STYLE);
+  });
+
+  it("rejects malformed landmarks and areas", () => {
+    const bad = (body: string) => () => parseMap(`<svg xmlns="${SVG_NS}">${body}</svg>`);
+    expect(bad('<g class="landmark" data-landmark="1" data-kind="Castle" data-x="0" data-y="0"/>'))
+      .toThrow("data-kind");
+    expect(bad('<polygon class="park" data-park="1" points="0,0 1,1"/>')).toThrow("points");
+    expect(bad('<polygon class="district" data-district="1" data-color="99" points="0,0 1,0 1,1"/>'))
+      .toThrow("data-color");
   });
 
   it("rejects non-SVG input", () => {
