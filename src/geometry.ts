@@ -1156,12 +1156,19 @@ export function fringeLabelLine(f: Fringe, shores: Point[][], waters: Road[]): P
 const GRID_RING_SEGMENTS = 96;
 /** Distance from a grid's origin to its anchor if its centre has no edge above it. */
 const GRID_ANCHOR_REACH = 20;
+/** Most times an irregular grid's parts are split in turn: at most 2^depth - 1 cuts. */
+const GRID_SPLIT_DEPTH = 10;
+/** Most an irregular grid's cut turns at random, at randomness 100: degrees. */
+const GRID_CUT_TURN = 30;
+/** How much narrower an irregular grid's street is than those of the rank above it. */
+const GRID_RANK_NARROWING = 0.8;
 
 /** A street of a grid, or a piece of one cropped by the grid's polygon (see Street). */
 export interface GridStreet {
   points: Point[];
   curved: boolean;
   ring: boolean;
+  width: number;
 }
 
 /**
@@ -1285,9 +1292,11 @@ function arcPoints([cx, cy]: Point, r: number, a: number, span: number): Point[]
  * even angles, the first up, and its rings are spaced evenly out to the
  * circle inscribed in the polygon around its centre. Randomness shifts each
  * from its even place by up to that share of the spacing. A ring the polygon
- * crops is cut into curved streets.
+ * crops is cut into curved streets. An irregular grid's streets split the
+ * polygon in turn (see splitStreets).
  */
 export function gridStreets(g: Grid, minLength: number): GridStreet[] {
+  if (g.type === "irregular") return splitStreets(g, minLength);
   const poly = g.points;
   const { origin: o, u, up } = gridFrame(g);
   const random = seededRandom(g.seed);
@@ -1300,7 +1309,7 @@ export function gridStreets(g: Grid, minLength: number): GridStreet[] {
     for (const run of polylineInPolygon([from, to], poly)) {
       const ends = [run[0], run[run.length - 1]];
       if (dist(ends[0], ends[1]) < minLength) continue;
-      out.push({ points: ends, curved: false, ring: false });
+      out.push({ points: ends, curved: false, ring: false, width: g.width });
     }
   };
   const [n1, n2] = g.counts;
@@ -1336,7 +1345,7 @@ export function gridStreets(g: Grid, minLength: number): GridStreet[] {
     const runs = polylineInPolygon(circle, poly);
     const whole = runs.length === 1 && pathLength(runs[0]) > pathLength(circle) - 1e-6;
     if (whole) {
-      out.push({ points: boxCorners(o, u, r, r), curved: true, ring: true });
+      out.push({ points: boxCorners(o, u, r, r), curved: true, ring: true, width: g.width });
       continue;
     }
     // A run through the circle's start is cut there: join its two parts.
@@ -1351,7 +1360,87 @@ export function gridStreets(g: Grid, minLength: number): GridStreet[] {
       const a = angle(run[0]);
       const turn = 2 * Math.PI;
       const span = (((angle(run[run.length - 1]) - a) % turn) + turn) % turn;
-      out.push({ points: arcPoints(o, r, a, span), curved: true, ring: false });
+      out.push({ points: arcPoints(o, r, a, span), curved: true, ring: false, width: g.width });
+    }
+  }
+  return out;
+}
+
+/**
+ * The streets of an irregular grid, as in a medieval town. They are laid out
+ * in the grid's frame (x along u, y along up), in a square around the origin
+ * that covers the polygon whatever the angle, so that the anchor moves and
+ * turns them as a whole: a straight cut splits the square in two through the
+ * origin; each part is split in turn across its longer side, near its middle,
+ * until it is smaller than the block size (counts[0]). Randomness shifts a cut
+ * by up to that share of a quarter of the part's size, and turns it by up to
+ * that share of GRID_CUT_TURN. Each cut is cropped by the part it splits, so
+ * it ends on earlier cuts. A share of the cuts (counts[1], in %) are dead
+ * ends: cropped at one end, midway between that end and the nearest cut
+ * ending on it. The cuts are then cropped by the polygon. The first cut is as
+ * wide as the grid's streets; each rank of cuts after it, splitting the parts
+ * of the rank above, is GRID_RANK_NARROWING times as wide as that rank.
+ */
+function splitStreets(g: Grid, minLength: number): GridStreet[] {
+  const { origin, u, up } = gridFrame(g);
+  const random = seededRandom(g.seed);
+  const [block, deadEnds] = g.counts;
+  // The square's half side: twice the polygon's reach from its centre, more if the origin is
+  // farther off than that, so that moving the anchor within the polygon only shifts the streets.
+  const centre = polygonCenter(g.points);
+  const r = Math.max(...g.points.map((p) => dist(p, centre)));
+  const h = Math.max(2 * r, r + Math.hypot(g.dx, g.dy));
+  const reach = 4 * h;
+  const cuts: { ends: Point[]; deadEnd: 0 | 1 | null; width: number }[] = [];
+  // The side of the line through c along d to the left of it, as a polygon.
+  const halfPlane = (c: Point, [dx, dy]: Point): Point[] => {
+    const at = (s: number, t: number): Point =>
+      [c[0] + dx * s + dy * t, c[1] + dy * s - dx * t];
+    return [at(-reach, 0), at(reach, 0), at(reach, reach), at(-reach, reach)];
+  };
+  // Parts are convex: a square split by straight lines.
+  const split = (part: Point[], depth: number) => {
+    const [x1, y1, x2, y2] = boundingBox(part);
+    const size = Math.max(x2 - x1, y2 - y1);
+    if (depth >= GRID_SPLIT_DEPTH || size < block) return;
+    const across: Point = x2 - x1 >= y2 - y1 ? [1, 0] : [0, 1];
+    const off = (random() * g.randomness * size) / 400;
+    const base: Point = depth === 0 ? [0, 0] : polygonCenter(part);
+    const c: Point = [base[0] + across[0] * off, base[1] + across[1] * off];
+    const turn = (random() * g.randomness * GRID_CUT_TURN * Math.PI) / (100 * 180);
+    const along = rotatePoint([-across[1], across[0]], [0, 0], turn);
+    const deadEnd = (random() + 1) / 2 < deadEnds / 100 ? (random() < 0 ? 0 : 1) : null;
+    const from: Point = [c[0] - along[0] * reach, c[1] - along[1] * reach];
+    const [run] = polylineInPolygon([from, [c[0] + along[0] * reach, c[1] + along[1] * reach]], part);
+    if (!run) return;
+    const width = g.width * GRID_RANK_NARROWING ** depth;
+    cuts.push({ ends: [run[0], run[run.length - 1]], deadEnd, width });
+    for (const side of [halfPlane(c, along), halfPlane(c, [-along[0], -along[1]])]) {
+      const half = convexIntersection(part, side);
+      if (half.length >= 3 && Math.abs(signedArea(half)) > 1e-6) split(half, depth + 1);
+    }
+  };
+  split([[-h, -h], [h, -h], [h, h], [-h, h]], 0);
+  const place = ([x, y]: Point): Point =>
+    [origin[0] + u[0] * x + up[0] * y, origin[1] + u[1] * x + up[1] * y];
+  const out: GridStreet[] = [];
+  for (const { ends, deadEnd, width } of cuts) {
+    let [a, b] = ends;
+    if (deadEnd !== null) {
+      if (deadEnd === 0) [a, b] = [b, a];
+      // Where other cuts end on this one, as shares of the way from a to b.
+      const len = dist(a, b);
+      const hits = cuts.flatMap((other) => other.ends)
+        .filter((p) => segmentDistance(p, a, b) < 1e-6)
+        .map((p) => dist(a, p) / len)
+        .filter((t) => t < 1 - 1e-6);
+      const t = (Math.max(0, ...hits) + 1) / 2;
+      // Cropped only if the gap left is at least as wide as the street.
+      if ((1 - t) * len >= width) b = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    }
+    for (const run of polylineInPolygon([place(a), place(b)], g.points)) {
+      const points = [run[0], run[run.length - 1]];
+      if (dist(points[0], points[1]) >= minLength) out.push({ points, curved: false, ring: false, width });
     }
   }
   return out;

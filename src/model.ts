@@ -42,7 +42,7 @@ export interface Street {
 }
 
 export const LANDMARK_KINDS = [
-  "Monument", "Church", "Museum", "Theatre", "Government", "Factory",
+  "Monument", "Church", "Museum", "Theatre", "Government", "Factory", "Science",
 ] as const;
 export type LandmarkKind = (typeof LANDMARK_KINDS)[number];
 
@@ -185,7 +185,7 @@ export interface Fringe {
   labelPos: number;
 }
 
-export const GRID_TYPES = ["rectangular", "radial"] as const;
+export const GRID_TYPES = ["rectangular", "radial", "irregular"] as const;
 export type GridType = (typeof GRID_TYPES)[number];
 
 /**
@@ -205,7 +205,10 @@ export interface Grid {
   dy: number;
   /** Direction of the horizontal streets, degrees clockwise on screen from the x axis. */
   angle: number;
-  /** Rectangular: numbers of horizontal and vertical streets; radial: of radii and rings. */
+  /**
+   * Rectangular: numbers of horizontal and vertical streets; radial: of radii
+   * and rings; irregular: block size and dead end fraction (in %).
+   */
   counts: [number, number];
   width: number;
   /** 0 to 100: how far streets are shifted at random from even spacing, in % of it. */
@@ -216,9 +219,9 @@ export interface Grid {
   streets: number[];
 }
 
-/** Numbers of streets of a new grid. */
+/** Numbers of streets of a new grid; for an irregular one, block size and dead end fraction. */
 export const GRID_COUNTS: Record<GridType, [number, number]> = {
-  rectangular: [1, 1], radial: [3, 1],
+  rectangular: [1, 1], radial: [3, 1], irregular: [80, 20],
 };
 
 /**

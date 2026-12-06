@@ -75,6 +75,70 @@ describe("street grid", () => {
     });
   });
 
+  it("irregular: splits the polygon in two, then each part, until smaller than a block", () => {
+    const cuts = (block: number) =>
+      gridStreets(grid("irregular", SQUARE, { counts: [block, 0] }), 10).map((s) => s.points);
+    // Split is a square around the origin twice the polygon's reach (141) across: 566.
+    expect(cuts(600)).toEqual([]);
+    // The first cut runs through the origin; the parts' cuts end on it (T-junctions).
+    expectPoints(cuts(201).flat(), [[100, 200], [100, 0], [200, 100], [100, 100],
+      [100, 100], [0, 100]]);
+    // Each rank of cuts is narrower than the one above it.
+    const g = grid("irregular", SQUARE, { counts: [201, 0], width: 20 });
+    expect(gridStreets(g, 10).map((s) => s.width)).toEqual([20, 16, 16]);
+    // Parts 141 by 141 are split, and 71 by 141; 71 by 71 ones are not.
+    expect(cuts(100)).toHaveLength(1 + 2 + 4 + 8);
+  });
+
+  it("irregular: the anchor shifts the first cut and turns all of them", () => {
+    const g = grid("irregular", SQUARE, { counts: [201, 0], dy: 20, angle: 90 });
+    const streets = gridStreets(g, 10).map((s) => s.points);
+    expect(streets).toHaveLength(3);
+    expectPoints(streets[0], [[0, 120], [200, 120]]);
+    expectPoints(streets.slice(1).flat(), [[100, 200], [100, 120], [100, 120], [100, 0]]);
+  });
+
+  it("irregular: the anchor turns the streets as a whole, the polygon cropping them", () => {
+    // A near-circle of radius 300: inside radius 250 its streets are not cropped.
+    const circle = Array.from({ length: 64 }, (_, i): Point =>
+      [300 * Math.cos((i * Math.PI) / 32), 300 * Math.sin((i * Math.PI) / 32)]);
+    const g = grid("irregular", circle, { counts: [60, 30], randomness: 80 });
+    const inner = (angle: number) => gridStreets({ ...g, angle }, 10)
+      .map((s) => s.points.map((p) => rotatePoint(p, [0, 0], (-angle * Math.PI) / 180)))
+      .filter((s) => s.every((p) => Math.hypot(...p) < 250))
+      .map((s) => s.map(([x, y]) => `${x.toFixed(3)} ${y.toFixed(3)}`).sort().join(", "))
+      .sort();
+    expect(inner(0).length).toBeGreaterThan(10);
+    expect(inner(30)).toEqual(inner(0));
+  });
+
+  it("irregular: dead ends stop short of one end, past the streets ending on them", () => {
+    const g = grid("irregular", SQUARE, { counts: [201, 100] });
+    const streets = gridStreets(g, 10).map((s) => s.points);
+    expect(streets).toHaveLength(3);
+    // The first cut, at x = 100, still reaches the streets ending on it, at y = 100,
+    // and stops midway to the square's edge (y = 100 ± 283), if inside the polygon.
+    const [a, b] = streets[0];
+    expect(Math.min(a[1], b[1])).toBeLessThanOrEqual(100);
+    expect(Math.max(a[1], b[1])).toBeGreaterThanOrEqual(100);
+    // The others stop midway along the square's half (283), past the polygon's edge.
+    for (const [p, q] of streets.slice(1)) {
+      expect(Math.hypot(p[0] - q[0], p[1] - q[1])).toBeCloseTo(100);
+    }
+  });
+
+  it("irregular: random cuts stay the same for the same seed, and inside the polygon", () => {
+    const g = grid("irregular", SQUARE, { counts: [40, 30], randomness: 80 });
+    expect(gridStreets(g, 10)).toEqual(gridStreets(g, 10));
+    expect(gridStreets(g, 10)).not.toEqual(gridStreets({ ...g, randomness: 0 }, 10));
+    for (const [x, y] of gridStreets(g, 10).flatMap((s) => s.points)) {
+      expect(x).toBeGreaterThanOrEqual(-1e-6);
+      expect(x).toBeLessThanOrEqual(200 + 1e-6);
+      expect(y).toBeGreaterThanOrEqual(-1e-6);
+      expect(y).toBeLessThanOrEqual(200 + 1e-6);
+    }
+  });
+
   it("has its anchor above the origin, midway from the centre to the edge", () => {
     expect(gridAnchor(grid("rectangular"))).toEqual([100, 50]);
     expect(gridAnchor(grid("rectangular", SQUARE, { dx: 20, dy: 10 }))).toEqual([120, 60]);

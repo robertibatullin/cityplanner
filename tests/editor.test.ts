@@ -625,7 +625,7 @@ describe("Building and square", () => {
     rightClick(host.querySelector("polygon.building")!);
     expect(menuButtons().map((b) => b.textContent))
       .toEqual(["Add landmark icon", "Monument", "Church", "Museum", "Theatre", "Government",
-        "Factory", "Delete building"]);
+        "Factory", "Science", "Delete building"]);
     menuButtons()[2].click();
     expect(editor.map.buildings[0]).toMatchObject({ icon: "Church", labelDy: 20 });
     expect(host.querySelector('g.buildings path[data-building="1"]')).not.toBeNull();
@@ -915,6 +915,24 @@ describe("Street grid", () => {
     expect(editor.objectAt(streetEl(1))).toEqual({ kind: "street", id: 1 });
     rightClick(streetEl(1));
     expect(menuButtons()[0].textContent).toBe("Add label");
+  });
+
+  it("irregular: is set up by block size and dead end fraction", () => {
+    editor.gridType = "irregular";
+    editor.tool = "grid";
+    for (const [x, y] of [[300, 0], [500, 0], [500, 200], [300, 200]]) editor.polygonClick(x, y);
+    editor.finishDrawing();
+    editor.tool = "select";
+    const g = editor.map.grids[1];
+    expect(g).toMatchObject({ type: "irregular", counts: [80, 20] });
+    expect(g.streets.length).toBeGreaterThan(0);
+    vi.spyOn(window, "prompt").mockReturnValue("150");
+    rightClick(streetEl(g.streets[0]));
+    expect(menuButtons().map((b) => b.textContent).slice(0, 2))
+      .toEqual(["Block size…", "Dead end fraction…"]);
+    menuButtons()[0].click();
+    expect(g.counts).toEqual([150, 20]);
+    expect(g.streets.length).toBeLessThanOrEqual(3);
   });
 
   it("is deleted with its streets, and undone", () => {

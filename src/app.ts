@@ -248,7 +248,7 @@ export class App {
     return [item("Quay", "quay"), item("Beach", "beach")];
   }
 
-  /** Choices of the street grid tool: rectangular or radial. */
+  /** Choices of the street grid tool: rectangular, radial or irregular. */
   private gridItems(): MenuItem[] {
     const ed = this.editor;
     const item = (label: string, type: GridType): MenuItem => ({
@@ -259,7 +259,8 @@ export class App {
         ed.tool = "grid";
       },
     });
-    return [item("Rectangular", "rectangular"), item("Radial", "radial")];
+    return [item("Rectangular", "rectangular"), item("Radial", "radial"),
+      item("Irregular", "irregular")];
   }
 
   /** Choices of the building, square or basin tool: one per shape. */
@@ -373,7 +374,8 @@ export class App {
       }
       default: {
         const what = ed.tool === "park" ? "Park" : ed.tool === "district" ? "District"
-          : ed.gridType === "rectangular" ? "Rectangular street grid" : "Radial street grid";
+          : ed.gridType === "rectangular" ? "Rectangular street grid"
+            : ed.gridType === "radial" ? "Radial street grid" : "Irregular street grid";
         return drawing
           ? `${what}: click more vertices; finish at the first vertex, by double-click `
             + "or Enter (Esc to cancel)"

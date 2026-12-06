@@ -73,6 +73,10 @@ const LANDMARK_ICONS: Record<LandmarkKind, string> = {
     + "M-7 1L-7-3L-3 1ZM-3 1L-3-3L1 1ZM2.5-5H5V1H2.5Z"
     + "M2.6-7.5A1.2 1.2 0 1 1 5-7.5A1.2 1.2 0 1 1 2.6-7.5Z"
     + "M4.8-10.2A1.6 1.6 0 1 1 8-10.2A1.6 1.6 0 1 1 4.8-10.2Z",
+  // Science or education (university, school, library...): an open book with lines of text.
+  Science: "M-0.6-5Q-4-8-8-6V7Q-4 5-0.6 8ZM0.6-5Q4-8 8-6V7Q4 5 0.6 8Z"
+    + "M-6.5-3.5H-2V-2.7H-6.5ZM-6.5-1H-2V-0.2H-6.5ZM-6.5 1.5H-2V2.3H-6.5ZM-6.5 4H-2V4.8H-6.5Z"
+    + "M2-3.5H6.5V-2.7H2ZM2-1H6.5V-0.2H2ZM2 1.5H6.5V2.3H2ZM2 4H6.5V4.8H2Z",
 };
 
 /** Numbers in the file: at most 3 decimals, no trailing zeros. */

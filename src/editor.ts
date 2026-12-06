@@ -75,6 +75,8 @@ const MAX_LAYER_ITEMS = 12;
 const MAX_LISTED_WAYS = 5;
 /** Most streets of a grid in one direction, radii or rings. */
 const MAX_GRID_STREETS = 50;
+/** Largest block size of an irregular grid. */
+const MAX_GRID_BLOCK = 2000;
 
 const OBJECT_SELECTOR = OBJECT_KINDS.map((kind) => `[data-${kind}]`).join(",");
 
@@ -1000,19 +1002,22 @@ export class Editor {
   }
 
   /**
-   * A street grid's menu: its numbers of streets, the width of its streets,
-   * their randomness; Separate, which leaves its streets as streets of their own.
+   * A street grid's menu: its numbers of streets (an irregular grid: its block
+   * size and dead end fraction), the width of its streets, their randomness;
+   * Separate, which leaves its streets as streets of their own.
    */
   private gridMenu(g: Grid): MenuItem[] {
-    const count = (label: string, i: 0 | 1): MenuItem => ({
+    const count = (label: string, i: 0 | 1, max = MAX_GRID_STREETS): MenuItem => ({
       label: `${label}…`,
-      action: () => this.askGridNumber(g, label, g.counts[i], MAX_GRID_STREETS, (n) => {
+      action: () => this.askGridNumber(g, label, g.counts[i], max, (n) => {
         g.counts[i] = n;
       }),
     });
     const counts = g.type === "rectangular"
       ? [count("Number of horizontal streets", 0), count("Number of vertical streets", 1)]
-      : [count("Number of radii", 0), count("Number of rings", 1)];
+      : g.type === "radial"
+        ? [count("Number of radii", 0), count("Number of rings", 1)]
+        : [count("Block size", 0, MAX_GRID_BLOCK), count("Dead end fraction", 1, 100)];
     return [
       ...counts,
       { label: "Street width…", action: () => this.askStreetWidth(g) },
@@ -1057,7 +1062,7 @@ export class Editor {
     old.slice(places.length).forEach((s) => this.map.deleteStreet(s.id));
     g.streets = places.map((place, i) => {
       const s = old[i] ?? this.map.addStreet(place.points, true);
-      Object.assign(s, place, { name: "", width: g.width });
+      Object.assign(s, place, { name: "" });
       return s.id;
     });
   }
