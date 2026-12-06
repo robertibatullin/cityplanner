@@ -3,20 +3,22 @@
  * editor and written to the file, so the screen and the file always match.
  *
  * Layers, bottom to top: land, districts, parks, street fills, street side
- * lines, landmarks, labels. Streets are split into fills and side lines so
- * that no street's fill covers another street's side lines. All labels are on
- * top, street labels last.
+ * lines, railways, landmarks, labels. Streets are split into fills and side
+ * lines so that no street's fill covers another street's side lines.
+ * Pedestrian fills lie under the others: a crossing of an auto and a
+ * pedestrian street is auto. All labels are on top, street labels last.
  *
  * Each object's main shape holds its model values in data-* attributes (read
- * back by svgio.parseMap): <g class="street">, <g class="landmark">,
- * <polygon class="park">, <polygon class="district">. Every shape and label
- * of an object carries data-<kind> with the object's id; the main shape comes
- * first. The map style is kept in data-* attributes of the root <svg>.
+ * back by svgio.parseMap): <g class="street"> (railways too),
+ * <g class="landmark">, <polygon class="park">, <polygon class="district">.
+ * Every shape and label of an object carries data-<kind> with the object's
+ * id; the main shape comes first. The map style is kept in data-* attributes
+ * of the root <svg>.
  */
 
 import {
-  findJunctions, labelPlacement, type Point, polygonCenter, segmentOutside, streetLongSides,
-  streetPolygon,
+  boundingBox, boxesOverlap, curvedLabelPlacement, junctionAreas, labelPlacement, type Point,
+  polygonCenter, polylineOutside, streetOutline, streetPath, streetPieces, streetSides,
 } from "./geometry";
 import {
   type CityMap, type District, type Landmark, type LandmarkKind, type Park, type Street,
@@ -24,7 +26,8 @@ import {
 } from "./model";
 import {
   DISTRICT_COLORS, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING, DISTRICT_STROKE_WIDTH,
-  FONT_FAMILY, type MapStyle, STREET_STROKE_WIDTH,
+  FONT_FAMILY, type MapStyle, RAILWAY_LINE_WIDTH, RAILWAY_TIE_LENGTH, RAILWAY_TIE_SPACING,
+  RAILWAY_TIE_WIDTH, STREET_STROKE_WIDTH,
 } from "./style";
 
 export const SVG_NS = "http://www.w3.org/2000/svg";
@@ -80,19 +83,14 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
     class: "land", x: 0, y: 0, width: map.width, height: map.height, fill: st.landColor,
   }));
 
-  // Side lines of a street are hidden inside the streets it meets,
-  // except those it passes over by a bridge.
-  const hiders = new Map<number, Point[][]>(map.streets.map((s) => [s.id, []]));
-  for (const { a, b } of findJunctions(map.streets)) {
-    const upper = upperStreet(a, b);
-    if (upper !== a.id) hiders.get(a.id)!.push(streetPolygon(b));
-    if (upper !== b.id) hiders.get(b.id)!.push(streetPolygon(a));
-  }
+  const { hiders, patches } = streetOverlaps(map.streets);
 
+  const defs = svgEl(doc, "defs");
   const districts = svgEl(doc, "g", { class: "districts" });
   const parks = svgEl(doc, "g", { class: "parks" });
   const fills = svgEl(doc, "g", { class: "fills" });
   const sides = svgEl(doc, "g", { class: "sides" });
+  const railways = svgEl(doc, "g", { class: "railways" });
   const landmarks = svgEl(doc, "g", { class: "landmarks" });
   const labels = svgEl(doc, "g", { class: "labels" });
   for (const d of map.districts) {
@@ -108,50 +106,154 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
     labels.append(renderLabel(doc, "landmark", l.id, l.name, l.x + l.labelDx, l.y + l.labelDy,
       st.fontSize, st.labelColor));
   }
-  for (const street of map.streets) {
-    fills.append(renderStreetFill(doc, street, st));
-    sides.append(...renderStreetSides(doc, street, hiders.get(street.id)!, st));
-    labels.append(renderStreetLabel(doc, street, st));
+  // Pedestrian fills first, under the auto ones.
+  const roads = map.streets.filter((s) => s.type !== "railway");
+  for (const s of [...roads.filter((r) => r.type === "pedestrian"),
+    ...roads.filter((r) => r.type === "auto")]) {
+    fills.append(renderStreetFill(doc, s, st));
   }
-  svg.append(districts, parks, fills, sides, landmarks, labels);
+  for (const { street, area } of patches) {
+    fills.append(svgEl(doc, "polygon", {
+      "data-street": String(street.id), points: pointsAttr(area),
+      fill: streetFill(street, st), stroke: "none",
+    }));
+  }
+  for (const s of roads) {
+    sides.append(...renderStreetSides(doc, s, hiders.get(s.id)!, st));
+    labels.append(renderStreetLabel(doc, defs, s, st));
+  }
+  for (const s of map.streets.filter((r) => r.type === "railway")) {
+    railways.append(renderRailway(doc, s, hiders.get(s.id)!, st));
+  }
+  if (defs.childElementCount > 0) svg.append(defs);
+  svg.append(districts, parks, fills, sides, railways, landmarks, labels);
   return svg;
 }
 
-function renderStreetFill(doc: Document, s: Street, st: MapStyle): SVGGElement {
+/**
+ * How streets overlap where they meet. hiders: per street id, the convex
+ * pieces of other streets that hide its side lines (or railway line): all
+ * streets it meets, except those it passes over. A railway hides no street's
+ * sides: under it they go on, over it they cut it. patches: junction areas
+ * where a pedestrian street passes over an auto one, so filled pedestrian.
+ */
+function streetOverlaps(streets: Street[]): {
+  hiders: Map<number, Point[][]>;
+  patches: { street: Street; area: Point[] }[];
+} {
+  const hiders = new Map<number, Point[][]>(streets.map((s) => [s.id, []]));
+  const patches: { street: Street; area: Point[] }[] = [];
+  const pieces = streets.map(streetPieces);
+  const boxes = streets.map((s) => boundingBox(streetOutline(s)));
+  streets.forEach((a, i) => {
+    streets.forEach((b, j) => {
+      if (j <= i || !boxesOverlap(boxes[i], boxes[j])) return;
+      const upper = upperStreet(a, b);
+      if (upper !== a.id && !(b.type === "railway" && a.type !== "railway")) {
+        hiders.get(a.id)!.push(...pieces[j]);
+      }
+      if (upper !== b.id && !(a.type === "railway" && b.type !== "railway")) {
+        hiders.get(b.id)!.push(...pieces[i]);
+      }
+      const [top, bottom] = upper === a.id ? [a, b] : [b, a];
+      if (upper !== null && top.type === "pedestrian" && bottom.type === "auto") {
+        for (const area of junctionAreas(a, b)) patches.push({ street: top, area });
+      }
+    });
+  });
+  return { hiders, patches };
+}
+
+function streetFill(s: Street, st: MapStyle): string {
+  return s.type === "pedestrian" ? st.pedestrianFill : st.streetFill;
+}
+
+/** The street's main shape, holding its model values. */
+function streetGroup(doc: Document, s: Street): SVGGElement {
   const attrs: Record<string, string | number> = {
     class: "street",
     "data-id": String(s.id),
     "data-name": s.name,
-    "data-x1": s.x1, "data-y1": s.y1,
-    "data-x2": s.x2, "data-y2": s.y2,
+    "data-type": s.type,
+    "data-curved": String(s.curved),
+    "data-points": pointsAttr(s.points),
     "data-width": s.width,
     "data-label-pos": s.labelPos,
   };
   if (s.over.length > 0) attrs["data-over"] = s.over.join(" ");
-  const g = svgEl(doc, "g", attrs);
+  return svgEl(doc, "g", attrs);
+}
+
+function renderStreetFill(doc: Document, s: Street, st: MapStyle): SVGGElement {
+  const g = streetGroup(doc, s);
   g.append(svgEl(doc, "polygon", {
     "data-street": String(s.id),
-    points: pointsAttr(streetPolygon(s)), fill: st.streetFill, stroke: "none",
+    points: pointsAttr(streetOutline(s)), fill: streetFill(s, st), stroke: "none",
   }));
   return g;
 }
 
 function renderStreetSides(
   doc: Document, s: Street, hiders: Point[][], st: MapStyle,
-): SVGLineElement[] {
-  return streetLongSides(s)
-    .flatMap((side) => segmentOutside(side, hiders))
-    .map(([[ax, ay], [bx, by]]) => svgEl(doc, "line", {
-      "data-street": String(s.id),
-      x1: ax, y1: ay, x2: bx, y2: by,
+): SVGPolylineElement[] {
+  return streetSides(s)
+    .flatMap((side) => polylineOutside(side, hiders))
+    .map((run) => svgEl(doc, "polyline", {
+      "data-street": String(s.id), points: pointsAttr(run), fill: "none",
       stroke: st.streetStroke, "stroke-width": STREET_STROKE_WIDTH,
     }));
 }
 
-function renderStreetLabel(doc: Document, s: Street, st: MapStyle): SVGTextElement {
-  const lp = labelPlacement(s, st.fontSize);
-  const text = renderLabel(doc, "street", s.id, s.name, lp.x, lp.y, st.fontSize, st.labelColor);
-  text.setAttribute("transform", `rotate(${fmt(lp.angle)} ${fmt(lp.x)} ${fmt(lp.y)})`);
+/**
+ * A railway: its main shape holds an invisible band to click it by, then the
+ * visible runs of its line, each a thin line and a dashed wide one (the ties).
+ */
+function renderRailway(doc: Document, s: Street, hiders: Point[][], st: MapStyle): SVGGElement {
+  const g = streetGroup(doc, s);
+  const id = String(s.id);
+  g.append(svgEl(doc, "polygon", {
+    "data-street": id, points: pointsAttr(streetOutline(s)), fill: "none", stroke: "none",
+  }));
+  for (const run of polylineOutside(streetPath(s), hiders)) {
+    const points = pointsAttr(run);
+    g.append(
+      svgEl(doc, "polyline", {
+        "data-street": id, points, fill: "none",
+        stroke: st.railwayColor, "stroke-width": RAILWAY_LINE_WIDTH,
+      }),
+      svgEl(doc, "polyline", {
+        "data-street": id, points, fill: "none",
+        stroke: st.railwayColor, "stroke-width": RAILWAY_TIE_LENGTH,
+        "stroke-dasharray": `${fmt(RAILWAY_TIE_WIDTH)} ${fmt(RAILWAY_TIE_SPACING)}`,
+      }),
+    );
+  }
+  return g;
+}
+
+function pathData(points: Point[]): string {
+  return `M${points.map(([x, y]) => `${fmt(x)} ${fmt(y)}`).join("L")}`;
+}
+
+/** A straight street's label is rotated along it; a curved one's bends along it. */
+function renderStreetLabel(
+  doc: Document, defs: SVGDefsElement, s: Street, st: MapStyle,
+): SVGTextElement {
+  if (!s.curved) {
+    const lp = labelPlacement(s, st.fontSize);
+    const text = renderLabel(doc, "street", s.id, s.name, lp.x, lp.y, st.fontSize, st.labelColor);
+    text.setAttribute("transform", `rotate(${fmt(lp.angle)} ${fmt(lp.x)} ${fmt(lp.y)})`);
+    return text;
+  }
+  const lp = curvedLabelPlacement(s, st.fontSize);
+  const pathId = `street-label-path-${s.id}`;
+  defs.append(svgEl(doc, "path", { id: pathId, d: pathData(lp.path) }));
+  const text = renderLabel(doc, "street", s.id, "", 0, 0, st.fontSize, st.labelColor);
+  text.removeAttribute("x");
+  text.removeAttribute("y");
+  const textPath = svgEl(doc, "textPath", { href: `#${pathId}`, startOffset: `${fmt(lp.pos * 100)}%` });
+  textPath.textContent = s.name;
+  text.append(textPath);
   return text;
 }
 

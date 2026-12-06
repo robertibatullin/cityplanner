@@ -1,14 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
-  findJunctions, junctionArea, LABEL_GAP, labelAngle, labelPlacement, type Point,
-  polygonCenter, projectOnStreet, segmentOutside, streetLongSides, streetPolygon,
+  curvedLabelPlacement, curvePoints, findJunctions, junctionAreas, LABEL_GAP, labelAngle,
+  labelPlacement, offsetPolyline, type Point, polygonCenter, polylineOutside, projectOnStreet,
+  rotatePoint, segmentOutside, streetOutline, streetPieces, streetSides,
 } from "../src/geometry";
 import type { Street } from "../src/model";
 
 const FONT = 12;
 
 function street(x1: number, y1: number, x2: number, y2: number, width = 20, id = 1): Street {
-  return { id, name: "S", x1, y1, x2, y2, width, labelPos: 0.5, over: [] };
+  return {
+    id, name: "S", type: "auto", points: [[x1, y1], [x2, y2]], curved: false, width,
+    labelPos: 0.5, over: [],
+  };
+}
+
+function curve(points: Point[], width = 20, id = 1): Street {
+  return { ...street(0, 0, 1, 0, width, id), points, curved: true };
 }
 
 function expectPoints(actual: Point[], expected: Point[]): void {
@@ -21,15 +29,77 @@ function expectPoints(actual: Point[], expected: Point[]): void {
 
 describe("street shape", () => {
   it("builds the rectangle of a horizontal street", () => {
-    expectPoints(streetPolygon(street(0, 0, 100, 0, 20)),
+    expectPoints(streetOutline(street(0, 0, 100, 0, 20)),
       [[0, 10], [100, 10], [100, -10], [0, -10]]);
+    expect(streetPieces(street(0, 0, 100, 0, 20))).toHaveLength(1);
   });
 
   it("has long sides parallel to the street", () => {
-    const [[a, b], [c, d]] = streetLongSides(street(0, 0, 0, 50, 10));
+    const [[a, b], [c, d]] = streetSides(street(0, 0, 0, 50, 10));
     expect(a[0]).toBeCloseTo(b[0]);
     expect(c[0]).toBeCloseTo(d[0]);
     expect(new Set([Math.round(a[0]), Math.round(c[0])])).toEqual(new Set([-5, 5]));
+  });
+
+  it("keeps a side at the same distance around a bend (mitre)", () => {
+    const side = offsetPolyline([[0, 0], [100, 0], [100, 100]], 10);
+    // Normal (-dy, dx) of a rightward line points down: the side runs inside the bend.
+    expectPoints(side, [[0, 10], [90, 10], [90, 100]]);
+  });
+});
+
+describe("curve", () => {
+  it("runs from the first control point to the last, pulled toward the inner ones", () => {
+    const pts = curvePoints([[0, 0], [50, 100], [100, 0]]);
+    expectPoints([pts[0], pts[pts.length - 1]], [[0, 0], [100, 0]]);
+    const top = Math.max(...pts.map(([, y]) => y));
+    expect(top).toBeCloseTo(50); // a quadratic Bezier reaches half way to its control point
+    expect(pts.length).toBeGreaterThan(10);
+  });
+
+  it("joins its pieces at the midpoints between inner control points", () => {
+    const pts = curvePoints([[0, 0], [100, 0], [100, 100], [200, 100]]);
+    expect(pts.some(([x, y]) => Math.hypot(x - 100, y - 50) < 1e-9)).toBe(true);
+  });
+
+  it("of two points is a straight line", () => {
+    expect(curvePoints([[0, 0], [10, 0]])).toEqual([[0, 0], [10, 0]]);
+  });
+
+  it("meets a straight street once per crossing", () => {
+    // An arch from (0,0) up to y = -50 and down to (200,0), crossed by a horizontal street.
+    const arch = curve([[0, 0], [100, -100], [200, 0]], 10, 1);
+    const across = street(-50, -20, 250, -20, 10, 2);
+    const areas = junctionAreas(arch, across);
+    expect(areas).toHaveLength(2);
+    expect(findJunctions([arch, across])).toHaveLength(2);
+  });
+
+  it("projects a point onto its length", () => {
+    const c = curve([[0, 0], [100, 0], [100, 100]]);
+    expect(projectOnStreet(c, -10, 0)).toBe(0);
+    expect(projectOnStreet(c, 100, 200)).toBe(1);
+  });
+
+  it("has its label path left to right, flipping the label position", () => {
+    const c = curve([[200, 0], [100, 50], [0, 0]], 20);
+    c.labelPos = 0.25;
+    const lp = curvedLabelPlacement(c, FONT);
+    expect(lp.path[0][0]).toBeLessThan(lp.path[lp.path.length - 1][0]);
+    expect(lp.pos).toBeCloseTo(0.75);
+    expect(lp.inside).toBe(true);
+  });
+
+  it("has its label above a narrow street", () => {
+    const lp = curvedLabelPlacement(curve([[0, 0], [100, 0], [200, 0]], 6), FONT);
+    expect(lp.inside).toBe(false);
+    expect(lp.path[0][1]).toBeCloseTo(-(3 + LABEL_GAP + FONT / 2));
+  });
+});
+
+describe("rotatePoint", () => {
+  it("turns clockwise on screen for a positive angle", () => {
+    expectPoints([rotatePoint([10, 0], [0, 0], Math.PI / 2)], [[0, 10]]);
   });
 });
 
@@ -93,7 +163,7 @@ describe("junctions", () => {
   const vertical = street(100, -100, 100, 100, 10, 2);
 
   it("is the area shared by two crossing streets", () => {
-    const area = junctionArea(horizontal, vertical)!;
+    const [area] = junctionAreas(horizontal, vertical);
     const xs = area.map(([x]) => x);
     const ys = area.map(([, y]) => y);
     expect(Math.min(...xs)).toBeCloseTo(95);
@@ -103,11 +173,11 @@ describe("junctions", () => {
   });
 
   it("exists where a street ends on another one's side", () => {
-    expect(junctionArea(horizontal, street(50, 5, 50, 100, 10))).not.toBeNull();
+    expect(junctionAreas(horizontal, street(50, 5, 50, 100, 10))).toHaveLength(1);
   });
 
   it("does not exist between apart streets", () => {
-    expect(junctionArea(horizontal, street(0, 50, 200, 50))).toBeNull();
+    expect(junctionAreas(horizontal, street(0, 50, 200, 50))).toEqual([]);
     expect(findJunctions([horizontal, vertical, street(0, 50, 30, 50, 20, 3)]))
       .toHaveLength(1);
   });
@@ -131,6 +201,13 @@ describe("segmentOutside", () => {
 
   it("drops a segment wholly inside", () => {
     expect(segmentOutside([[45, 0], [55, 0]], [square])).toEqual([]);
+  });
+
+  it("joins the outside parts of a polyline into unbroken runs", () => {
+    const runs = polylineOutside([[0, 0], [20, 0], [50, 0], [100, 0], [100, 50]], [square]);
+    expect(runs).toHaveLength(2);
+    expectPoints(runs[0], [[0, 0], [20, 0], [40, 0]]);
+    expectPoints(runs[1], [[60, 0], [100, 0], [100, 50]]);
   });
 });
 

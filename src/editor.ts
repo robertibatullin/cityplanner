@@ -1,15 +1,20 @@
 /** The drawing area: shows the map and handles mouse interaction with it. */
 
 import { type MenuItem, showContextMenu } from "./contextMenu";
-import { findJunctions, type Point, polygonCenter, projectOnStreet } from "./geometry";
 import {
-  CityMap, type District, LANDMARK_LABEL_RANGE, type LandmarkKind, OBJECT_KINDS, type ObjectKind,
-  type ObjectRef, setUpperStreet, type Street, upperStreet,
+  curvePoints, findJunctions, type Point, polygonCenter, projectOnStreet, rotatePoint,
+  streetCenter,
+} from "./geometry";
+import {
+  CityMap, type District, LANDMARK_LABEL_RANGE, type LandmarkKind, type MapObjects,
+  OBJECT_KINDS, type ObjectKind, type ObjectRef, setUpperStreet, type Street, type StreetType,
+  upperStreet,
 } from "./model";
 import { pointsAttr, renderMap, svgEl } from "./render";
 import { DISTRICT_COLORS, type MapStyle } from "./style";
 
-export type Tool = "select" | "street" | "landmark" | "park" | "district";
+/** street: a straight street; curve: a curved street. */
+export type Tool = "select" | "street" | "curve" | "railway" | "landmark" | "park" | "district";
 
 export type Selection =
   | ObjectRef
@@ -30,6 +35,8 @@ const HANDLE_RADIUS = 5;
 const UNDO_LIMIT = 200;
 /** Mouse travel (screen px) that turns a press into a drag. */
 const DRAG_THRESHOLD = 3;
+/** A pasted copy is placed this far right and down of the object copied, map px. */
+export const PASTE_OFFSET = 20;
 
 const OBJECT_SELECTOR = OBJECT_KINDS.map((kind) => `[data-${kind}]`).join(",");
 
@@ -48,7 +55,7 @@ interface Drag {
 export class Editor {
   map = new CityMap();
   dirty = false;
-  /** Points placed of the street, park or district being drawn. */
+  /** Points placed of the street, railway, park or district being drawn. */
   pending: Point[] = [];
   /** Kind of landmark the landmark tool places. */
   landmarkKind: LandmarkKind = "Monument";
@@ -59,8 +66,13 @@ export class Editor {
   private readonly host: HTMLElement;
   private currentTool: Tool = "street";
   private svg!: SVGSVGElement;
+  /** Dashed line through the points placed, to the mouse. */
   private preview: SVGPolylineElement | null = null;
+  /** The curve so far, when drawing a curved street or railway. */
+  private previewCurve: SVGPolylineElement | null = null;
   private drag: Drag | null = null;
+  /** Copy of the object copied last, and its kind. */
+  private clipboard: { kind: ObjectKind; obj: MapObjects[ObjectKind] } | null = null;
   /** Closes the open name editor, saving its text if commit is true. */
   private endNameEdit: ((commit: boolean) => void) | null = null;
   /** The map as it was before each change: older first. */
@@ -71,7 +83,7 @@ export class Editor {
     this.host = host;
     host.dataset.tool = this.currentTool;
     host.addEventListener("click", (e) => this.onClick(e));
-    host.addEventListener("dblclick", () => this.finishPolygon());
+    host.addEventListener("dblclick", () => this.finishDrawing());
     host.addEventListener("mousedown", (e) => this.onMouseDown(e));
     host.addEventListener("mousemove", (e) => this.onMouseMove(e));
     host.addEventListener("contextmenu", (e) => this.onContextMenu(e));
@@ -109,14 +121,27 @@ export class Editor {
     this.markSelection();
     this.addHandles();
     this.preview = null;
+    this.previewCurve = null;
     if (this.pending.length > 0) {
-      this.preview = svgEl(document, "polyline", {
-        class: "preview", points: pointsAttr(this.pending),
-      });
+      this.preview = svgEl(document, "polyline", { class: "preview" });
       this.svg.append(this.preview);
+      if (this.drawsCurve) {
+        this.previewCurve = svgEl(document, "polyline", { class: "preview curve" });
+        this.svg.append(this.previewCurve);
+      }
+      this.showPreview(this.pending);
     }
     this.host.replaceChildren(this.svg);
     this.onChange();
+  }
+
+  private get drawsCurve(): boolean {
+    return this.currentTool === "curve" || this.currentTool === "railway";
+  }
+
+  private showPreview(points: Point[]): void {
+    this.preview?.setAttribute("points", pointsAttr(points));
+    this.previewCurve?.setAttribute("points", pointsAttr(curvePoints(points)));
   }
 
   /** Editor-only shapes to click junctions by; under the labels, so these stay clickable. */
@@ -135,7 +160,9 @@ export class Editor {
     if (sel?.kind === "label") {
       el = this.svg.querySelector(`text.label[data-${sel.of}="${sel.id}"]`);
     } else if (sel?.kind === "junction") {
-      el = this.svg.querySelector(`.junction[data-a="${sel.a}"][data-b="${sel.b}"]`);
+      // A curve may meet a street more than once: all these junctions are one.
+      this.svg.querySelectorAll(`.junction[data-a="${sel.a}"][data-b="${sel.b}"]`)
+        .forEach((j) => j.classList.add("selected"));
     } else if (sel) {
       // The object's main shape comes first (see render.ts).
       el = this.svg.querySelector(`[data-${sel.kind}="${sel.id}"]`);
@@ -179,9 +206,17 @@ export class Editor {
     const [sx, sy] = this.pending[0];
     if (Math.hypot(x - sx, y - sy) < MIN_STREET_LENGTH) return;
     this.saveUndo();
-    this.map.addStreet(sx, sy, x, y);
+    this.map.addStreet([[sx, sy], [x, y]]);
     this.pending = [];
     this.changed();
+  }
+
+  /** Handle a click of the curve or railway tool: add a control point. */
+  curveClick(x: number, y: number): void {
+    const last = this.pending.at(-1);
+    if (last && Math.hypot(x - last[0], y - last[1]) < MIN_STREET_LENGTH) return;
+    this.pending.push([x, y]);
+    this.redraw();
   }
 
   /** Place a landmark of the current kind at (x, y). */
@@ -195,22 +230,32 @@ export class Editor {
   polygonClick(x: number, y: number): void {
     const pts = this.pending;
     if (pts.length >= 3 && Math.hypot(x - pts[0][0], y - pts[0][1]) < CLOSE_DISTANCE) {
-      this.finishPolygon();
+      this.finishDrawing();
       return;
     }
-    const last = pts.at(-1);
-    if (last && Math.hypot(x - last[0], y - last[1]) < MIN_STREET_LENGTH) return;
-    pts.push([x, y]);
-    this.redraw();
+    this.curveClick(x, y);
   }
 
-  /** Make a park or district of the vertices placed, if there are at least 3. */
-  finishPolygon(): void {
-    if (this.pending.length < 3) return;
-    if (this.currentTool !== "park" && this.currentTool !== "district") return;
-    this.saveUndo();
-    if (this.currentTool === "park") this.map.addPark(this.pending);
-    else this.map.addDistrict(this.pending);
+  /**
+   * Enter or double-click: make a curved street or railway of the control
+   * points placed (at least 2), or a park or district of the vertices (at least 3).
+   */
+  finishDrawing(): void {
+    const tool = this.currentTool;
+    const pts = this.pending;
+    if (tool === "curve" || tool === "railway") {
+      if (pts.length < 2) return;
+      this.saveUndo();
+      if (tool === "curve") this.map.addStreet(pts, true);
+      else this.map.addRailway(pts);
+    } else if (tool === "park" || tool === "district") {
+      if (pts.length < 3) return;
+      this.saveUndo();
+      if (tool === "park") this.map.addPark(pts);
+      else this.map.addDistrict(pts);
+    } else {
+      return;
+    }
     this.pending = [];
     this.changed();
   }
@@ -228,13 +273,14 @@ export class Editor {
     if (!p) return;
     if (this.currentTool === "street") this.streetClick(...p);
     else if (this.currentTool === "landmark") this.placeLandmark(...p);
+    else if (this.drawsCurve) this.curveClick(...p);
     else this.polygonClick(...p);
   }
 
   private onMouseMove(e: MouseEvent): void {
     if (!this.preview) return;
     const p = this.toMapPoint(e.clientX, e.clientY);
-    if (p) this.preview.setAttribute("points", pointsAttr([...this.pending, p]));
+    if (p) this.showPreview([...this.pending, p]);
   }
 
   // ---------- selecting ----------
@@ -259,14 +305,31 @@ export class Editor {
     return a && b ? [a, b] : undefined;
   }
 
-  private onMouseDown(e: MouseEvent): void {
-    if (e.button !== 0 || this.currentTool !== "select") return;
-    const target = e.target instanceof Element ? e.target : null;
-    const handle = target?.closest("circle.handle");
+  /** The control point clicked, of the selected object, if any. */
+  private handleAt(target: EventTarget | null): { ref: ObjectRef; index: number } | undefined {
+    const handle = target instanceof Element ? target.closest("circle.handle") : null;
     const sel = this.selection;
-    if (handle && sel && sel.kind !== "label" && sel.kind !== "junction") {
-      const index = Number(handle.getAttribute("data-handle"));
-      this.startDrag(e, (from, to) => this.moveControlPoint(sel, index, from, to));
+    if (!handle || !sel || sel.kind === "label" || sel.kind === "junction") return undefined;
+    return { ref: sel, index: Number(handle.getAttribute("data-handle")) };
+  }
+
+  /**
+   * Select mode: the left button selects, drags a control point to move it,
+   * drags a name to move it; the right button drags a control point to rotate.
+   */
+  private onMouseDown(e: MouseEvent): void {
+    if (this.currentTool !== "select") return;
+    const handle = this.handleAt(e.target);
+    if (e.button === 2) {
+      if (handle) {
+        this.startDrag(e, (from, to) => this.rotateControlPoint(handle.ref, handle.index, from, to));
+      }
+      return;
+    }
+    if (e.button !== 0) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (handle) {
+      this.startDrag(e, (from, to) => this.moveControlPoint(handle.ref, handle.index, from, to));
       return;
     }
     const junction = this.junctionAt(target);
@@ -317,14 +380,15 @@ export class Editor {
   // ---------- editing ----------
 
   /**
-   * Points an object is dragged by. A street has its ends and middle, a park
-   * or district its vertices and centre, a landmark its position. The last
-   * point moves the whole object; the others reshape it.
+   * Points an object is dragged by. A street has its control points (ends of
+   * a straight one) and centre, a park or district its vertices and centre, a
+   * landmark its position. The last point moves the whole object; the others
+   * reshape it, or rotate it around the last one.
    */
   controlPoints(ref: ObjectRef): Point[] {
     if (ref.kind === "street") {
       const s = this.map.get("street", ref.id)!;
-      return [[s.x1, s.y1], [s.x2, s.y2], [(s.x1 + s.x2) / 2, (s.y1 + s.y2) / 2]];
+      return [...s.points, streetCenter(s)];
     }
     if (ref.kind === "landmark") {
       const l = this.map.get("landmark", ref.id)!;
@@ -337,7 +401,8 @@ export class Editor {
   /**
    * Move control point `index` of the object by the mouse travel from-to.
    * One step of a drag: the drag saves the undo state once, at its start.
-   * Returns false if refused: a street end may not come too close to the other end.
+   * Returns false if refused: a street's control point may not come too close
+   * to the next one.
    */
   moveControlPoint(ref: ObjectRef, index: number, from: Point, to: Point): boolean {
     const dx = to[0] - from[0];
@@ -345,10 +410,12 @@ export class Editor {
     const whole = index === this.controlPoints(ref).length - 1;
     if (ref.kind === "street") {
       const s = this.map.get("street", ref.id)!;
-      const [x1, y1] = whole || index === 0 ? [s.x1 + dx, s.y1 + dy] : [s.x1, s.y1];
-      const [x2, y2] = whole || index === 1 ? [s.x2 + dx, s.y2 + dy] : [s.x2, s.y2];
-      if (Math.hypot(x2 - x1, y2 - y1) < MIN_STREET_LENGTH) return false;
-      Object.assign(s, { x1, y1, x2, y2 });
+      const points = s.points.map(([x, y], i): Point =>
+        whole || i === index ? [x + dx, y + dy] : [x, y]);
+      const tooClose = points.slice(1).some(([x, y], i) =>
+        Math.hypot(x - points[i][0], y - points[i][1]) < MIN_STREET_LENGTH);
+      if (tooClose) return false;
+      s.points = points;
     } else if (ref.kind === "landmark") {
       const l = this.map.get("landmark", ref.id)!;
       l.x += dx;
@@ -357,6 +424,34 @@ export class Editor {
       const area = this.map.get(ref.kind, ref.id)!;
       area.points = area.points.map(([x, y], i): Point =>
         whole || i === index ? [x + dx, y + dy] : [x, y]);
+    }
+    this.changed();
+    return true;
+  }
+
+  /**
+   * Rotate the street, park or district around its centre (its last control
+   * point) by the angle the mouse travel from-to turns control point `index`
+   * by. A moved park or district label turns with it. One step of a drag.
+   * Returns false if refused: the centre does not rotate, nor does a landmark.
+   */
+  rotateControlPoint(ref: ObjectRef, index: number, from: Point, to: Point): boolean {
+    const points = this.controlPoints(ref);
+    if (ref.kind === "landmark" || index === points.length - 1) return false;
+    const center = points[points.length - 1];
+    const [cx, cy] = center;
+    if (Math.hypot(from[0] - cx, from[1] - cy) < 1 || Math.hypot(to[0] - cx, to[1] - cy) < 1) {
+      return false; // no direction this near the centre
+    }
+    const angle = Math.atan2(to[1] - cy, to[0] - cx) - Math.atan2(from[1] - cy, from[0] - cx);
+    const turn = (p: Point) => rotatePoint(p, center, angle);
+    if (ref.kind === "street") {
+      const s = this.map.get("street", ref.id)!;
+      s.points = s.points.map(turn);
+    } else {
+      const area = this.map.get(ref.kind, ref.id)!;
+      area.points = area.points.map(turn);
+      [area.labelDx, area.labelDy] = rotatePoint([area.labelDx, area.labelDy], [0, 0], angle);
     }
     this.changed();
     return true;
@@ -421,6 +516,7 @@ export class Editor {
 
   private onContextMenu(e: MouseEvent): void {
     e.preventDefault();
+    if (this.handleAt(e.target)) return; // the right button rotates by a control point
     this.pending = [];
     const junction = this.junctionAt(e.target);
     const obj = this.objectAt(e.target);
@@ -436,10 +532,19 @@ export class Editor {
   }
 
   private objectMenu(ref: ObjectRef): MenuItem[] {
-    const del: MenuItem = { label: `Delete ${ref.kind}`, action: () => this.deleteSelected() };
-    if (ref.kind === "street") {
-      const street = this.map.get("street", ref.id)!;
-      return [{ label: "Set width…", action: () => this.askStreetWidth(street) }, del];
+    const street = ref.kind === "street" ? this.map.get("street", ref.id)! : null;
+    const what = street?.type === "railway" ? "railway" : ref.kind;
+    const del: MenuItem = { label: `Delete ${what}`, action: () => this.deleteSelected() };    if (street?.type === "railway") return [del];
+    if (street) {
+      const type = (label: string, t: StreetType): MenuItem => ({
+        label, checked: street.type === t, action: () => this.setStreetType(street, t),
+      });
+      return [
+        { label: "Set width…", action: () => this.askStreetWidth(street) },
+        type("Auto", "auto"),
+        type("Pedestrian", "pedestrian"),
+        del,
+      ];
     }
     if (ref.kind === "district") {
       const d = this.map.get("district", ref.id)!;
@@ -451,16 +556,29 @@ export class Editor {
     return [del];
   }
 
+  /** Streets meet by a crossing or a bridge; a railway meets anything by a bridge. */
   private showJunctionMenu(e: MouseEvent, a: Street, b: Street): void {
     const upper = upperStreet(a, b);
     const item = (label: string, upperId: number | null) => ({
       label, checked: upper === upperId, action: () => this.setJunction(a, b, upperId),
     });
-    showContextMenu(e.clientX, e.clientY, [
-      item("Crossing", null),
-      item(`Bridge: ${a.name} over ${b.name}`, a.id),
-      item(`Bridge: ${b.name} over ${a.name}`, b.id),
-    ]);
+    const railA = a.type === "railway";
+    const railB = b.type === "railway";
+    let items: MenuItem[];
+    if (railA && railB) {
+      const [first, second] = a.id < b.id ? [a, b] : [b, a];
+      items = [item("First railway above", first.id), item("Second railway above", second.id)];
+    } else if (railA || railB) {
+      const [rail, street] = railA ? [a, b] : [b, a];
+      items = [item("Street above", street.id), item("Railway above", rail.id)];
+    } else {
+      items = [
+        item("Crossing", null),
+        item(`Bridge: ${a.name} over ${b.name}`, a.id),
+        item(`Bridge: ${b.name} over ${a.name}`, b.id),
+      ];
+    }
+    showContextMenu(e.clientX, e.clientY, items);
   }
 
   private askStreetWidth(street: Street): void {
@@ -483,6 +601,13 @@ export class Editor {
   setStreetWidth(street: Street, width: number): void {
     this.saveUndo();
     street.width = width;
+    this.changed();
+  }
+
+  setStreetType(street: Street, type: StreetType): void {
+    if (street.type === type) return;
+    this.saveUndo();
+    street.type = type;
     this.changed();
   }
 
@@ -522,6 +647,47 @@ export class Editor {
     this.map.delete(sel);
     this.selection = null;
     this.changed();
+  }
+
+  // ---------- copy and paste ----------
+
+  /** The object selected, or the object of the label selected. */
+  private selectedObject(): ObjectRef | null {
+    const sel = this.selection;
+    if (!sel || sel.kind === "junction") return null;
+    return sel.kind === "label" ? { kind: sel.of, id: sel.id } : sel;
+  }
+
+  get canCopy(): boolean {
+    return this.currentTool === "select" && this.selectedObject() !== null;
+  }
+
+  get canPaste(): boolean {
+    return this.currentTool === "select" && this.clipboard !== null;
+  }
+
+  /** Ctrl+C in select mode: remember a copy of the selected object. */
+  copy(): void {
+    const ref = this.selectedObject();
+    if (!this.canCopy || !ref) return;
+    this.clipboard = { kind: ref.kind, obj: structuredClone(this.map.get(ref.kind, ref.id)!) };
+  }
+
+  /**
+   * Ctrl+V in select mode: add a copy of the object copied, label and name
+   * unchanged, PASTE_OFFSET right and down of it, and select it. The next
+   * paste goes PASTE_OFFSET further.
+   */
+  paste(): void {
+    const clip = this.clipboard;
+    if (!this.canPaste || !clip) return;
+    this.saveUndo();
+    const copy = this.map.addCopy(clip.kind, clip.obj);
+    const ref: ObjectRef = { kind: clip.kind, id: copy.id };
+    this.selection = ref;
+    const center = this.controlPoints(ref).length - 1;
+    this.moveControlPoint(ref, center, [0, 0], [PASTE_OFFSET, PASTE_OFFSET]);
+    clip.obj = structuredClone(copy);
   }
 
   // ---------- undo ----------

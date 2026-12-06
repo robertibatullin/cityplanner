@@ -4,7 +4,9 @@
 export interface MapStyle {
   landColor: string;
   streetFill: string;
+  pedestrianFill: string;
   streetStroke: string;
+  railwayColor: string;
   labelColor: string;
   landmarkColor: string;
   parkFill: string;
@@ -18,7 +20,9 @@ export interface MapStyle {
 export const DEFAULT_STYLE: MapStyle = {
   landColor: "#ece8dc",
   streetFill: "#ffffff",
+  pedestrianFill: "#f7eaa8",
   streetStroke: "#555555",
+  railwayColor: "#8a8a8a",
   labelColor: "#222222",
   landmarkColor: "#5a3e2b",
   parkFill: "#c5e3ad",
@@ -28,6 +32,11 @@ export const DEFAULT_STYLE: MapStyle = {
 };
 
 export const STREET_STROKE_WIDTH = 1.5;
+/** A railway is a thin line crossed by short strokes: ---|---|---. */
+export const RAILWAY_LINE_WIDTH = 1.5;
+export const RAILWAY_TIE_LENGTH = 7;
+export const RAILWAY_TIE_WIDTH = 1.5;
+export const RAILWAY_TIE_SPACING = 10;
 export const DISTRICT_STROKE_WIDTH = 2;
 export const FONT_FAMILY = "Arial, sans-serif";
 /** District label font size, relative to the map's font size. */

@@ -9,16 +9,18 @@ import { parseMap, serializeMap } from "./svgio";
 
 const APP_NAME = "CityPlanner";
 
-/** Tools chosen by a plain key press (KeyboardEvent.code). */
+/** Tools chosen by a plain key press (KeyboardEvent.code). L opens a menu of landmark kinds. */
 const TOOL_KEYS: Record<string, Tool> = {
-  Space: "select", KeyS: "street", KeyL: "landmark", KeyP: "park", KeyD: "district",
+  Space: "select", KeyS: "street", KeyC: "curve", KeyR: "railway", KeyP: "park", KeyD: "district",
 };
 
 /** Map colors set in Edit > Colors, in dialog order. */
 const COLOR_FIELDS: [keyof MapStyle, string][] = [
   ["landColor", "Land"],
   ["streetFill", "Streets"],
+  ["pedestrianFill", "Pedestrian streets"],
   ["streetStroke", "Street sides"],
+  ["railwayColor", "Railways"],
   ["labelColor", "Labels"],
   ["landmarkColor", "Landmarks"],
   ["parkFill", "Parks"],
@@ -103,13 +105,16 @@ export class App {
   private readonly status = byId("status");
   /** The open menu of the menu bar, if any. */
   private barMenu: HTMLElement | null = null;
+  private readonly workspace = byId("workspace");
+  /** Latest mouse position in the window, where the L key opens its menu. */
+  private mouse = { x: 0, y: 0 };
 
   constructor() {
-    this.editor = new Editor(byId("workspace"));
+    this.editor = new Editor(this.workspace);
     this.editor.onChange = () => this.refresh();
 
     const menubar = byId("menubar");
-    for (const name of ["File", "Edit", "Draw"]) {
+    for (const name of ["File", "Edit", "Draw", "View"]) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = name;
@@ -121,6 +126,9 @@ export class App {
       menubar.append(button);
     }
     document.addEventListener("keydown", (e) => this.onKeyDown(e));
+    document.addEventListener("mousemove", (e) => {
+      this.mouse = { x: e.clientX, y: e.clientY };
+    });
     window.addEventListener("beforeunload", (e) => {
       if (this.editor.dirty) e.preventDefault();
     });
@@ -149,30 +157,54 @@ export class App {
         { label: "Select", shortcut: "Space", ...tool("select") },
         { label: "Undo", shortcut: "Ctrl+Z", disabled: !ed.canUndo, action: () => ed.undo() },
         { label: "Redo", shortcut: "Ctrl+Y", disabled: !ed.canRedo, action: () => ed.redo() },
+        { label: "Copy", shortcut: "Ctrl+C", disabled: !ed.canCopy, action: () => ed.copy() },
+        { label: "Paste", shortcut: "Ctrl+V", disabled: !ed.canPaste, action: () => ed.paste() },
         { label: "Canvas size…", action: () => void this.askCanvasSize() },
         { label: "Colors…", action: () => void this.askColors() },
         { label: "Settings…", action: () => void this.askSettings() },
       ];
     }
+    if (name === "View") {
+      const hidden = this.districtsHidden;
+      return [{
+        label: hidden ? "Show districts" : "Hide districts",
+        action: () => this.workspace.classList.toggle("hide-districts", !hidden),
+      }];
+    }
     return [
       {
-        label: "Street", checked: ed.tool === "street",
-        submenu: [{ label: "Straight", shortcut: "S", ...tool("street") }],
+        label: "Street", checked: ed.tool === "street" || ed.tool === "curve",
+        submenu: [
+          { label: "Straight", shortcut: "S", ...tool("street") },
+          { label: "Curved", shortcut: "C", ...tool("curve") },
+        ],
       },
+      { label: "Railway", shortcut: "R", ...tool("railway") },
       {
         label: "Landmark", shortcut: "L", checked: ed.tool === "landmark",
-        submenu: LANDMARK_KINDS.map((kind) => ({
-          label: kind,
-          checked: ed.tool === "landmark" && ed.landmarkKind === kind,
-          action: () => {
-            ed.landmarkKind = kind;
-            ed.tool = "landmark";
-          },
-        })),
+        submenu: this.landmarkItems(),
       },
       { label: "Park", shortcut: "P", ...tool("park") },
       { label: "District", shortcut: "D", ...tool("district") },
     ];
+  }
+
+  /** Choices of the landmark tool: one per kind. */
+  private landmarkItems(): MenuItem[] {
+    const ed = this.editor;
+    return LANDMARK_KINDS.map((kind) => ({
+      label: kind,
+      checked: ed.tool === "landmark" && ed.landmarkKind === kind,
+      action: () => {
+        ed.landmarkKind = kind;
+        ed.tool = "landmark";
+      },
+    }));
+  }
+
+  /** View > Hide districts: hidden on screen only, still saved. */
+  private get districtsHidden(): boolean {
+    return this.workspace.classList.contains("hide-districts");
   }
 
   private refresh(): void {
@@ -188,10 +220,17 @@ export class App {
     switch (ed.tool) {
       case "select":
         return "Select: click an object (Del deletes it), drag its control points to move "
-          + "or reshape it; drag a name to move it, click it to rename";
+          + "or reshape it, right-drag to rotate; drag a name to move it, click it to rename";
       case "street":
         return drawing ? "Street: click the end point (Esc to cancel)"
           : "Street: click the start point";
+      case "curve":
+      case "railway": {
+        const what = ed.tool === "curve" ? "Curved street" : "Railway";
+        return drawing
+          ? `${what}: click more control points; finish by double-click or Enter (Esc to cancel)`
+          : `${what}: click the start point`;
+      }
       case "landmark":
         return `Landmark (${ed.landmarkKind}): click to place`;
       default: {
@@ -215,10 +254,17 @@ export class App {
     } else if (e.key === "Delete") {
       this.editor.deleteSelected();
     } else if (e.key === "Enter") {
-      this.editor.finishPolygon();
+      this.editor.finishDrawing();
     } else if (plain && !e.shiftKey && e.code in TOOL_KEYS) {
       e.preventDefault(); // Space would scroll the page or press a focused button
       this.editor.tool = TOOL_KEYS[e.code];
+    } else if (plain && !e.shiftKey && e.code === "KeyL") {
+      showContextMenu(this.mouse.x, this.mouse.y, this.landmarkItems());
+    } else if (e.ctrlKey && e.code === "KeyC") {
+      this.editor.copy();
+    } else if (e.ctrlKey && e.code === "KeyV") {
+      e.preventDefault();
+      this.editor.paste();
     } else if (e.ctrlKey && (e.code === "KeyY" || (e.shiftKey && e.code === "KeyZ"))) {
       e.preventDefault();
       this.editor.redo();

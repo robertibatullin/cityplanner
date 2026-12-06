@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeContextMenu } from "../src/contextMenu";
-import { Editor } from "../src/editor";
+import { Editor, PASTE_OFFSET } from "../src/editor";
 import { CityMap, LANDMARK_LABEL_RANGE } from "../src/model";
 import { DEFAULT_STYLE, DISTRICT_COLORS } from "../src/style";
 
@@ -56,7 +56,7 @@ describe("Editor", () => {
 
   it("finds the street under any of its shapes", () => {
     drawStreet();
-    const shapes = host.querySelectorAll("polygon[data-street], line[data-street], text.label");
+    const shapes = host.querySelectorAll("polygon[data-street], polyline[data-street], text.label");
     expect(shapes).toHaveLength(4);
     for (const el of shapes) {
       expect(editor.objectAt(el)).toEqual({ kind: "street", id: 1 });
@@ -69,7 +69,8 @@ describe("Editor", () => {
     rightClick(host.querySelector("rect.land")!);
     expect(menuButtons()).toHaveLength(0);
     rightClick(host.querySelector("g.street polygon")!);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Set width…", "Delete street"]);
+    expect(menuButtons().map((b) => b.textContent))
+      .toEqual(["Set width…", "Auto", "Pedestrian", "Delete street"]);
   });
 
   it("does not make a street of a double click, e.g. on a street name", () => {
@@ -131,7 +132,7 @@ describe("Deleting", () => {
 
   it("deletes a street from its context menu", () => {
     rightClick(host.querySelector('g.street polygon[data-street="1"]')!);
-    menuButtons()[1].click();
+    menuButtons().find((b) => b.textContent === "Delete street")!.click();
     expect(editor.map.streets.map((s) => s.id)).toEqual([2]);
   });
 
@@ -321,19 +322,19 @@ describe("Street control points", () => {
   it("move one end, the other stays", () => {
     const ref = { kind: "street", id: 1 } as const;
     expect(editor.moveControlPoint(ref, 1, [200, 50], [210, 90])).toBe(true);
-    expect(editor.map.streets[0]).toMatchObject({ x1: 0, y1: 50, x2: 210, y2: 90 });
+    expect(editor.map.streets[0].points).toEqual([[0, 50], [210, 90]]);
     expect(editor.selection).toEqual(ref);
   });
 
   it("refuse to bring an end too close to the other", () => {
     expect(editor.moveControlPoint({ kind: "street", id: 1 }, 0, [0, 50], [195, 50])).toBe(false);
-    expect(editor.map.streets[0]).toMatchObject({ x1: 0, x2: 200 });
+    expect(editor.map.streets[0].points).toEqual([[0, 50], [200, 50]]);
   });
 
   it("move the whole street with the middle one, its label too", () => {
     const before = Number(host.querySelector("text.label")!.getAttribute("y"));
     editor.moveControlPoint({ kind: "street", id: 1 }, 2, [100, 50], [110, 80]);
-    expect(editor.map.streets[0]).toMatchObject({ x1: 10, y1: 80, x2: 210, y2: 80, labelPos: 0.5 });
+    expect(editor.map.streets[0]).toMatchObject({ points: [[10, 80], [210, 80]], labelPos: 0.5 });
     expect(Number(host.querySelector("text.label")!.getAttribute("y"))).toBe(before + 30);
   });
 });
@@ -400,25 +401,25 @@ describe("Park and district", () => {
     expect([label.getAttribute("x"), label.getAttribute("y")]).toEqual(["50", "50"]);
   });
 
-  it("are closed by finishPolygon (Enter, double-click) once they have 3 vertices", () => {
+  it("are closed by finishDrawing (Enter, double-click) once they have 3 vertices", () => {
     editor.tool = "district";
     editor.polygonClick(0, 0);
     editor.polygonClick(100, 0);
-    editor.finishPolygon();
+    editor.finishDrawing();
     expect(editor.map.districts).toEqual([]);
     editor.polygonClick(100, 100);
     editor.polygonClick(102, 101); // the second click of a double-click
-    editor.finishPolygon();
+    editor.finishDrawing();
     expect(editor.map.districts[0].points).toHaveLength(3);
   });
 
   it("are layered under the streets, districts under parks", () => {
     editor.tool = "park";
     drawSquare();
-    editor.finishPolygon();
+    editor.finishDrawing();
     editor.tool = "district";
     drawSquare();
-    editor.finishPolygon();
+    editor.finishDrawing();
     const layers = Array.from(host.querySelector("svg")!.children)
       .map((el) => el.getAttribute("class"));
     expect(layers.indexOf("districts")).toBeLessThan(layers.indexOf("parks"));
@@ -428,7 +429,7 @@ describe("Park and district", () => {
   it("are reshaped by a vertex and moved by the centre, label included", () => {
     editor.tool = "park";
     drawSquare();
-    editor.finishPolygon();
+    editor.finishDrawing();
     editor.tool = "select";
     editor.select({ kind: "park", id: 1 });
     expect(host.querySelectorAll("circle.handle")).toHaveLength(5);
@@ -446,7 +447,7 @@ describe("Park and district", () => {
   it("keep a moved label's place relative to the centre", () => {
     editor.tool = "park";
     drawSquare();
-    editor.finishPolygon();
+    editor.finishDrawing();
     editor.moveLabel({ kind: "park", id: 1 }, 50, 80);
     editor.moveControlPoint({ kind: "park", id: 1 }, 4, [0, 0], [100, 0]);
     const label = host.querySelector('text.label[data-park="1"]')!;
@@ -456,7 +457,7 @@ describe("Park and district", () => {
   it("district color is chosen from its context menu", () => {
     editor.tool = "district";
     drawSquare();
-    editor.finishPolygon();
+    editor.finishDrawing();
     rightClick(host.querySelector("polygon.district")!);
     expect(menuButtons().map((b) => b.textContent))
       .toEqual(["Color", ...DISTRICT_COLORS.map((c) => c.name), "Delete district"]);
@@ -469,7 +470,7 @@ describe("Park and district", () => {
   it("district label is larger and spaced out", () => {
     editor.tool = "district";
     drawSquare();
-    editor.finishPolygon();
+    editor.finishDrawing();
     const label = host.querySelector('text.label[data-district="1"]')!;
     expect(Number(label.getAttribute("font-size"))).toBeGreaterThan(editor.map.style.fontSize);
     expect(label.hasAttribute("letter-spacing")).toBe(true);
@@ -501,5 +502,175 @@ describe("Map style", () => {
     editor.setStyle({ ...editor.map.style });
     editor.setCanvasSize(editor.map.width, editor.map.height);
     expect(editor.canUndo).toBe(false);
+  });
+});
+
+describe("Curved street and railway", () => {
+  function drawArch(): void {
+    editor.curveClick(0, 100);
+    editor.curveClick(100, 0);
+    editor.curveClick(102, 1); // the second click of a double-click
+    editor.curveClick(200, 100);
+  }
+
+  it("are drawn by control points and finished by finishDrawing", () => {
+    editor.tool = "curve";
+    drawArch();
+    expect(host.querySelectorAll(".preview")).toHaveLength(2); // control line and curve
+    editor.finishDrawing();
+    expect(editor.map.streets[0]).toMatchObject({
+      curved: true, type: "auto", points: [[0, 100], [100, 0], [200, 100]],
+    });
+    expect(host.querySelector("text.label textPath")?.textContent).toBe("Street #1");
+
+    editor.tool = "railway";
+    editor.curveClick(0, 50);
+    editor.finishDrawing(); // one point: nothing
+    editor.curveClick(200, 50);
+    editor.finishDrawing();
+    expect(editor.map.streets[1]).toMatchObject({ type: "railway", curved: true, name: "" });
+  });
+
+  it("have a handle per control point and a centre", () => {
+    editor.tool = "curve";
+    drawArch();
+    editor.finishDrawing();
+    editor.tool = "select";
+    editor.select({ kind: "street", id: 1 });
+    expect(host.querySelectorAll("circle.handle")).toHaveLength(4);
+    editor.moveControlPoint({ kind: "street", id: 1 }, 1, [100, 0], [100, -50]);
+    expect(editor.map.streets[0].points[1]).toEqual([100, -50]);
+  });
+
+  it("railway junctions are bridges chosen from the context menu", () => {
+    drawStreet(); // (0,50)-(200,50), id 1
+    editor.tool = "railway";
+    editor.curveClick(100, 0);
+    editor.curveClick(100, 200);
+    editor.finishDrawing(); // id 2
+    editor.curveClick(50, 0);
+    editor.curveClick(150, 200);
+    editor.finishDrawing(); // id 3
+    editor.tool = "select";
+    const labels = () => menuButtons().map((b) => b.textContent);
+    const checked = () => menuButtons().find((b) => b.classList.contains("checked"))?.textContent;
+
+    rightClick(host.querySelector('.junction[data-a="1"][data-b="2"]')!);
+    expect(labels()).toEqual(["Street above", "Railway above"]);
+    expect(checked()).toBe("Street above");
+    menuButtons()[1].click();
+    expect(editor.map.streets[1].over).toEqual([1]);
+
+    rightClick(host.querySelector('.junction[data-a="2"][data-b="3"]')!);
+    expect(labels()).toEqual(["First railway above", "Second railway above"]);
+    expect(checked()).toBe("Second railway above");
+
+    rightClick(host.querySelector('g.street polygon[data-street="2"]')!);
+    expect(labels()).toEqual(["Delete railway"]);
+  });
+});
+
+describe("Rotation", () => {
+  it("turns a street around its centre", () => {
+    drawStreet(); // (0,50)-(200,50), centre (100,50)
+    const ref = { kind: "street", id: 1 } as const;
+    expect(editor.rotateControlPoint(ref, 1, [200, 50], [100, 150])).toBe(true);
+    const [[x1, y1], [x2, y2]] = editor.map.streets[0].points;
+    expect([x1, y1, x2, y2].map((v) => Math.round(v))).toEqual([100, -50, 100, 150]);
+  });
+
+  it("turns a park and its moved label; not by the centre, not a landmark", () => {
+    editor.tool = "park";
+    editor.polygonClick(0, 0);
+    editor.polygonClick(100, 0);
+    editor.polygonClick(100, 100);
+    editor.polygonClick(0, 100);
+    editor.finishDrawing();
+    const ref = { kind: "park", id: 1 } as const;
+    editor.moveLabel(ref, 80, 50); // 30 right of the centre (50,50)
+    expect(editor.rotateControlPoint(ref, 4, [50, 50], [60, 60])).toBe(false);
+    editor.rotateControlPoint(ref, 1, [100, 0], [100, 100]); // a quarter turn
+    const p = editor.map.parks[0];
+    const round = (v: number) => Math.round(v) + 0; // no -0
+    expect(p.points.map(([x, y]) => [round(x), round(y)]))
+      .toEqual([[100, 0], [100, 100], [0, 100], [0, 0]]);
+    expect([round(p.labelDx), round(p.labelDy)]).toEqual([0, 30]);
+
+    editor.placeLandmark(10, 10);
+    expect(editor.rotateControlPoint({ kind: "landmark", id: 1 }, 0, [10, 0], [0, 10]))
+      .toBe(false);
+  });
+
+  it("is a right-button drag of a control point, which opens no menu", () => {
+    drawStreet();
+    editor.tool = "select";
+    editor.select({ kind: "street", id: 1 });
+    const handle = host.querySelector('circle.handle[data-handle="1"]')!;
+    handle.dispatchEvent(new MouseEvent("mousedown", { button: 2, bubbles: true, cancelable: true }));
+    rightClick(handle);
+    expect(menuButtons()).toHaveLength(0);
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    expect(editor.selection).toEqual({ kind: "street", id: 1 });
+  });
+});
+
+describe("Copy and paste", () => {
+  beforeEach(() => {
+    drawStreet();
+    editor.setName(editor.map.streets[0], "Main");
+  });
+
+  it("work in select mode only", () => {
+    editor.select({ kind: "street", id: 1 });
+    expect(editor.canCopy).toBe(false);
+    editor.tool = "select";
+    editor.select({ kind: "street", id: 1 });
+    expect([editor.canCopy, editor.canPaste]).toEqual([true, false]);
+  });
+
+  it("paste a copy with the same name, offset, selected; again further", () => {
+    editor.tool = "select";
+    editor.select({ kind: "label", of: "street", id: 1 }); // copying a label copies its object
+    editor.copy();
+    editor.paste();
+    const copy = editor.map.streets[1];
+    expect(copy).toMatchObject({ id: 2, name: "Main" });
+    expect(copy.points).toEqual([[PASTE_OFFSET, 50 + PASTE_OFFSET], [200 + PASTE_OFFSET, 50 + PASTE_OFFSET]]);
+    expect(editor.selection).toEqual({ kind: "street", id: 2 });
+    editor.paste();
+    expect(editor.map.streets[2].points[0]).toEqual([2 * PASTE_OFFSET, 50 + 2 * PASTE_OFFSET]);
+
+    editor.undo();
+    editor.undo();
+    expect(editor.map.streets).toHaveLength(1);
+  });
+
+  it("copy any kind of object", () => {
+    editor.tool = "district";
+    editor.polygonClick(0, 0);
+    editor.polygonClick(100, 0);
+    editor.polygonClick(100, 100);
+    editor.finishDrawing();
+    editor.setDistrictColor(editor.map.districts[0], 3);
+    editor.tool = "select";
+    editor.select({ kind: "district", id: 1 });
+    editor.copy();
+    editor.paste();
+    expect(editor.map.districts[1]).toMatchObject({ id: 2, name: "District #1", color: 3 });
+    expect(editor.map.districts[1].points[0]).toEqual([PASTE_OFFSET, PASTE_OFFSET]);
+  });
+});
+
+describe("Pedestrian street", () => {
+  it("is toggled from the street's context menu", () => {
+    drawStreet();
+    rightClick(host.querySelector("g.street polygon")!);
+    menuButtons().find((b) => b.textContent === "Pedestrian")!.click();
+    expect(editor.map.streets[0].type).toBe("pedestrian");
+    expect(host.querySelector("g.street polygon")!.getAttribute("fill"))
+      .toBe(editor.map.style.pedestrianFill);
+    rightClick(host.querySelector("g.street polygon")!);
+    expect(menuButtons().find((b) => b.classList.contains("checked"))?.textContent)
+      .toBe("Pedestrian");
   });
 });

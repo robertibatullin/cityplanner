@@ -6,13 +6,21 @@ import { DEFAULT_STYLE, DISTRICT_COLORS, type MapStyle } from "./style";
 export const DEFAULT_MAP_WIDTH = 1200;
 export const DEFAULT_MAP_HEIGHT = 800;
 
+/** A railway is a street of its own type: unnamed, of fixed width, always curved. */
+export const STREET_TYPES = ["auto", "pedestrian", "railway"] as const;
+export type StreetType = (typeof STREET_TYPES)[number];
+
+/** Width of a railway's band: its junctions with streets, and the gap a railway bridge cuts. */
+export const RAILWAY_WIDTH = 10;
+
 export interface Street {
   id: number;
   name: string;
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
+  type: StreetType;
+  /** Control points: a straight street has its two ends. */
+  points: Point[];
+  /** A curved street runs from the first to the last point, pulled toward those between. */
+  curved: boolean;
   width: number;
   /** Position of the label centre along the street: 0 = start, 1 = end. */
   labelPos: number;
@@ -54,7 +62,7 @@ export interface District extends Park {
   color: number;
 }
 
-interface MapObjects {
+export interface MapObjects {
   street: Street;
   landmark: Landmark;
   park: Park;
@@ -69,14 +77,19 @@ export interface ObjectRef {
   id: number;
 }
 
-export function streetLength(s: Street): number {
-  return Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
-}
-
-/** Id of the street on top at the junction of a and b, or null for a crossing. */
+/**
+ * Id of the street on top at the junction of a and b, or null for a crossing.
+ * A railway always meets by a bridge: unless set otherwise, a street passes
+ * over a railway, and the later railway (higher id) over the earlier one.
+ */
 export function upperStreet(a: Street, b: Street): number | null {
   if (a.over.includes(b.id)) return a.id;
   if (b.over.includes(a.id)) return b.id;
+  const railA = a.type === "railway";
+  const railB = b.type === "railway";
+  if (railA && railB) return Math.max(a.id, b.id);
+  if (railA) return b.id;
+  if (railB) return a.id;
   return null;
 }
 
@@ -136,17 +149,36 @@ export class CityMap {
     return nextId(this.streets);
   }
 
-  addStreet(x1: number, y1: number, x2: number, y2: number,
-            width = this.style.streetWidth): Street {
-    if (x1 === x2 && y1 === y2) {
-      throw new Error("A street needs two distinct end points");
+  /** A straight street has 2 points; a curved one may have more. */
+  addStreet(points: Point[], curved = false, width = this.style.streetWidth): Street {
+    if (points.length < 2 || (!curved && points.length > 2)) {
+      throw new Error("A straight street needs 2 points, a curved one at least 2");
+    }
+    if (points.slice(1).every(([x, y]) => x === points[0][0] && y === points[0][1])) {
+      throw new Error("A street needs distinct points");
     }
     const id = this.nextStreetId();
     const street: Street = {
-      id, name: `Street #${id}`, x1, y1, x2, y2, width, labelPos: 0.5, over: [],
+      id, name: `Street #${id}`, type: "auto", points, curved, width, labelPos: 0.5, over: [],
     };
     this.streets.push(street);
     return street;
+  }
+
+  addRailway(points: Point[]): Street {
+    const railway = this.addStreet(points, true, RAILWAY_WIDTH);
+    railway.type = "railway";
+    railway.name = "";
+    return railway;
+  }
+
+  /** Add a copy of the object with a new id; a street copy passes over no other street. */
+  addCopy<K extends ObjectKind>(kind: K, obj: MapObjects[K]): MapObjects[K] {
+    const items = this.items(kind);
+    const copy = { ...structuredClone(obj), id: nextId(items) };
+    if ("over" in copy) copy.over = [];
+    items.push(copy);
+    return copy;
   }
 
   /** Landmarks are named and numbered per kind: "Church #1", "Church #2", ... */

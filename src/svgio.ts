@@ -3,7 +3,7 @@
 import type { Point } from "./geometry";
 import {
   CityMap, DEFAULT_MAP_HEIGHT, DEFAULT_MAP_WIDTH, type District, LANDMARK_KINDS, type Landmark,
-  type LandmarkKind, type Park, type Street,
+  type LandmarkKind, type Park, STREET_TYPES, type Street, type StreetType,
 } from "./model";
 import { renderMap, styleAttr, SVG_NS } from "./render";
 import { DEFAULT_STYLE, DISTRICT_COLORS, type MapStyle } from "./style";
@@ -46,7 +46,8 @@ export function parseMap(text: string): CityMap {
   );
   map.style = parseStyle(root);
   const all = (selector: string) => Array.from(root.querySelectorAll(selector));
-  map.streets = all("g.street").map(parseStreet);
+  // Streets are kept in the order drawn, which is by id; the file has them in layers.
+  map.streets = all("g.street").map(parseStreet).sort((a, b) => a.id - b.id);
   map.landmarks = all("g.landmark").map(parseLandmark);
   map.parks = all("polygon.park").map((el) => parseArea(el, "park"));
   map.districts = all("polygon.district").map(parseDistrict);
@@ -65,14 +66,23 @@ function parseStyle(root: Element): MapStyle {
   return style;
 }
 
+/** Files of older versions have only straight auto streets, with ends in data-x1 ... data-y2. */
 function parseStreet(g: Element): Street {
+  const type = (g.getAttribute("data-type") ?? "auto") as StreetType;
+  if (!STREET_TYPES.includes(type)) malformed("data-type", type);
+  const curved = g.getAttribute("data-curved") === "true";
+  const points: Point[] = g.hasAttribute("data-points")
+    ? parsePoints(g, "data-points", 2, curved ? Infinity : 2)
+    : [
+      [requiredNumber(g, "data-x1"), requiredNumber(g, "data-y1")],
+      [requiredNumber(g, "data-x2"), requiredNumber(g, "data-y2")],
+    ];
   return {
     id: requiredNumber(g, "data-id"),
     name: g.getAttribute("data-name") ?? "",
-    x1: requiredNumber(g, "data-x1"),
-    y1: requiredNumber(g, "data-y1"),
-    x2: requiredNumber(g, "data-x2"),
-    y2: requiredNumber(g, "data-y2"),
+    type,
+    points,
+    curved,
     width: requiredNumber(g, "data-width"),
     labelPos: optionalNumber(g, "data-label-pos", 0.5),
     over: parseIds(g, "data-over"),
@@ -97,7 +107,7 @@ function parseArea(el: Element, kind: string): Park {
   return {
     id: requiredNumber(el, `data-${kind}`),
     name: el.getAttribute("data-name") ?? "",
-    points: parsePoints(el),
+    points: parsePoints(el, "points", 3),
     labelDx: optionalNumber(el, "data-label-dx", 0),
     labelDy: optionalNumber(el, "data-label-dy", 0),
   };
@@ -111,15 +121,16 @@ function parseDistrict(el: Element): District {
   return { ...parseArea(el, "district"), color };
 }
 
-/** Polygon vertices: "x,y x,y ...", at least 3. */
-function parsePoints(el: Element): Point[] {
-  const raw = el.getAttribute("points") ?? "";
+/** Points "x,y x,y ...", from min to max of them. */
+function parsePoints(el: Element, attr: string, min: number, max = Infinity): Point[] {
+  const raw = el.getAttribute(attr) ?? "";
   const points = raw.split(/\s+/).filter((part) => part !== "").map((part): Point => {
     const [x, y] = part.split(",").map(Number);
     return [x, y];
   });
-  if (points.length < 3 || points.some(([x, y]) => !Number.isFinite(x) || !Number.isFinite(y))) {
-    malformed("points", raw);
+  if (points.length < min || points.length > max
+    || points.some(([x, y]) => !Number.isFinite(x) || !Number.isFinite(y))) {
+    malformed(attr, raw);
   }
   return points;
 }
