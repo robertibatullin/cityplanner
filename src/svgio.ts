@@ -1,10 +1,11 @@
 /** Converting maps to and from SVG file text. */
 
-import type { Point } from "./geometry";
+import { fitSea, type Point } from "./geometry";
 import {
-  type Building, CityMap, DEFAULT_MAP_HEIGHT, DEFAULT_MAP_WIDTH, type District, LANDMARK_KINDS,
-  type Landmark, type LandmarkKind, type Park, SHAPE_KINDS, type ShapeKind, type Square,
-  STREET_TYPES, type Street, type StreetType,
+  type Basin, BASIN_SHAPES, type BasinShape, type Building, CityMap, DEFAULT_MAP_HEIGHT,
+  DEFAULT_MAP_WIDTH, type District, isBoxShape, LANDMARK_KINDS, type Landmark, type LandmarkKind,
+  type Park, type Sea, SHAPE_KINDS, type ShapeKind, type Square, STREET_TYPES, type Street,
+  type StreetType,
 } from "./model";
 import { renderMap, styleAttr, SVG_NS } from "./render";
 import { DEFAULT_STYLE, DISTRICT_COLORS, type MapStyle } from "./style";
@@ -54,6 +55,9 @@ export function parseMap(text: string): CityMap {
   map.districts = all("polygon.district").map(parseDistrict);
   map.buildings = all("polygon.building").map(parseBuilding);
   map.squares = all("polygon.square").map(parseSquare).sort((a, b) => a.id - b.id);
+  map.basins = all("polygon.basin").map(parseBasin).sort((a, b) => a.id - b.id);
+  map.seas = all("polygon.sea").map(parseSea).sort((a, b) => a.id - b.id);
+  for (const sea of map.seas) fitSea(sea, map.width, map.height);
   return map;
 }
 
@@ -124,25 +128,51 @@ function parseDistrict(el: Element): District {
   return { ...parseArea(el, "district"), color };
 }
 
-/** A building's or square's shape and points: a box shape has its 4 corners. */
-function parseShaped(el: Element, kind: string): Park & { shape: ShapeKind } {
-  const shape = el.getAttribute("data-shape") as ShapeKind;
-  if (!SHAPE_KINDS.includes(shape)) malformed("data-shape", shape ?? "");
-  const points = shape === "polygon"
-    ? parsePoints(el, "data-points", 3) : parsePoints(el, "data-points", 4, 4);
+/**
+ * A building's, square's or basin's shape, one of `shapes`, and points: a box
+ * shape has its 4 corners.
+ */
+function parseShaped<S extends BasinShape>(
+  el: Element, kind: string, shapes: readonly S[],
+): Park & { shape: S } {
+  const shape = el.getAttribute("data-shape") as S;
+  if (!shapes.includes(shape)) malformed("data-shape", shape ?? "");
+  const points = isBoxShape(shape)
+    ? parsePoints(el, "data-points", 4, 4) : parsePoints(el, "data-points", 3);
   return { ...parseArea(el, kind), points, shape };
 }
 
 function parseBuilding(el: Element): Building {
   const icon = el.getAttribute("data-icon") as LandmarkKind | null;
   if (icon !== null && !LANDMARK_KINDS.includes(icon)) malformed("data-icon", icon);
-  return { ...parseShaped(el, "building"), icon };
+  return { ...parseShaped<ShapeKind>(el, "building", SHAPE_KINDS), icon };
 }
 
 function parseSquare(el: Element): Square {
   const type = el.getAttribute("data-type") ?? "auto";
   if (type !== "auto" && type !== "pedestrian") malformed("data-type", type);
-  return { ...parseShaped(el, "square"), type, over: parseIds(el, "data-over") };
+  return {
+    ...parseShaped<ShapeKind>(el, "square", SHAPE_KINDS), type, over: parseIds(el, "data-over"),
+  };
+}
+
+function parseBasin(el: Element): Basin {
+  return {
+    ...parseShaped<BasinShape>(el, "basin", BASIN_SHAPES), type: "basin",
+    over: parseIds(el, "data-over"),
+  };
+}
+
+/** A sea's corners are found from the canvas size once the map is read. */
+function parseSea(el: Element): Sea {
+  return {
+    ...parseArea(el, "sea"),
+    type: "sea",
+    points: parsePoints(el, "data-points", 2),
+    clockwise: el.getAttribute("data-clockwise") === "true",
+    corners: [],
+    over: parseIds(el, "data-over"),
+  };
 }
 
 /** Points "x,y x,y ...", from min to max of them. */

@@ -62,7 +62,9 @@ body {
 .workspace polygon.park.selected,
 .workspace polygon.district.selected,
 .workspace polygon.building.selected,
-.workspace polygon.square.selected {
+.workspace polygon.square.selected,
+.workspace polygon.basin.selected,
+.workspace polygon.sea.selected {
   stroke: #1a5fb4;
   stroke-width: 3px;
   stroke-dasharray: 6 3;
@@ -113,10 +115,9 @@ body {
   cursor: pointer;
 }
 
+/* A junction is drawn by the convex parts tiling it: no outline, so their edges do not show. */
 .workspace .junction.selected {
-  fill: rgba(26, 95, 180, 0.25);
-  stroke: #1a5fb4;
-  stroke-width: 1;
+  fill: rgba(26, 95, 180, 0.35);
 }
 
 .workspace .preview {

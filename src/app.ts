@@ -3,7 +3,10 @@
 import { type MenuItem, showContextMenu } from "./contextMenu";
 import { Editor, type Tool } from "./editor";
 import { canChooseSaveTarget, chooseSaveTarget, downloadFile, openFile, writeFile } from "./files";
-import { CityMap, LANDMARK_KINDS, SHAPE_KINDS, SHAPE_NAMES } from "./model";
+import {
+  BASIN_SHAPES, type BasinShape, CityMap, LANDMARK_KINDS, SHAPE_KINDS, SHAPE_NAMES,
+  type WaterwayType,
+} from "./model";
 import type { MapStyle } from "./style";
 import { parseMap, serializeMap } from "./svgio";
 
@@ -11,7 +14,8 @@ const APP_NAME = "CityPlanner";
 
 /**
  * Tools chosen by a plain key press (KeyboardEvent.code). L opens a menu of
- * landmark kinds, B and Q menus of building and square shapes.
+ * landmark kinds, B and Q menus of building and square shapes, W a menu of
+ * waterway types.
  */
 const TOOL_KEYS: Record<string, Tool> = {
   Space: "select", KeyS: "street", KeyC: "curve", KeyR: "railway", KeyP: "park", KeyD: "district",
@@ -29,6 +33,8 @@ const COLOR_FIELDS: [keyof MapStyle, string][] = [
   ["parkFill", "Parks"],
   ["parkLabelColor", "Park labels"],
   ["buildingFill", "Buildings"],
+  ["waterFill", "Water"],
+  ["waterStroke", "Shorelines and water labels"],
 ];
 
 interface FormField {
@@ -116,6 +122,12 @@ export class App {
   constructor() {
     this.editor = new Editor(this.workspace);
     this.editor.onChange = () => this.refresh();
+    this.editor.askLevels = async (ways) => {
+      const values = await showForm("Arrange layers: 1 = top, same number = crossing",
+        ways.map(({ name, level }) => (
+          { label: name, type: "number", value: level, min: 1, max: ways.length })));
+      return values && values.map(Number);
+    };
 
     const menubar = byId("menubar");
     for (const name of ["File", "Edit", "Draw", "View"]) {
@@ -198,13 +210,23 @@ export class App {
         label: "Square", shortcut: "Q", checked: ed.tool === "square",
         submenu: this.shapeItems("square"),
       },
+      {
+        label: "Waterway", shortcut: "W", checked: ed.tool === "waterway",
+        submenu: this.waterwayItems(),
+      },
+      {
+        label: "Basin", checked: ed.tool === "basin",
+        submenu: this.shapeItems("basin"),
+      },
+      { label: "Sea", ...tool("sea") },
     ];
   }
 
-  /** Choices of the building or square tool: one per shape. */
-  private shapeItems(t: "building" | "square"): MenuItem[] {
+  /** Choices of the building, square or basin tool: one per shape. */
+  private shapeItems(t: "building" | "square" | "basin"): MenuItem[] {
     const ed = this.editor;
-    return SHAPE_KINDS.map((shape) => ({
+    const shapes: readonly BasinShape[] = t === "basin" ? BASIN_SHAPES : SHAPE_KINDS;
+    return shapes.map((shape) => ({
       label: SHAPE_NAMES[shape],
       checked: ed.tool === t && ed.shapeKind === shape,
       action: () => {
@@ -212,6 +234,20 @@ export class App {
         ed.tool = t;
       },
     }));
+  }
+
+  /** Choices of the waterway tool: river or canal. */
+  private waterwayItems(): MenuItem[] {
+    const ed = this.editor;
+    const item = (label: string, type: WaterwayType): MenuItem => ({
+      label,
+      checked: ed.tool === "waterway" && ed.waterwayType === type,
+      action: () => {
+        ed.waterwayType = type;
+        ed.tool = "waterway";
+      },
+    });
+    return [item("River", "river"), item("Canal", "canal")];
   }
 
   /** Choices of the landmark tool: one per kind. */
@@ -250,19 +286,32 @@ export class App {
         return drawing ? "Street: click the end point (Esc to cancel)"
           : "Street: click the start point";
       case "curve":
-      case "railway": {
-        const what = ed.tool === "curve" ? "Curved street" : "Railway";
+      case "railway":
+      case "waterway": {
+        const what = ed.tool === "curve" ? "Curved street" : ed.tool === "railway" ? "Railway"
+          : ed.waterwayType === "river" ? "River" : "Canal";
+        if (what === "Canal") {
+          return drawing ? "Canal: click the end point (Esc to cancel)"
+            : "Canal: click the start point";
+        }
         return drawing
           ? `${what}: click more control points; finish by double-click or Enter (Esc to cancel)`
           : `${what}: click the start point`;
       }
+      case "sea":
+        if (!drawing) return "Sea: click at the canvas edge to start the shoreline";
+        return ed.seaShoreDone
+          ? "Sea: click on the sea side of the shoreline (Esc to cancel)"
+          : "Sea: click more control points; click at the canvas edge to end the shoreline "
+            + "(Esc to cancel)";
       case "landmark":
         return `Landmark (${ed.landmarkKind}): click to place`;
       case "building":
-      case "square": {
-        const what = `${ed.tool === "building" ? "Building" : "Square"} `
-          + `(${SHAPE_NAMES[ed.shapeKind]})`;
-        if (ed.shapeKind !== "polygon") {
+      case "square":
+      case "basin": {
+        const name = { building: "Building", square: "Square", basin: "Basin" }[ed.tool];
+        const what = `${name} (${SHAPE_NAMES[ed.shapeKind]})`;
+        if (ed.shapeKind !== "polygon" && ed.shapeKind !== "curved") {
           return drawing ? `${what}: click the opposite corner (Esc to cancel)`
             : `${what}: click a corner`;
         }
@@ -298,6 +347,8 @@ export class App {
       this.editor.tool = TOOL_KEYS[e.code];
     } else if (plain && !e.shiftKey && e.code === "KeyL") {
       showContextMenu(this.mouse.x, this.mouse.y, this.landmarkItems());
+    } else if (plain && !e.shiftKey && e.code === "KeyW") {
+      showContextMenu(this.mouse.x, this.mouse.y, this.waterwayItems());
     } else if (plain && !e.shiftKey && (e.code === "KeyB" || e.code === "KeyQ")) {
       const items = this.shapeItems(e.code === "KeyB" ? "building" : "square");
       showContextMenu(this.mouse.x, this.mouse.y, items);

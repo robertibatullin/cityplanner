@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CityMap } from "../src/model";
+import { CityMap, setUpperStreet } from "../src/model";
 import { SVG_NS } from "../src/render";
 import { DEFAULT_STYLE } from "../src/style";
 import { parseMap, serializeMap } from "../src/svgio";
@@ -19,6 +19,67 @@ describe("SVG file format", () => {
     expect([loaded.width, loaded.height]).toEqual([900, 600]);
     expect(loaded.streets).toEqual(m.streets);
     expect(loaded.nextStreetId()).toBe(5);
+  });
+
+  it("round-trips waterways, basins and seas", () => {
+    const m = new CityMap(900, 600);
+    const s = m.addStreet([[0, 300], [900, 300]]);
+    m.addWaterway("canal", [[100, 0], [100, 600]]).over = [s.id];
+    m.addWaterway("river", [[300, 0], [350, 300], [300, 600]]);
+    const b = m.addBasin("curved", [[500, 100], [600, 100], [600, 200]]);
+    b.labelDx = 4;
+    m.addBasin("capsule", [[500, 400], [600, 400], [600, 450], [500, 450]]);
+    m.addSea([[700, 0], [800, 300], [900, 400]], false, [[900, 0]]);
+    const loaded = parseMap(serializeMap(m));
+    expect(loaded.streets).toEqual(m.streets);
+    expect(loaded.basins).toEqual(m.basins);
+    expect(loaded.seas).toEqual(m.seas);
+  });
+
+  it("draws shorelines merged where water meets, tunnels dashed", () => {
+    const m = new CityMap();
+    const s = m.addStreet([[0, 100], [400, 100]]);
+    const canal = m.addWaterway("canal", [[100, 0], [100, 400]]);
+    m.addWaterway("canal", [[0, 200], [400, 200]]);
+    const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
+    const shores = (id: number) => doc.querySelectorAll(`g.shorelines [data-street="${id}"]`);
+    // Each side of the first canal is cut by the street's bridge and the second canal.
+    expect(shores(canal.id)).toHaveLength(6);
+    expect(doc.querySelectorAll("g.tunnels polyline")).toHaveLength(0);
+
+    setUpperStreet(s, canal, canal.id);
+    const tunnel = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
+    expect(tunnel.querySelectorAll(`g.tunnels [data-street="${s.id}"]`)).toHaveLength(2);
+    expect(tunnel.querySelectorAll(`g.shorelines [data-street="${canal.id}"]`)).toHaveLength(4);
+    // The street is not filled under the canal: a mask cuts the canal out.
+    expect(tunnel.querySelector(`g.fills polygon[data-street="${s.id}"]`)!.getAttribute("mask"))
+      .toBe(`url(#tunnel-mask-${s.id})`);
+    expect(tunnel.querySelector(`mask#tunnel-mask-${s.id} polygon`)).not.toBeNull();
+    expect(parseMap(serializeMap(m)).streets).toEqual(m.streets);
+  });
+
+  it("draws water over parks, shorelines not hidden by them", () => {
+    const m = new CityMap();
+    m.addPark([[0, 0], [400, 0], [400, 400], [0, 400]]);
+    const canal = m.addWaterway("canal", [[200, -50], [200, 450]]);
+    const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
+    const layers = Array.from(doc.documentElement.children, (el) => el.getAttribute("class"));
+    expect(layers.indexOf("parks")).toBeLessThan(layers.indexOf("water"));
+    expect(doc.querySelectorAll(`g.shorelines [data-street="${canal.id}"]`)).toHaveLength(2);
+  });
+
+  it("merges the shorelines of overlapping basins", () => {
+    const m = new CityMap();
+    const a = m.addBasin("rectangle", [[0, 0], [100, 0], [100, 100], [0, 100]]);
+    const b = m.addBasin("rectangle", [[50, 50], [150, 50], [150, 150], [50, 150]]);
+    const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
+    const points = (id: number) => Array.from(
+      doc.querySelectorAll(`g.shorelines polyline[data-basin="${id}"]`),
+      (el) => el.getAttribute("points")!.split(" ").map((p) => p.split(",").map(Number)));
+    // No shoreline of either runs inside the other.
+    expect(points(a.id).flat().some(([x, y]) => x > 50 && y > 50)).toBe(false);
+    expect(points(b.id).flat().some(([x, y]) => x < 100 && y < 100)).toBe(false);
+    expect(points(a.id).flat()).toContainEqual([100, 50]);
   });
 
   it("reads files written before label positions, bridges and curves", () => {
@@ -113,8 +174,8 @@ describe("SVG file format", () => {
       const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
       const layers = Array.from(doc.documentElement.children)
         .map((el) => el.getAttribute("class"));
-      expect(layers).toEqual(["land", "districts", "parks", "fills", "sides", "railways",
-        "buildings", "landmarks", "labels"]);
+      expect(layers).toEqual(["land", "districts", "parks", "water", "fills", "sides",
+        "shorelines", "railways", "tunnels", "buildings", "landmarks", "labels"]);
       const labels = Array.from(doc.querySelectorAll("text.label")).map((el) => el.textContent);
       expect(labels).toEqual(
         ["District #1", "Park #1", "Church #1", "Building #1", "Square #1", "Street #1"]);

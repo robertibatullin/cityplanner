@@ -2,35 +2,45 @@
  * Builds the SVG picture of a map. The same element tree is shown in the
  * editor and written to the file, so the screen and the file always match.
  *
- * Layers, bottom to top: land, districts, parks, street and square fills,
- * street and square side lines, railways, buildings, landmarks, labels. Streets
- * and squares are split into fills and side lines so that no fill covers
- * another street's side lines. Pedestrian fills lie under the others: a
- * crossing of an auto and a pedestrian street is auto. All labels are on top,
- * street labels last.
+ * Layers, bottom to top: land, districts, parks, water, street and square
+ * fills, street and square side lines, shorelines, railways, tunnels,
+ * buildings, landmarks, labels. Streets and squares are split into fills and
+ * side lines so that no fill covers another street's side lines. Pedestrian
+ * fills lie under the others: a crossing of an auto and a pedestrian street is
+ * auto. All labels are on top, street and waterway labels last.
+ *
+ * Water (waterways, basins and seas) is filled over districts and parks,
+ * under all else; its outline is drawn as shorelines, where no other water,
+ * nor a street, railway or square above it, covers it: the shorelines of water bodies that
+ * meet merge into one. Where a street or railway goes in a tunnel under
+ * water, it is not filled (a mask cuts the water out of its fill) and its
+ * sides are drawn dashed.
  *
  * Each object's main shape holds its model values in data-* attributes (read
- * back by svgio.parseMap): <g class="street"> (railways too),
+ * back by svgio.parseMap): <g class="street"> (railways and waterways too),
  * <g class="landmark">, <polygon class="park">, <polygon class="district">,
- * <polygon class="building">, <polygon class="square">.
+ * <polygon class="building">, <polygon class="square">,
+ * <polygon class="basin">, <polygon class="sea">.
  * Every shape and label of an object carries data-<kind> with the object's
  * id; the main shape comes first. The map style is kept in data-* attributes
  * of the root <svg>.
  */
 
 import {
-  boundingBox, boxesOverlap, curvedLabelPlacement, junctionAreas, labelPlacement, type Point,
-  polygonCenter, polylineOutside, roadOutline, roadPieces, roadSides, shapeOutline,
-  streetOutline, streetPath,
+  areaCenter, boundingBox, boxesOverlap, curvedLabelPlacement, findJunctions,
+  junctionAreas, wetPairs,
+  labelPlacement, type Point, polygonCenter, polylineOutside, roadOutline, roadPieces, roadSides,
+  seaOutline, shapeOutline, sharedParts, streetOutline, streetPath,
 } from "./geometry";
 import {
-  type Building, type CityMap, type District, isSquare, type Landmark, type LandmarkKind,
-  type Park, type Road, type Square, type Street, upperStreet,
+  type Basin, type BasinShape, type Building, type CityMap, type District, isSquare, isWater,
+  type Landmark, type LandmarkKind, pairKey, type Park, type Road, roadKind, type Sea,
+  type Square, type Street, type UpperOf, upperStreet,
 } from "./model";
 import {
   DISTRICT_COLORS, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING, DISTRICT_STROKE_WIDTH,
   FONT_FAMILY, type MapStyle, RAILWAY_LINE_WIDTH, RAILWAY_TIE_LENGTH, RAILWAY_TIE_SPACING,
-  RAILWAY_TIE_WIDTH, STREET_STROKE_WIDTH,
+  RAILWAY_TIE_WIDTH, STREET_STROKE_WIDTH, TUNNEL_DASHES,
 } from "./style";
 
 export const SVG_NS = "http://www.w3.org/2000/svg";
@@ -86,15 +96,20 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
     class: "land", x: 0, y: 0, width: map.width, height: map.height, fill: st.landColor,
   }));
 
-  const { hiders, patches } = streetOverlaps(map.roads());
+  const wet = wetPairs(findJunctions(map.roads()));
+  const { hiders, patches, tunnels } = streetOverlaps(map.roads(),
+    (a, b) => upperStreet(a, b, wet.has(pairKey(a, b))));
 
   const defs = svgEl(doc, "defs");
   const districts = svgEl(doc, "g", { class: "districts" });
+  const water = svgEl(doc, "g", { class: "water" });
   const parks = svgEl(doc, "g", { class: "parks" });
   const buildings = svgEl(doc, "g", { class: "buildings" });
   const fills = svgEl(doc, "g", { class: "fills" });
   const sides = svgEl(doc, "g", { class: "sides" });
+  const shorelines = svgEl(doc, "g", { class: "shorelines" });
   const railways = svgEl(doc, "g", { class: "railways" });
+  const tunnelSides = svgEl(doc, "g", { class: "tunnels" });
   const landmarks = svgEl(doc, "g", { class: "landmarks" });
   const labels = svgEl(doc, "g", { class: "labels" });
   for (const d of map.districts) {
@@ -117,55 +132,84 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
   for (const q of map.squares) {
     labels.append(renderAreaLabel(doc, "square", q, st.fontSize, st.labelColor));
   }
+  const waters = map.roads().filter(isWater);
+  for (const w of waters) {
+    water.append(renderWater(doc, w, st));
+    shorelines.append(...renderRoadSides(doc, w, hiders.get(w.id)!, st));
+    if (!("curved" in w)) {
+      labels.append(renderAreaLabel(doc, roadKind(w), w, st.fontSize, st.waterStroke));
+    }
+  }
   // Pedestrian fills first, under the auto ones.
-  const roads = map.roads().filter((r) => r.type !== "railway");
+  const roads = map.roads().filter((r) => r.type !== "railway" && !isWater(r));
   for (const r of [...roads.filter((r) => r.type === "pedestrian"),
     ...roads.filter((r) => r.type === "auto")]) {
-    fills.append(isSquare(r) ? renderSquareFill(doc, r, st) : renderStreetFill(doc, r, st));
+    if (isSquare(r)) {
+      fills.append(renderSquareFill(doc, r, st));
+    } else {
+      const fill = renderStreetFill(doc, r as Street, st);
+      // A street in a tunnel is not filled under the water over it.
+      const tunnel = tunnels.get(r.id);
+      if (tunnel) fill.lastElementChild!.setAttribute("mask", tunnelMask(doc, defs, r, tunnel));
+      fills.append(fill);
+    }
   }
   for (const { road, area } of patches) {
     fills.append(svgEl(doc, "polygon", {
       [roadAttr(road)]: String(road.id), points: pointsAttr(area),
-      fill: streetFill(road, st), stroke: "none",
+      fill: st.pedestrianFill, stroke: "none",
     }));
   }
   for (const r of roads) {
     sides.append(...renderRoadSides(doc, r, hiders.get(r.id)!, st));
-    if (!isSquare(r)) labels.append(renderStreetLabel(doc, defs, r, st));
   }
   for (const s of map.streets.filter((r) => r.type === "railway")) {
     railways.append(renderRailway(doc, s, hiders.get(s.id)!, st));
   }
+  for (const [id, tunnel] of tunnels) {
+    tunnelSides.append(...renderTunnel(doc, map.getRoad(id)!, tunnel, st));
+  }
+  // Street and waterway labels last.
+  for (const s of map.streets.filter((r) => r.type !== "railway")) {
+    labels.append(renderStreetLabel(doc, defs, s,
+      isWater(s) ? st.waterStroke : st.labelColor, st));
+  }
   if (defs.childElementCount > 0) svg.append(defs);
-  svg.append(districts, parks, fills, sides, railways, buildings, landmarks, labels);
+  svg.append(districts, parks, water, fills, sides, shorelines, railways, tunnelSides, buildings,
+    landmarks, labels);
   return svg;
 }
 
-/** Attribute every shape of a street or square carries its id in. */
+/** Attribute every shape of a street, square or water carries its id in. */
 function roadAttr(r: Road): string {
-  return isSquare(r) ? "data-square" : "data-street";
+  return `data-${roadKind(r)}`;
 }
 
 /**
- * How streets and squares overlap where they meet. hiders: per id, the
- * convex pieces of other streets and squares that hide its side lines (or
- * railway line): all it meets, except those it passes over. A railway hides
- * no street's sides: under it they go on, over it they cut it. patches:
- * junction areas where a pedestrian street passes over an auto one, so
- * filled pedestrian.
+ * How streets, squares and water overlap where they meet. hiders: per id,
+ * the convex pieces of others that hide its side lines, railway line or
+ * shorelines: all it meets, except those it passes over. A railway hides no
+ * street's sides nor shorelines: under it they go on, over it they cut it.
+ * patches: junction areas where a pedestrian street passes over an auto one,
+ * so filled pedestrian. tunnels: per id of a street or railway in a tunnel,
+ * the water over it, and the streets and squares over it there.
  */
-function streetOverlaps(streets: Road[]): {
+function streetOverlaps(streets: Road[], upperOf: UpperOf): {
   hiders: Map<number, Point[][]>;
   patches: { road: Road; area: Point[] }[];
+  tunnels: Map<number, Tunnel>;
 } {
   const hiders = new Map<number, Point[][]>(streets.map((s) => [s.id, []]));
   const patches: { road: Road; area: Point[] }[] = [];
+  const tunnels = new Map<number, Tunnel>();
+  // Per id, pieces of the streets and squares passing over it.
+  const covers = new Map<number, Point[][]>(streets.map((s) => [s.id, []]));
   const pieces = streets.map(roadPieces);
   const boxes = streets.map((s) => boundingBox(roadOutline(s)));
   streets.forEach((a, i) => {
     streets.forEach((b, j) => {
       if (j <= i || !boxesOverlap(boxes[i], boxes[j])) return;
-      const upper = upperStreet(a, b);
+      const upper = upperOf(a, b);
       if (upper !== a.id && !(b.type === "railway" && a.type !== "railway")) {
         hiders.get(a.id)!.push(...pieces[j]);
       }
@@ -176,13 +220,93 @@ function streetOverlaps(streets: Road[]): {
       if (upper !== null && top.type === "pedestrian" && bottom.type === "auto") {
         for (const area of junctionAreas(a, b)) patches.push({ road: top, area });
       }
+      if (upper === null) return;
+      const [topPieces, bottomPieces] = upper === a.id
+        ? [pieces[i], pieces[j]] : [pieces[j], pieces[i]];
+      if (!isWater(top) && top.type !== "railway") covers.get(bottom.id)!.push(...topPieces);
+      if (isWater(top) && !isWater(bottom) && sharedParts(bottomPieces, topPieces).length > 0) {
+        const tunnel = tunnels.get(bottom.id) ?? { waters: [], pieces: [], covers: [] };
+        tunnel.waters.push(top);
+        tunnel.pieces.push(...topPieces);
+        tunnels.set(bottom.id, tunnel);
+      }
     });
   });
-  return { hiders, patches };
+  for (const [id, tunnel] of tunnels) tunnel.covers = covers.get(id)!;
+  return { hiders, patches, tunnels };
+}
+
+/**
+ * Where a street or railway goes under water: the water over it, its convex
+ * pieces, and the pieces of streets and squares passing over the street.
+ */
+interface Tunnel {
+  waters: Road[];
+  pieces: Point[][];
+  covers: Point[][];
 }
 
 function streetFill(s: Road, st: MapStyle): string {
   return s.type === "pedestrian" ? st.pedestrianFill : st.streetFill;
+}
+
+/**
+ * A mask that hides a street's fill under the water of its tunnel, so that
+ * the water, and anything over the water, shows there.
+ */
+function tunnelMask(doc: Document, defs: SVGDefsElement, r: Road, tunnel: Tunnel): string {
+  const id = `tunnel-mask-${r.id}`;
+  const [x1, y1, x2, y2] = boundingBox(roadOutline(r));
+  const box = { x: x1 - 1, y: y1 - 1, width: x2 - x1 + 2, height: y2 - y1 + 2 };
+  const mask = svgEl(doc, "mask", { id, maskUnits: "userSpaceOnUse", ...box });
+  mask.append(svgEl(doc, "rect", { ...box, fill: "white" }));
+  for (const w of tunnel.waters) {
+    mask.append(svgEl(doc, "polygon", { points: pointsAttr(roadOutline(w)), fill: "black" }));
+  }
+  defs.append(mask);
+  return `url(#${id})`;
+}
+
+/**
+ * Where a street or railway goes under water: its sides, dashed in the water
+ * color, except under the streets and squares passing over it.
+ */
+function renderTunnel(doc: Document, r: Road, tunnel: Tunnel, st: MapStyle): SVGPolylineElement[] {
+  return roadSides(r)
+    .flatMap((side) => polylineOutside(side, tunnel.pieces, true))
+    .flatMap((run) => polylineOutside(run, tunnel.covers))
+    .map((run) => svgEl(doc, "polyline", {
+      [roadAttr(r)]: String(r.id), points: pointsAttr(run), fill: "none",
+      stroke: st.waterStroke, "stroke-width": STREET_STROKE_WIDTH,
+      "stroke-dasharray": TUNNEL_DASHES,
+    }));
+}
+
+/**
+ * A waterway's, basin's or sea's main shape: its fill. Its outline is drawn
+ * with the shorelines.
+ */
+function renderWater(doc: Document, w: Road, st: MapStyle): SVGElement {
+  const paint = { fill: st.waterFill, stroke: "none" };
+  if ("curved" in w) {
+    const g = streetGroup(doc, w);
+    g.append(svgEl(doc, "polygon", {
+      "data-street": String(w.id), points: pointsAttr(streetOutline(w)), ...paint,
+    }));
+    return g;
+  }
+  if (w.type === "sea") {
+    const sea = w as Sea;
+    const attrs = areaAttrs("sea", sea);
+    attrs["data-points"] = pointsAttr(sea.points);
+    attrs["data-clockwise"] = String(sea.clockwise);
+    if (sea.over.length > 0) attrs["data-over"] = sea.over.join(" ");
+    return svgEl(doc, "polygon", { ...attrs, points: pointsAttr(seaOutline(sea)), ...paint });
+  }
+  const basin = w as Basin;
+  const attrs = shapedAttrs("basin", basin);
+  if (basin.over.length > 0) attrs["data-over"] = basin.over.join(" ");
+  return svgEl(doc, "polygon", { ...attrs, ...paint });
 }
 
 /** The street's main shape, holding its model values. */
@@ -281,18 +405,18 @@ function pathData(points: Point[]): string {
 
 /** A straight street's label is rotated along it; a curved one's bends along it. */
 function renderStreetLabel(
-  doc: Document, defs: SVGDefsElement, s: Street, st: MapStyle,
+  doc: Document, defs: SVGDefsElement, s: Street, color: string, st: MapStyle,
 ): SVGTextElement {
   if (!s.curved) {
     const lp = labelPlacement(s, st.fontSize);
-    const text = renderLabel(doc, "street", s.id, s.name, lp.x, lp.y, st.fontSize, st.labelColor);
+    const text = renderLabel(doc, "street", s.id, s.name, lp.x, lp.y, st.fontSize, color);
     text.setAttribute("transform", `rotate(${fmt(lp.angle)} ${fmt(lp.x)} ${fmt(lp.y)})`);
     return text;
   }
   const lp = curvedLabelPlacement(s, st.fontSize);
   const pathId = `street-label-path-${s.id}`;
   defs.append(svgEl(doc, "path", { id: pathId, d: pathData(lp.path) }));
-  const text = renderLabel(doc, "street", s.id, "", 0, 0, st.fontSize, st.labelColor);
+  const text = renderLabel(doc, "street", s.id, "", 0, 0, st.fontSize, color);
   text.removeAttribute("x");
   text.removeAttribute("y");
   const textPath = svgEl(doc, "textPath", { href: `#${pathId}`, startOffset: `${fmt(lp.pos * 100)}%` });
@@ -343,8 +467,10 @@ function areaAttrs(kind: string, a: Park): Record<string, string | number> {
   };
 }
 
-/** A building's or square's polygon shows its outline; data-points holds its points. */
-function shapedAttrs(kind: string, a: Building | Square): Record<string, string | number> {
+/** A building's, square's or basin's polygon shows its outline; data-points holds its points. */
+function shapedAttrs(
+  kind: string, a: Park & { shape: BasinShape },
+): Record<string, string | number> {
   return {
     ...areaAttrs(kind, a),
     "data-shape": a.shape,
@@ -370,7 +496,7 @@ function renderDistrict(doc: Document, d: District): SVGPolygonElement {
 function renderAreaLabel(
   doc: Document, kind: string, a: Park, fontSize: number, color: string,
 ): SVGTextElement {
-  const [cx, cy] = polygonCenter(a.points);
+  const [cx, cy] = areaCenter(a);
   return renderLabel(doc, kind, a.id, a.name, cx + a.labelDx, cy + a.labelDy, fontSize, color);
 }
 

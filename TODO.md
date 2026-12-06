@@ -4,28 +4,31 @@
 
 # TODOs
 
-Add more primitives to Draw: Building and Square
+Add water bodies. They are represented by 3 primitives: waterway, basin and sea. All are filled with light blue, stroked and labelled by dark blue. The shorelines of all 3 are implemented as a separate object that will share common methods in the future ("add beach", "add queue").
 
-## Building
+## Waterway
 
-Building is a closed path, stroked (same color as street strokes) and filled (darker color than the background). It has a label. On choosing a "Draw/Building" option or clicking a hotkey B, a building type selection menu appears, with types: Rectangle, Ellipse, Stadium, Semi-Stadium (??? I don't know the proper name of this shape), and Polygon.
+A waterway (hotkey W) is a river or a canal (selected from a dropdown menu). A canal is a full equivalent of a straight street, and a river a full equivalent of a curved street i.e. a quadratic Bezier polyline. Labelling and dragging behavior is the same as for streets. The default width of a canal is the same as for a street, and of a river, twice as it.
 
-* Rectangle is drawn from 2 opposite vertices (top left and bottom right). After creation, all 4 vertices and the center become handles. Left-dragging the center moves the object, left-dragging any of the vertices moves this vertex and all others symmetrically (so that the rectangular shape is preserved), and right-dragging rotates it.
+Junction and overlap behavior for both waterways:
 
-* Ellipse is drawn from 2 oposite corners of its bounding box. After creation, all 4 vertices of the bounding box and the center become handles. The behavior on select is the same as for the rectangle.
+* Waterway/street and waterway/railway: Bridge (default) or tunnel. A tunnel (for both street and railway) is rendered as a pair of dashed dark blue strokes.
 
-* Stadium (???) is a rectangle capped by semicircles. Its width is equal to the semicircle diameter. Its lengths cannot be smaller that width (if equal, it is a circle). Like ellipse, is drawn from 2 opposite corners of the bounding box, and its size and rotation are controlled the same way.
+* Waterway/waterway: Always a crossing. The shoreline objects should merge, so that later when we implement quays and beaches they would always follow actual shorelines.
 
-* Semi-stadium (???) is a rectangle capped by a semicircle on one side. On creation, the rounded side is the right one; then it can be changed by rotation.
+* Waterway/square, park, building, landmark: A waterway lays below.
 
-* Polygon is a free-form polygon built from vertices like park or district.
+* Waterway/district: A waterway lays above.
 
-A building context menu should include an "Add landmark icon" option; on selection, a landmark type selection menu should appear, and a respective landmark icon placed in the center of the building. It moves with the building and doesn't have a separate name.
+## Basin
 
-## Square
+Basin is a closed body of water. Drawn like building or square, plus one more shape: a closed curve (find a proper name for it). The latter is drawn like a polygon but vertices serve control points for quadratic Bezier curves.
 
-Square is drawn like Building, in the same shapes, but is rendered differently and interacts with streets.
+Junction and overlap behavior: same as waterway. Waterway/basin: always a crossing.
 
-Square is stroked and filled with the same color as streets. It can be pedestrian.
+## Sea
 
-Square/railway and square/street junction logic is the same as street/railwayand street/street. The default square/street junction is a crossing, and the default square/railway junction in a bridge with the square above. An intersection of two squares is impossible and should cause an alert mesage.
+A sea is a one-sided shoreline. It is drawn as an unclosed quadratic Bezier polyline. The starting point must belong to a canvas edge. When a point is placed on an another canvas edge, the shoreline is complete. Then one more point is needed to define which part of the canvas will be filled.
+
+Junction and overlap behavior: same as waterway and basin. Sea/waterway and sea/basin: always a crossing. The shoreline objects should merge, so that later when we implement quays and beaches they would always follow actual shorelines.
+

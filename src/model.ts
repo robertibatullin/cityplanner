@@ -6,9 +6,14 @@ import { DEFAULT_STYLE, DISTRICT_COLORS, type MapStyle } from "./style";
 export const DEFAULT_MAP_WIDTH = 1200;
 export const DEFAULT_MAP_HEIGHT = 800;
 
-/** A railway is a street of its own type: unnamed, of fixed width, always curved. */
-export const STREET_TYPES = ["auto", "pedestrian", "railway"] as const;
+/**
+ * A railway is a street of its own type: unnamed, of fixed width, always
+ * curved. A waterway is a street of type canal (always straight) or river
+ * (always curved).
+ */
+export const STREET_TYPES = ["auto", "pedestrian", "railway", "canal", "river"] as const;
 export type StreetType = (typeof STREET_TYPES)[number];
+export type WaterwayType = "canal" | "river";
 
 /** Width of a railway's band: its junctions with streets, and the gap a railway bridge cuts. */
 export const RAILWAY_WIDTH = 10;
@@ -73,10 +78,22 @@ export interface District extends Park {
 export const SHAPE_KINDS = ["rectangle", "ellipse", "capsule", "dshape", "polygon"] as const;
 export type ShapeKind = (typeof SHAPE_KINDS)[number];
 
-export const SHAPE_NAMES: Record<ShapeKind, string> = {
+/**
+ * Shapes of basins: those of buildings, and a curved polygon, kept by its
+ * vertices: the control points of a closed chain of quadratic Beziers.
+ */
+export const BASIN_SHAPES = [...SHAPE_KINDS, "curved"] as const;
+export type BasinShape = (typeof BASIN_SHAPES)[number];
+
+export const SHAPE_NAMES: Record<BasinShape, string> = {
   rectangle: "Rectangle", ellipse: "Ellipse", capsule: "Capsule", dshape: "D-shape",
-  polygon: "Polygon",
+  polygon: "Polygon", curved: "Curved polygon",
 };
+
+/** A shape kept by the corners of its box, not by its vertices. */
+export function isBoxShape(shape: BasinShape): boolean {
+  return shape !== "polygon" && shape !== "curved";
+}
 
 export interface Building extends Park {
   shape: ShapeKind;
@@ -84,7 +101,7 @@ export interface Building extends Park {
   icon: LandmarkKind | null;
 }
 
-export type SquareType = Exclude<StreetType, "railway">;
+export type SquareType = "auto" | "pedestrian";
 
 /**
  * A square meets streets and railways as a street does. It shares the id
@@ -97,11 +114,57 @@ export interface Square extends Park {
   over: number[];
 }
 
-/** Streets, railways and squares: what meets by crossings and bridges. */
-export type Road = Street | Square;
+/** A closed body of water. It shares the id numbering of streets, as a square does. */
+export interface Basin extends Park {
+  type: "basin";
+  shape: BasinShape;
+  /** Ids of the streets this basin passes over: by a tunnel under it. */
+  over: number[];
+}
+
+/**
+ * A sea: the part of the canvas on one side of its shoreline. The shoreline
+ * is a curve of control points, as a curved street's, from one point of the
+ * canvas edge to another; the sea is closed along the canvas edge from the
+ * end of the shoreline back to its start.
+ */
+export interface Sea extends Park {
+  type: "sea";
+  /** The way along the canvas edge back to the start: clockwise on screen or not. */
+  clockwise: boolean;
+  /** Canvas corners passed on that way; kept up to date by geometry.fitSea. */
+  corners: Point[];
+  /** Ids of the streets this sea passes over: by a tunnel under it. */
+  over: number[];
+}
+
+/**
+ * Streets, railways, squares and water: what meets by crossings, bridges and
+ * tunnels.
+ */
+export type Road = Street | Square | Basin | Sea;
+export type RoadKind = "street" | "square" | "basin" | "sea";
+
+export function roadKind(r: Road): RoadKind {
+  if ("curved" in r) return "street";
+  return r.type === "basin" || r.type === "sea" ? r.type : "square";
+}
 
 export function isSquare(r: Road): r is Square {
-  return "shape" in r;
+  return roadKind(r) === "square";
+}
+
+/** Waterways, basins and seas. */
+export function isWater(r: Road): boolean {
+  return r.type === "canal" || r.type === "river" || r.type === "basin" || r.type === "sea";
+}
+
+/**
+ * Water meets water by a crossing, and passes under a square: always, with no
+ * choice of bridge or tunnel.
+ */
+export function fixedJunction(a: Road, b: Road): boolean {
+  return (isWater(a) && (isWater(b) || isSquare(b))) || (isWater(b) && isSquare(a));
 }
 
 export interface MapObjects {
@@ -111,11 +174,13 @@ export interface MapObjects {
   district: District;
   building: Building;
   square: Square;
+  basin: Basin;
+  sea: Sea;
 }
 
 export type ObjectKind = keyof MapObjects;
 export const OBJECT_KINDS: ObjectKind[] = [
-  "street", "landmark", "park", "district", "building", "square",
+  "street", "landmark", "park", "district", "building", "square", "basin", "sea",
 ];
 
 export interface ObjectRef {
@@ -124,20 +189,46 @@ export interface ObjectRef {
 }
 
 /**
- * Id of the street (or square) on top at the junction of a and b, or null for
- * a crossing. A railway always meets by a bridge: unless set otherwise, a
- * street or square passes over a railway, and the later railway (higher id)
- * over the earlier one.
+ * Id of the street (or square, or water) on top at the junction of a and b,
+ * or null for a crossing. Water meets water by a crossing, and passes under a
+ * square. Unless set otherwise, a street or railway passes over water by a
+ * bridge; set otherwise, the water passes over it, and it goes by a tunnel. A
+ * railway always meets by a bridge: unless set otherwise, a street or square
+ * passes over a railway, and the later railway (higher id) over the earlier
+ * one. Ways that meet in water (wet: see wetPairs) cannot cross there: two
+ * bridges cannot cross over water, nor two tunnels under it; unless set
+ * otherwise the later of them passes over the earlier one, as railways do.
  */
-export function upperStreet(a: Road, b: Road): number | null {
+export function upperStreet(a: Road, b: Road, wet = false): number | null {
+  if (fixedJunction(a, b)) return fixedUpper(a, b);
+  const waterA = isWater(a);
+  const waterB = isWater(b);
   if (a.over.includes(b.id)) return a.id;
   if (b.over.includes(a.id)) return b.id;
+  if (waterA) return b.id;
+  if (waterB) return a.id;
   const railA = a.type === "railway";
   const railB = b.type === "railway";
-  if (railA && railB) return Math.max(a.id, b.id);
+  if ((railA && railB) || wet) return Math.max(a.id, b.id);
   if (railA) return b.id;
   if (railB) return a.id;
   return null;
+}
+
+/** A pair of ways as one string, the same either way round: "3-7". */
+export function pairKey(a: Road, b: Road): string {
+  return a.id < b.id ? `${a.id}-${b.id}` : `${b.id}-${a.id}`;
+}
+
+/** A way's name, as shown in menus: an unnamed railway's by its id. */
+export function wayName(r: Road): string {
+  return r.name || `${r.type === "railway" ? "Railway" : "Way"} #${r.id}`;
+}
+
+/** How a fixed junction (see fixedJunction) meets: water by a crossing, a square on top. */
+function fixedUpper(a: Road, b: Road): number | null {
+  if (isWater(a) && isWater(b)) return null;
+  return isWater(a) ? b.id : a.id;
 }
 
 /** Make the junction of a and b a crossing (upperId null) or a bridge of upperId. */
@@ -146,6 +237,135 @@ export function setUpperStreet(a: Road, b: Road, upperId: number | null): void {
   b.over = b.over.filter((id) => id !== a.id);
   if (upperId === a.id) a.over.push(b.id);
   else if (upperId === b.id) b.over.push(a.id);
+}
+
+// ---------- layers of a junction ----------
+
+/**
+ * Layers of the ways of a junction: their ids level by level, top to bottom.
+ * Ways on one level meet by a crossing; a way on a higher level passes over a
+ * lower one, by a bridge, or the lower one by a tunnel under water.
+ */
+export type Layers = number[][];
+
+/** How a pair of ways meets: the id of the upper way, or null for a crossing. */
+export type UpperOf = (a: Road, b: Road) => number | null;
+
+/** How a and b meet in the layers. */
+export function upperIn(layers: Layers, a: Road, b: Road): number | null {
+  const la = layers.findIndex((level) => level.includes(a.id));
+  const lb = layers.findIndex((level) => level.includes(b.id));
+  if (la === lb) return null;
+  return la < lb ? a.id : b.id;
+}
+
+/**
+ * Level (0 = top) of each way, from how the pairs of ways meeting at the
+ * junction meet; null if they contradict each other (a way above another and
+ * level with it, or above itself through others).
+ */
+export function wayLevels(ways: Road[], pairs: [Road, Road][], upper: UpperOf):
+  Map<number, number> | null {
+  const parent = new Map(ways.map((w): [number, number] => [w.id, w.id]));
+  const find = (id: number): number => (parent.get(id) === id ? id : find(parent.get(id)!));
+  const rels = pairs.map(([a, b]) => ({ a, b, u: upper(a, b) }));
+  for (const { a, b, u } of rels) {
+    if (u === null) parent.set(find(a.id), find(b.id));
+  }
+  // Levels, as groups of ways crossing, and which lie right below which.
+  const below = new Map<number, number[]>();
+  const above = new Map<number, number>();
+  for (const w of ways) {
+    below.set(find(w.id), []);
+    above.set(find(w.id), 0);
+  }
+  for (const { a, b, u } of rels) {
+    if (u === null) continue;
+    const top = find(u);
+    const bottom = find(u === a.id ? b.id : a.id);
+    if (top === bottom) return null;
+    below.get(top)!.push(bottom);
+    above.set(bottom, above.get(bottom)! + 1);
+  }
+  // Each level goes as deep as the longest chain of levels above it.
+  const depth = new Map<number, number>();
+  const ready = [...above].filter(([, n]) => n === 0).map(([c]) => c);
+  ready.forEach((c) => depth.set(c, 0));
+  let done = 0;
+  while (ready.length > 0) {
+    const c = ready.pop()!;
+    done++;
+    for (const d of below.get(c)!) {
+      depth.set(d, Math.max(depth.get(d) ?? 0, depth.get(c)! + 1));
+      above.set(d, above.get(d)! - 1);
+      if (above.get(d) === 0) ready.push(d);
+    }
+  }
+  if (done < above.size) return null;
+  return new Map(ways.map((w) => [w.id, depth.get(find(w.id))!]));
+}
+
+/**
+ * The pairs of ways meeting at a junction meet in a possible way: they fit in
+ * layers; water meets water by a crossing and passes under a square; neither
+ * a railway nor water meets another way by a crossing, nor does any way at a
+ * junction with water: two bridges cannot cross over water; and at most one
+ * way goes under water: there is one tunnel at most.
+ */
+export function validLayers(ways: Road[], pairs: [Road, Road][], upper: UpperOf): boolean {
+  const withWater = ways.some(isWater);
+  const rels = pairs.map(([a, b]) => ({ a, b, u: upper(a, b) }));
+  for (const { a, b, u } of rels) {
+    if (fixedJunction(a, b) && u !== fixedUpper(a, b)) return false;
+    const levelOnly = a.type === "railway" || b.type === "railway" || isWater(a) !== isWater(b)
+      || (withWater && !isWater(a));
+    if (u === null && levelOnly) return false;
+  }
+  if (!wayLevels(ways, pairs, upper)) return false;
+  // Ways under water: below a water directly, or below or level with such a way.
+  const under = new Set<number>();
+  const visit = (id: number) => {
+    for (const { a, b, u } of rels) {
+      if (a.id !== id && b.id !== id) continue;
+      const other = a.id === id ? b : a;
+      if ((u === id || u === null) && !isWater(other) && !under.has(other.id)) {
+        under.add(other.id);
+        visit(other.id);
+      }
+    }
+  };
+  for (const w of ways.filter(isWater)) visit(w.id);
+  return under.size <= 1;
+}
+
+/** Every way of laying the ways in levels, top to bottom. */
+function orderedPartitions(ids: number[]): Layers[] {
+  if (ids.length === 0) return [[]];
+  const out: Layers[] = [];
+  for (let mask = 1; mask < 1 << ids.length; mask++) {
+    const level = ids.filter((_, i) => (mask >> i) & 1);
+    const rest = ids.filter((_, i) => !((mask >> i) & 1));
+    for (const tail of orderedPartitions(rest)) out.push([level, ...tail]);
+  }
+  return out;
+}
+
+/**
+ * The possible layers of a junction's ways (see validLayers), one per way
+ * its pairs may meet: the fewest levels first. All on one level, a crossing,
+ * is first if possible.
+ */
+export function possibleLayers(ways: Road[], pairs: [Road, Road][]): Layers[] {
+  const seen = new Set<string>();
+  const out: Layers[] = [];
+  for (const layers of orderedPartitions(ways.map((w) => w.id))) {
+    const upper: UpperOf = (a, b) => upperIn(layers, a, b);
+    const key = pairs.map(([a, b]) => upper(a, b)).join();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (validLayers(ways, pairs, upper)) out.push(layers);
+  }
+  return out.sort((p, q) => p.length - q.length);
 }
 
 function nextId(items: { id: number }[]): number {
@@ -162,6 +382,8 @@ export class CityMap {
   districts: District[] = [];
   buildings: Building[] = [];
   squares: Square[] = [];
+  basins: Basin[] = [];
+  seas: Sea[] = [];
 
   constructor(width = DEFAULT_MAP_WIDTH, height = DEFAULT_MAP_HEIGHT) {
     this.width = width;
@@ -178,13 +400,15 @@ export class CityMap {
     copy.districts = structuredClone(this.districts);
     copy.buildings = structuredClone(this.buildings);
     copy.squares = structuredClone(this.squares);
+    copy.basins = structuredClone(this.basins);
+    copy.seas = structuredClone(this.seas);
     return copy;
   }
 
   items<K extends ObjectKind>(kind: K): MapObjects[K][] {
     const lists: { [P in ObjectKind]: MapObjects[P][] } = {
       street: this.streets, landmark: this.landmarks, park: this.parks, district: this.districts,
-      building: this.buildings, square: this.squares,
+      building: this.buildings, square: this.squares, basin: this.basins, sea: this.seas,
     };
     return lists[kind];
   }
@@ -197,14 +421,14 @@ export class CityMap {
     return this.get("street", id);
   }
 
-  /** Streets, railways and squares. */
+  /** Streets, railways, waterways, squares, basins and seas. */
   roads(): Road[] {
-    return [...this.streets, ...this.squares];
+    return [...this.streets, ...this.squares, ...this.basins, ...this.seas];
   }
 
-  /** The street, railway or square of the id. */
+  /** The street, railway, waterway, square, basin or sea of the id. */
   getRoad(id: number): Road | undefined {
-    return this.getStreet(id) ?? this.get("square", id);
+    return this.roads().find((r) => r.id === id);
   }
 
   /** Next id of a street or square: they share one numbering. */
@@ -235,10 +459,23 @@ export class CityMap {
     return railway;
   }
 
+  /**
+   * A canal is straight, a river curved. A canal is as wide as a new street,
+   * a river twice as wide. Named and numbered per type: "River #1", ...
+   */
+  addWaterway(type: WaterwayType, points: Point[]): Street {
+    const river = type === "river";
+    const number = this.streets.filter((s) => s.type === type).length + 1;
+    const waterway = this.addStreet(points, river, (river ? 2 : 1) * this.style.streetWidth);
+    waterway.type = type;
+    waterway.name = `${river ? "River" : "Canal"} #${number}`;
+    return waterway;
+  }
+
   /** Add a copy of the object with a new id; a street or square copy passes over nothing. */
   addCopy<K extends ObjectKind>(kind: K, obj: MapObjects[K]): MapObjects[K] {
     const items = this.items(kind);
-    const road = kind === "street" || kind === "square";
+    const road = kind === "street" || kind === "square" || kind === "basin" || kind === "sea";
     const copy = { ...structuredClone(obj), id: road ? this.nextStreetId() : nextId(items) };
     if ("over" in copy) copy.over = [];
     items.push(copy);
@@ -296,19 +533,48 @@ export class CityMap {
     return square;
   }
 
+  /** points: see BASIN_SHAPES. Basins are numbered by name apart from streets. */
+  addBasin(shape: BasinShape, points: Point[]): Basin {
+    const number = this.basins.length + 1;
+    const basin: Basin = {
+      id: this.nextStreetId(), name: `Basin #${number}`, type: "basin", shape, points,
+      labelDx: 0, labelDy: 0, over: [],
+    };
+    this.basins.push(basin);
+    return basin;
+  }
+
+  /**
+   * points: the shoreline, from and to points of the canvas edge; corners:
+   * see Sea. Seas are numbered by name apart from streets.
+   */
+  addSea(points: Point[], clockwise: boolean, corners: Point[]): Sea {
+    const number = this.seas.length + 1;
+    const sea: Sea = {
+      id: this.nextStreetId(), name: `Sea #${number}`, type: "sea", points, clockwise, corners,
+      labelDx: 0, labelDy: 0, over: [],
+    };
+    this.seas.push(sea);
+    return sea;
+  }
+
   delete(ref: ObjectRef): void {
     const { kind, id } = ref;
-    if (kind === "street" || kind === "square") this.deleteStreet(id);
+    if (kind === "street" || kind === "square" || kind === "basin" || kind === "sea") {
+      this.deleteStreet(id);
+    }
     else if (kind === "landmark") this.landmarks = this.landmarks.filter((l) => l.id !== id);
     else if (kind === "park") this.parks = this.parks.filter((p) => p.id !== id);
     else if (kind === "building") this.buildings = this.buildings.filter((b) => b.id !== id);
     else this.districts = this.districts.filter((d) => d.id !== id);
   }
 
-  /** Remove the street or square and the bridges others have over it. */
+  /** Remove the street, square or water and the bridges and tunnels others have over it. */
   deleteStreet(id: number): void {
     this.streets = this.streets.filter((s) => s.id !== id);
     this.squares = this.squares.filter((s) => s.id !== id);
+    this.basins = this.basins.filter((s) => s.id !== id);
+    this.seas = this.seas.filter((s) => s.id !== id);
     for (const r of this.roads()) r.over = r.over.filter((other) => other !== id);
   }
 }

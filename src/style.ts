@@ -13,6 +13,9 @@ export interface MapStyle {
   parkLabelColor: string;
   /** Buildings are outlined in streetStroke. */
   buildingFill: string;
+  waterFill: string;
+  /** Shorelines, tunnels under water, and water labels. */
+  waterStroke: string;
   /** Font size of street, landmark and park labels, px. District labels are larger. */
   fontSize: number;
   /** Width of new streets, px. */
@@ -30,6 +33,8 @@ export const DEFAULT_STYLE: MapStyle = {
   parkFill: "#c5e3ad",
   parkLabelColor: "#2e6b2e",
   buildingFill: "#d6ccb4",
+  waterFill: "#b3d7f2",
+  waterStroke: "#1f5a96",
   fontSize: 12,
   streetWidth: 20,
 };
@@ -41,6 +46,8 @@ export const RAILWAY_TIE_LENGTH = 7;
 export const RAILWAY_TIE_WIDTH = 1.5;
 export const RAILWAY_TIE_SPACING = 10;
 export const DISTRICT_STROKE_WIDTH = 2;
+/** Dashes of the sides of a street or railway in a tunnel under water. */
+export const TUNNEL_DASHES = "5 3";
 export const FONT_FAMILY = "Arial, sans-serif";
 /** District label font size, relative to the map's font size. */
 export const DISTRICT_FONT_SCALE = 1.5;

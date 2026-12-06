@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-  boundingBox, boxFromDiagonal, convexPieces, curvedLabelPlacement, curvePoints, findJunctions,
-  junctionAreas, LABEL_GAP, labelAngle, labelPlacement, offsetPolyline, type Point,
-  polygonCenter, polylineOutside, projectOnStreet, resizeBox, rotatePoint, segmentOutside,
-  shapeBox, shapeFits, shapeOutline, streetOutline, streetPieces, streetSides,
+  boundingBox, boxFromDiagonal, closedCurvePoints, convexPieces, curvedLabelPlacement,
+  curvePoints, edgeCorners, findJunctions, fitSea, junctionAreas, LABEL_GAP, labelAngle,
+  labelPlacement, nearestEdgePoint, offsetPolyline, type Point, pointInPolygon, polygonCenter,
+  polylineOutside, projectOnStreet, resizeBox, roadSides, rotatePoint, seaOutline,
+  segmentOutside, shapeBox, shapeFits, shapeOutline, streetOutline, streetPieces, streetSides,
 } from "../src/geometry";
-import type { Square, Street } from "../src/model";
+import { CityMap, type Sea, type Square, type Street } from "../src/model";
 
 const FONT = 12;
 
@@ -182,6 +183,24 @@ describe("junctions", () => {
     expect(findJunctions([horizontal, vertical, street(0, 50, 30, 50, 20, 3)]))
       .toHaveLength(1);
   });
+
+  it("is one for any number of ways meeting at one place", () => {
+    const diagonal = street(50, -50, 150, 50, 10, 3);
+    const elsewhere = street(0, -10, 0, 10, 10, 4);
+    const junctions = findJunctions([horizontal, vertical, diagonal, elsewhere]);
+    expect(junctions.map((j) => j.ways.map((w) => w.id))).toEqual([[1, 2, 3], [1, 4]]);
+    expect(junctions[0].pairs).toHaveLength(3);
+  });
+
+  it("joins ways only where their places really overlap, not a hull around a curve's", () => {
+    const m = new CityMap();
+    m.addStreet([[125, 240], [560, 190]]); // 1: runs along the river's edge for a while
+    m.addWaterway("canal", [[270, 30], [400, 660]]); // 2
+    m.addWaterway("river", [[15, 130], [300, 200], [700, 235]]); // 3
+    m.addRailway([[110, 140], [220, 210], [270, 560], [540, 580]]); // 4: crosses all, apart
+    expect(findJunctions(m.roads()).map((j) => j.ways.map((w) => w.id)))
+      .toEqual([[1, 2, 3], [1, 4], [2, 4], [3, 4]]);
+  });
 });
 
 describe("segmentOutside", () => {
@@ -309,5 +328,66 @@ describe("shapes of buildings and squares", () => {
     expect(junctionAreas(street(-50, 20, 150, 20), square)).toHaveLength(1);
     expect(junctionAreas(street(70, 70, 150, 70), square)).toEqual([]); // in the notch
     expect(findJunctions([street(-50, 20, 150, 20), square])).toHaveLength(1);
+  });
+});
+
+describe("water", () => {
+  it("keeps the parts of a polyline inside the polygons too", () => {
+    const square: Point[] = [[40, -10], [60, -10], [60, 10], [40, 10]];
+    const wider: Point[] = [[50, -10], [80, -10], [80, 10], [50, 10]];
+    expectPoints(polylineOutside([[0, 0], [100, 0]], [square, wider], true)[0],
+      [[40, 0], [80, 0]]);
+  });
+
+  it("draws a curved polygon through its edge midpoints, inside its vertices", () => {
+    const vertices: Point[] = [[0, 0], [100, 0], [100, 100], [0, 100]];
+    const curve = closedCurvePoints(vertices);
+    expect(curve).toContainEqual([50, 0]);
+    expect(curve.some(([x, y]) => x === 0 && y === 0)).toBe(false);
+    expect(curve.every((p) => pointInPolygon(p, [[-1, -1], [101, -1], [101, 101], [-1, 101]])))
+      .toBe(true);
+    expect(shapeOutline("curved", vertices)).toEqual(curve);
+    expect(shapeFits("curved", vertices)).toBe(true);
+  });
+
+  it("snaps to the nearest canvas edge, from inside or outside", () => {
+    expect(nearestEdgePoint([5, 50], 200, 100)).toEqual([0, 50]);
+    expect(nearestEdgePoint([150, 97], 200, 100)).toEqual([150, 100]);
+    expect(nearestEdgePoint([250, -20], 200, 100)).toEqual([200, 0]);
+  });
+
+  it("finds the canvas corners passed along the edge either way", () => {
+    // From the right edge to the top edge.
+    expect(edgeCorners([200, 50], [100, 0], true, 200, 100))
+      .toEqual([[200, 100], [0, 100], [0, 0]]);
+    expect(edgeCorners([200, 50], [100, 0], false, 200, 100)).toEqual([[200, 0]]);
+    // Both on the top edge.
+    expect(edgeCorners([150, 0], [50, 0], false, 200, 100)).toEqual([]);
+    expect(edgeCorners([150, 0], [50, 0], true, 200, 100)).toHaveLength(4);
+  });
+
+  function sea(points: Point[], clockwise: boolean): Sea {
+    const s: Sea = {
+      id: 1, name: "Sea", type: "sea", points, clockwise, corners: [], labelDx: 0, labelDy: 0,
+      over: [],
+    };
+    fitSea(s, 200, 100);
+    return s;
+  }
+
+  it("closes a sea along the canvas edge, on its side of the shoreline", () => {
+    // A shoreline across the canvas from the top edge to the bottom edge.
+    const east = sea([[100, 0], [100, 100]], false);
+    expect(east.corners).toEqual([[200, 100], [200, 0]]);
+    expect(pointInPolygon([150, 50], seaOutline(east))).toBe(true);
+    expect(pointInPolygon([50, 50], seaOutline(east))).toBe(false);
+    const west = sea([[100, 0], [100, 100]], true);
+    expect(pointInPolygon([50, 50], seaOutline(west))).toBe(true);
+  });
+
+  it("keeps the ends of a sea's shoreline on the canvas edge", () => {
+    const s = sea([[100, 3], [100, 50], [190, 99]], true);
+    expect(s.points).toEqual([[100, 0], [100, 50], [190, 100]]);
+    expect(roadSides(s)).toHaveLength(1); // the shoreline, not the canvas edge
   });
 });

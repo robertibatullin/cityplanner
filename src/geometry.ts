@@ -10,7 +10,9 @@
  * found with convex polygon clipping.
  */
 
-import { isSquare, type Road, type ShapeKind, type Street } from "./model";
+import {
+  type BasinShape, isWater, pairKey, type Park, type Road, type Sea, type Street,
+} from "./model";
 
 export type Point = [number, number];
 
@@ -56,6 +58,16 @@ export function curvePoints(ctrl: Point[]): Point[] {
     }
   }
   return out;
+}
+
+/**
+ * Fine closed polyline of the curved polygon of control points (at least 3):
+ * a closed chain of quadratic Beziers, each controlled by a vertex and joined
+ * at the midpoints of the polygon's edges. The first point is not repeated.
+ */
+export function closedCurvePoints(ctrl: Point[]): Point[] {
+  const join = mid(ctrl[ctrl.length - 1], ctrl[0]);
+  return curvePoints([join, ...ctrl, join]).slice(0, -1);
 }
 
 /** Centre line of the street. */
@@ -146,6 +158,84 @@ export function polygonCenter(points: Point[]): Point {
     cy += (y + ny) * c;
   });
   return [cx / (6 * area), cy / (6 * area)];
+}
+
+/** The point is inside the polygon (even-odd rule). */
+export function pointInPolygon([x, y]: Point, poly: Point[]): boolean {
+  let inside = false;
+  poly.forEach(([ax, ay], i) => {
+    const [bx, by] = poly[(i + 1) % poly.length];
+    if ((ay > y) !== (by > y) && x < ax + ((y - ay) * (bx - ax)) / (by - ay)) inside = !inside;
+  });
+  return inside;
+}
+
+// ---------- seas: the canvas edge ----------
+
+/** The point of the edge of a canvas of the size nearest to p. */
+export function nearestEdgePoint([x, y]: Point, width: number, height: number): Point {
+  const cx = Math.min(width, Math.max(0, x));
+  const cy = Math.min(height, Math.max(0, y));
+  const options: [number, Point][] = [
+    [cy, [cx, 0]], [width - cx, [width, cy]], [height - cy, [cx, height]], [cx, [0, cy]],
+  ];
+  return options.reduce((best, o) => (o[0] < best[0] ? o : best))[1];
+}
+
+/** Distance from p to the edge of a canvas of the size. */
+export function edgeDistance(p: Point, width: number, height: number): number {
+  return dist(p, nearestEdgePoint(p, width, height));
+}
+
+/** Position of a point of the canvas edge along it, clockwise on screen from the top left. */
+function edgePosition([x, y]: Point, width: number, height: number): number {
+  const e = 1e-6;
+  if (y <= e) return x;
+  if (x >= width - e) return width + y;
+  if (y >= height - e) return 2 * width + height - x;
+  return 2 * (width + height) - y;
+}
+
+/**
+ * The canvas corners passed going along its edge from point `from` of the edge
+ * to point `to`, clockwise on screen or not.
+ */
+export function edgeCorners(
+  from: Point, to: Point, clockwise: boolean, width: number, height: number,
+): Point[] {
+  const perimeter = 2 * (width + height);
+  const corners: Point[] = [[0, 0], [width, 0], [width, height], [0, height]];
+  const sign = clockwise ? 1 : -1;
+  // How far along the way from `from` a position is.
+  const along = (pos: number) =>
+    (((sign * (pos - edgePosition(from, width, height))) % perimeter) + perimeter) % perimeter;
+  const end = along(edgePosition(to, width, height));
+  return corners
+    .map((c) => ({ c, at: along(edgePosition(c, width, height)) }))
+    .filter(({ at }) => at > 1e-9 && at < end - 1e-9)
+    .sort((a, b) => a.at - b.at)
+    .map(({ c }) => c);
+}
+
+/** Outline of a sea: its shoreline, then the canvas corners back to the start. */
+export function seaOutline(sea: Pick<Sea, "points" | "corners">): Point[] {
+  return [...curvePoints(sea.points), ...sea.corners];
+}
+
+/**
+ * Fit the sea to a canvas of the size: move the ends of its shoreline to the
+ * nearest points of the edge, and find the corners it is closed by.
+ */
+export function fitSea(sea: Sea, width: number, height: number): void {
+  const last = sea.points.length - 1;
+  sea.points = sea.points.map((p, i) =>
+    (i === 0 || i === last ? nearestEdgePoint(p, width, height) : p));
+  sea.corners = edgeCorners(sea.points[last], sea.points[0], sea.clockwise, width, height);
+}
+
+/** Centre of a park, district, building, square, basin or sea, its label placed from. */
+export function areaCenter(a: Park | Sea): Point {
+  return polygonCenter("corners" in a ? seaOutline(a) : a.points);
 }
 
 /** The point turned around the centre by the angle (radians). */
@@ -248,7 +338,7 @@ export function boxFromDiagonal([ax, ay]: Point, [bx, by]: Point): Point[] {
 }
 
 /** Least width of a shape's box per height: a capsule as wide as high, a D-shape half. */
-function minWidthRatio(shape: ShapeKind): number {
+function minWidthRatio(shape: BasinShape): number {
   return shape === "capsule" ? 1 : shape === "dshape" ? 0.5 : 0;
 }
 
@@ -256,7 +346,7 @@ function minWidthRatio(shape: ShapeKind): number {
  * The box a shape is drawn in from corner a toward corner b, widened toward
  * b if the shape needs it (see minWidthRatio).
  */
-export function shapeBox(shape: ShapeKind, a: Point, [bx, by]: Point): Point[] {
+export function shapeBox(shape: BasinShape, a: Point, [bx, by]: Point): Point[] {
   const minWidth = minWidthRatio(shape) * Math.abs(by - a[1]);
   if (Math.abs(bx - a[0]) < minWidth) {
     bx = a[0] + (bx < a[0] ? -minWidth : minWidth);
@@ -265,8 +355,8 @@ export function shapeBox(shape: ShapeKind, a: Point, [bx, by]: Point): Point[] {
 }
 
 /** The box is wide enough for the shape (see minWidthRatio). */
-export function shapeFits(shape: ShapeKind, corners: Point[]): boolean {
-  if (shape === "polygon") return true;
+export function shapeFits(shape: BasinShape, corners: Point[]): boolean {
+  if (shape === "polygon" || shape === "curved") return true;
   const { hw, hh } = boxFrame(corners);
   return hw >= minWidthRatio(shape) * hh - 1e-9;
 }
@@ -308,9 +398,10 @@ function roundedBox(hw: number, hh: number, rl: number, rr: number): Point[] {
   });
 }
 
-/** Outline polygon of a building or square: see SHAPE_KINDS. */
-export function shapeOutline(shape: ShapeKind, points: Point[]): Point[] {
+/** Outline polygon of a building, square or basin: see SHAPE_KINDS and BASIN_SHAPES. */
+export function shapeOutline(shape: BasinShape, points: Point[]): Point[] {
   if (shape === "polygon" || shape === "rectangle") return points;
+  if (shape === "curved") return closedCurvePoints(points);
   const frame = boxFrame(points);
   const { hw, hh } = frame;
   let local: Point[];
@@ -370,21 +461,27 @@ export function convexPieces(poly: Point[]): Point[][] {
   return pieces;
 }
 
-// ---------- roads: streets, railways and squares ----------
+// ---------- roads: streets, railways, squares and water ----------
 
-/** Outline of a street or square. */
+/** Outline of a street, square, basin or sea. */
 export function roadOutline(r: Road): Point[] {
-  return isSquare(r) ? shapeOutline(r.shape, r.points) : streetOutline(r);
+  if ("curved" in r) return streetOutline(r);
+  return "corners" in r ? seaOutline(r) : shapeOutline(r.shape, r.points);
 }
 
-/** Convex pieces tiling a street or square. */
+/** Convex pieces tiling a street, square, basin or sea. */
 export function roadPieces(r: Road): Point[][] {
-  return isSquare(r) ? convexPieces(roadOutline(r)) : streetPieces(r);
+  return "curved" in r ? streetPieces(r) : convexPieces(roadOutline(r));
 }
 
-/** Lines drawn along the sides of a street or square: a square's whole outline. */
+/**
+ * Lines drawn along the sides of a street, square or water: a square's or
+ * basin's whole outline; a sea's shoreline only, not the canvas edge. The
+ * sides of water are its shorelines.
+ */
 export function roadSides(r: Road): Point[][] {
-  if (!isSquare(r)) return streetSides(r);
+  if ("curved" in r) return streetSides(r);
+  if ("corners" in r) return [curvePoints(r.points)];
   const outline = roadOutline(r);
   return [[...outline, outline[0]]];
 }
@@ -397,8 +494,11 @@ export function junctionAreas(a: Road, b: Road): Point[][] {
   return sharedAreas(roadPieces(a), roadPieces(b));
 }
 
-/** Areas shared by two shapes, each given by its convex pieces. */
-export function sharedAreas(piecesA: Point[][], piecesB: Point[][]): Point[][] {
+/**
+ * Convex parts of the area shared by two shapes, each given by its convex
+ * pieces: one per pair of pieces that overlap.
+ */
+export function sharedParts(piecesA: Point[][], piecesB: Point[][]): Point[][] {
   const boxesB = piecesB.map((p) => ({ p, box: boundingBox(p) }));
   const parts: Point[][] = [];
   for (const pa of piecesA) {
@@ -409,7 +509,20 @@ export function sharedAreas(piecesA: Point[][], piecesB: Point[][]): Point[][] {
       if (area.length >= 3 && Math.abs(signedArea(area)) > 1e-6) parts.push(area);
     }
   }
-  // Parts of neighbouring pieces touch: group them into one junction each.
+  return parts;
+}
+
+/** Areas shared by two shapes, each given by its convex pieces. */
+export function sharedAreas(piecesA: Point[][], piecesB: Point[][]): Point[][] {
+  return touchingGroups(sharedParts(piecesA, piecesB))
+    .map((g) => (g.length === 1 ? g[0] : convexHull(g.flat())));
+}
+
+/**
+ * Convex parts grouped by place: parts of neighbouring pieces touch, and
+ * make one group.
+ */
+function touchingGroups(parts: Point[][]): Point[][][] {
   const group = parts.map((_, i) => i);
   const root = (i: number): number => (group[i] === i ? i : (group[i] = root(group[i])));
   const boxes = parts.map(boundingBox);
@@ -423,26 +536,86 @@ export function sharedAreas(piecesA: Point[][], piecesB: Point[][]): Point[][] {
     const r = root(i);
     groups.set(r, [...(groups.get(r) ?? []), part]);
   });
-  return Array.from(groups.values(), (g) => (g.length === 1 ? g[0] : convexHull(g.flat())));
+  return [...groups.values()];
 }
 
+/** The convex polygons overlap: they share an area, not just an edge or corner. */
+function piecesOverlap(a: Point[], b: Point[]): boolean {
+  const shared = convexIntersection(a, b);
+  return shared.length >= 3 && Math.abs(signedArea(shared)) > 1e-6;
+}
+
+/**
+ * A junction: a place where two or more ways (streets, railways, squares,
+ * water) meet. One object however many ways meet there: their layers are
+ * arranged together.
+ */
 export interface Junction {
-  a: Road;
-  b: Road;
-  area: Point[];
+  /** The ways meeting here, by id. */
+  ways: Road[];
+  /** The pairs of them that meet here, each once. */
+  pairs: [Road, Road][];
+  /** Convex parts of the areas shared by its pairs: together, the junction's place. */
+  areas: Point[][];
 }
 
-/** All junctions between the given streets and squares. */
+/**
+ * Pairs of ways (by pairKey) other than water that meet at a junction with
+ * water: they cannot cross there (see upperStreet).
+ */
+export function wetPairs(junctions: Junction[]): Set<string> {
+  return new Set(junctions
+    .filter((j) => j.ways.some(isWater))
+    .flatMap((j) => j.pairs.filter(([a, b]) => !isWater(a) && !isWater(b)))
+    .map(([a, b]) => pairKey(a, b)));
+}
+
+/** The ids of a junction's ways, as one string: "1 4 7". */
+export function junctionKey(j: Junction): string {
+  return j.ways.map((w) => w.id).join(" ");
+}
+
+/**
+ * All junctions between the given ways. Places shared by pairs of ways that
+ * overlap make one junction: where a third way crosses the junction of two.
+ * Places are compared by their exact convex parts, not by a hull around
+ * them, which would reach beyond the place where a curve meets a way.
+ */
 export function findJunctions(roads: Road[]): Junction[] {
   const boxes = roads.map((r) => boundingBox(roadOutline(r)));
-  const result: Junction[] = [];
+  const pieces = roads.map(roadPieces);
+  const places: { a: Road; b: Road; parts: { part: Point[]; box: Box }[]; box: Box }[] = [];
   roads.forEach((a, i) => {
     roads.forEach((b, j) => {
       if (j <= i || !boxesOverlap(boxes[i], boxes[j])) return;
-      for (const area of junctionAreas(a, b)) result.push({ a, b, area });
+      for (const g of touchingGroups(sharedParts(pieces[i], pieces[j]))) {
+        const parts = g.map((part) => ({ part, box: boundingBox(part) }));
+        places.push({ a, b, parts, box: boundingBox(g.flat()) });
+      }
     });
   });
-  return result;
+  const group = places.map((_, i) => i);
+  const root = (i: number): number => (group[i] === i ? i : (group[i] = root(group[i])));
+  places.forEach((p, i) => {
+    for (let k = 0; k < i; k++) {
+      const q = places[k];
+      if (root(i) === root(k) || !boxesOverlap(p.box, q.box)) continue;
+      const overlap = p.parts.some((s) => q.parts.some((t) =>
+        boxesOverlap(s.box, t.box) && piecesOverlap(s.part, t.part)));
+      if (overlap) group[root(i)] = root(k);
+    }
+  });
+  const junctions = new Map<number, Junction>();
+  places.forEach(({ a, b, parts }, i) => {
+    const r = root(i);
+    if (!junctions.has(r)) junctions.set(r, { ways: [], pairs: [], areas: [] });
+    const j = junctions.get(r)!;
+    for (const w of [a, b]) if (!j.ways.includes(w)) j.ways.push(w);
+    if (!j.pairs.some(([p, q]) => p === a && q === b)) j.pairs.push([a, b]);
+    j.areas.push(...parts.map(({ part }) => part));
+  });
+  for (const j of junctions.values()) j.ways.sort((p, q) => p.id - q.id);
+  return [...junctions.values()];
 }
 
 /** Parameter range [tIn, tOut] of segment p-q inside a convex polygon, or null. */
@@ -469,29 +642,41 @@ function segmentInside([p, q]: [Point, Point], poly: Point[]): [number, number] 
   return tIn < tOut ? [tIn, tOut] : null;
 }
 
-/** Parts of segment p-q lying outside all the given convex polygons. */
-export function segmentOutside(seg: [Point, Point], polys: Point[][]): [Point, Point][] {
+/**
+ * Parts of segment p-q lying outside all the given convex polygons, or, if
+ * inside is true, inside any of them.
+ */
+export function segmentOutside(
+  seg: [Point, Point], polys: Point[][], inside = false,
+): [Point, Point][] {
   const cuts = polys
     .map((poly) => segmentInside(seg, poly))
     .filter((c): c is [number, number] => c !== null)
     .sort((u, v) => u[0] - v[0]);
   const [p, q] = seg;
   const at = (t: number): Point => [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])];
-  const parts: [Point, Point][] = [];
+  const outside: [number, number][] = [];
+  const within: [number, number][] = [];
   let t = 0;
   for (const [tIn, tOut] of cuts) {
-    if (tIn > t) parts.push([at(t), at(tIn)]);
+    if (tIn > t) outside.push([t, tIn]);
+    const last = within.at(-1);
+    if (last && tIn <= last[1]) last[1] = Math.max(last[1], tOut);
+    else within.push([tIn, tOut]);
     t = Math.max(t, tOut);
   }
-  if (t < 1) parts.push([at(t), at(1)]);
-  return parts;
+  if (t < 1) outside.push([t, 1]);
+  return (inside ? within : outside).map(([u, v]) => [at(u), at(v)]);
 }
 
-/** Unbroken runs of a polyline lying outside all the given convex polygons. */
-export function polylineOutside(line: Point[], polys: Point[][]): Point[][] {
+/**
+ * Unbroken runs of a polyline lying outside all the given convex polygons,
+ * or, if inside is true, inside any of them.
+ */
+export function polylineOutside(line: Point[], polys: Point[][], inside = false): Point[][] {
   const runs: Point[][] = [];
   line.slice(1).forEach((q, i) => {
-    for (const [a, b] of segmentOutside([line[i], q], polys)) {
+    for (const [a, b] of segmentOutside([line[i], q], polys, inside)) {
       const run = runs.at(-1);
       if (run && dist(run[run.length - 1], a) < 1e-9) run.push(b);
       else runs.push([a, b]);

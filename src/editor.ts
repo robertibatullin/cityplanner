@@ -2,23 +2,26 @@
 
 import { type MenuItem, showContextMenu } from "./contextMenu";
 import {
-  boundingBox, boxesOverlap, convexPieces, curvePoints, findJunctions, type Point,
-  polygonCenter, projectOnStreet, resizeBox, rotatePoint, shapeBox, shapeFits, shapeOutline,
-  sharedAreas, streetCenter,
+  areaCenter, boundingBox, boxesOverlap, closedCurvePoints, convexPieces, curvePoints,
+  edgeCorners, edgeDistance, findJunctions, fitSea, type Junction, junctionKey, nearestEdgePoint,
+  type Point, pointInPolygon, projectOnStreet, resizeBox, rotatePoint, seaOutline, shapeBox,
+  shapeFits, shapeOutline, sharedAreas, streetCenter, wetPairs,
 } from "./geometry";
 import {
-  type Building, CityMap, type District, isSquare, LANDMARK_KINDS, LANDMARK_LABEL_OFFSET,
-  LANDMARK_LABEL_RANGE, type LandmarkKind, type MapObjects, OBJECT_KINDS, type ObjectKind,
-  type ObjectRef, type Road, setUpperStreet, type ShapeKind, type Square, type SquareType,
-  type Street, upperStreet,
+  type BasinShape, type Building, CityMap, type District, fixedJunction, isBoxShape, isWater,
+  LANDMARK_KINDS, LANDMARK_LABEL_OFFSET, LANDMARK_LABEL_RANGE, type LandmarkKind, type Layers,
+  type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, pairKey, possibleLayers,
+  type Road,
+  setUpperStreet, type ShapeKind, type Square, type SquareType, type Street, upperIn,
+  type UpperOf, upperStreet, validLayers, wayLevels, wayName, type WaterwayType,
 } from "./model";
 import { pointsAttr, renderMap, svgEl } from "./render";
 import { DISTRICT_COLORS, type MapStyle } from "./style";
 
-/** street: a straight street; curve: a curved street. */
+/** street: a straight street; curve: a curved street; waterway: a canal or river. */
 export type Tool =
   | "select" | "street" | "curve" | "railway" | "landmark" | "park" | "district" | "building"
-  | "square";
+  | "square" | "waterway" | "basin" | "sea";
 
 /** Buildings may not overlap buildings, nor squares squares. */
 export const CLASH_MESSAGES = {
@@ -31,7 +34,8 @@ const PLACE_STEP = 5;
 export type Selection =
   | ObjectRef
   | { kind: "label"; of: ObjectKind; id: number }
-  | { kind: "junction"; a: number; b: number }
+  /** A junction, by the ids of its ways, ascending. */
+  | { kind: "junction"; ids: number[] }
   | null;
 
 /**
@@ -41,6 +45,8 @@ export type Selection =
 export const MIN_STREET_LENGTH = 10;
 /** A click this close (map px) to the first vertex of a park or district closes it. */
 export const CLOSE_DISTANCE = 8;
+/** A click this close (map px) to the canvas edge ends the shoreline of a sea being drawn. */
+export const EDGE_SNAP = 15;
 /** Radius of the control points of a selected object, map px. */
 const HANDLE_RADIUS = 5;
 /** Number of changes that can be undone. */
@@ -49,6 +55,10 @@ const UNDO_LIMIT = 200;
 const DRAG_THRESHOLD = 3;
 /** A pasted copy is placed this far right and down of the object copied, map px. */
 export const PASTE_OFFSET = 20;
+/** A junction's possible layers are listed in a submenu if no more than this many... */
+const MAX_LAYER_ITEMS = 12;
+/** ...and the junction has no more than this many ways; otherwise chosen in a dialog. */
+const MAX_LISTED_WAYS = 5;
 
 const OBJECT_SELECTOR = OBJECT_KINDS.map((kind) => `[data-${kind}]`).join(",");
 
@@ -71,11 +81,22 @@ export class Editor {
   pending: Point[] = [];
   /** Kind of landmark the landmark tool places. */
   landmarkKind: LandmarkKind = "Monument";
-  /** Shape the building and square tools draw. */
-  shapeKind: ShapeKind = "rectangle";
+  /**
+   * Shape the building, square and basin tools draw; a curved polygon is
+   * chosen for basins only.
+   */
+  shapeKind: BasinShape = "rectangle";
+  /** Kind of waterway the waterway tool draws. */
+  waterwayType: WaterwayType = "river";
   selection: Selection = null;
   /** Called after every change of the map, the tool or the drawing state. */
   onChange: () => void = () => {};
+  /**
+   * Asks for the level of each way of a junction (1 = top); resolves to the
+   * numbers, or null if cancelled. Set by the application.
+   */
+  askLevels: (ways: { name: string; level: number }[]) => Promise<number[] | null> =
+    async () => null;
 
   private readonly host: HTMLElement;
   private currentTool: Tool = "street";
@@ -85,6 +106,12 @@ export class Editor {
   /** The curve so far, when drawing a curved street or railway. */
   private previewCurve: SVGPolylineElement | null = null;
   private drag: Drag | null = null;
+  /** The junctions of the map as drawn. */
+  private junctions: Junction[] = [];
+  /** Pairs of ways meeting in water there (see wetPairs). */
+  private wet = new Set<string>();
+  /** How a pair of ways meets on the map as drawn (see upperStreet). */
+  private readonly upper: UpperOf = (a, b) => upperStreet(a, b, this.wet.has(pairKey(a, b)));
   /** A step of the current drag was refused because buildings or squares would overlap. */
   private clashed: Shaped | null = null;
   /** Copy of the object copied last, and its kind. */
@@ -141,7 +168,7 @@ export class Editor {
     if (this.pending.length > 0) {
       this.preview = svgEl(document, "polyline", { class: "preview" });
       this.svg.append(this.preview);
-      if (this.drawsCurve) {
+      if (this.drawsCurve || this.currentTool === "sea" || this.drawsCurvedPolygon) {
         this.previewCurve = svgEl(document, "polyline", { class: "preview curve" });
         this.svg.append(this.previewCurve);
       }
@@ -151,14 +178,38 @@ export class Editor {
     this.onChange();
   }
 
+  /** The tool draws an open curve: a curved street, a railway or a river. */
   private get drawsCurve(): boolean {
-    return this.currentTool === "curve" || this.currentTool === "railway";
+    const tool = this.currentTool;
+    return tool === "curve" || tool === "railway"
+      || (tool === "waterway" && this.waterwayType === "river");
   }
 
-  /** The building or square tool draws a shape other than a polygon: by 2 corners. */
+  /** The tool draws a straight line by 2 clicks: a straight street or a canal. */
+  private get drawsLine(): boolean {
+    return this.currentTool === "street"
+      || (this.currentTool === "waterway" && this.waterwayType === "canal");
+  }
+
+  private get drawsShape(): boolean {
+    const tool = this.currentTool;
+    return tool === "building" || tool === "square" || tool === "basin";
+  }
+
+  /** The building, square or basin tool draws a box shape: by 2 corners. */
   private get drawsBox(): boolean {
-    return (this.currentTool === "building" || this.currentTool === "square")
-      && this.shapeKind !== "polygon";
+    return this.drawsShape && isBoxShape(this.shapeKind);
+  }
+
+  private get drawsCurvedPolygon(): boolean {
+    return this.drawsShape && this.shapeKind === "curved";
+  }
+
+  /** The shoreline of the sea being drawn has reached the canvas edge: the side is next. */
+  get seaShoreDone(): boolean {
+    const last = this.pending.at(-1);
+    return this.currentTool === "sea" && this.pending.length >= 2
+      && edgeDistance(last!, this.map.width, this.map.height) < 1e-9;
   }
 
   private showPreview(points: Point[]): void {
@@ -167,17 +218,49 @@ export class Editor {
       this.preview?.setAttribute("points", pointsAttr([...outline, outline[0]]));
       return;
     }
+    if (this.seaShoreDone && points.length > this.pending.length) {
+      const outline = seaOutline(this.seaOf(this.pending, points[points.length - 1]));
+      this.preview?.setAttribute("points", pointsAttr([...outline, outline[0]]));
+      this.previewCurve?.setAttribute("points", "");
+      return;
+    }
     this.preview?.setAttribute("points", pointsAttr(points));
-    this.previewCurve?.setAttribute("points", pointsAttr(curvePoints(points)));
+    const curve = this.drawsCurvedPolygon && points.length >= 3
+      ? closedCurvePoints(points) : curvePoints(points);
+    this.previewCurve?.setAttribute("points", pointsAttr(
+      this.drawsCurvedPolygon && points.length >= 3 ? [...curve, curve[0]] : curve));
   }
 
-  /** Editor-only shapes to click junctions by; under the labels, so these stay clickable. */
+  /**
+   * The sea of the shoreline (from and to points of the canvas edge) lying on
+   * the side of it where point p is.
+   */
+  private seaOf(shore: Point[], p: Point): { points: Point[]; clockwise: boolean; corners: Point[] } {
+    const { width, height } = this.map;
+    const start = shore[0];
+    const end = shore[shore.length - 1];
+    const corners = edgeCorners(end, start, true, width, height);
+    const clockwise = pointInPolygon(p, seaOutline({ points: shore, corners }));
+    return {
+      points: shore,
+      clockwise,
+      corners: clockwise ? corners : edgeCorners(end, start, false, width, height),
+    };
+  }
+
+  /**
+   * Editor-only shapes to click junctions by, one per area of a pair of its
+   * ways; under the labels, so these stay clickable. A junction of only
+   * fixed pairs (see fixedJunction) has no choice of layers: not clickable.
+   */
   private addJunctionAreas(): void {
-    const areas = findJunctions(this.map.roads()).map(({ a, b, area }) =>
-      svgEl(document, "polygon", {
-        class: "junction", "data-a": String(a.id), "data-b": String(b.id),
-        points: pointsAttr(area),
-      }));
+    this.junctions = findJunctions(this.map.roads());
+    this.wet = wetPairs(this.junctions);
+    const areas = this.junctions
+      .filter((j) => j.pairs.some(([a, b]) => !fixedJunction(a, b)))
+      .flatMap((j) => j.areas.map((area) => svgEl(document, "polygon", {
+        class: "junction", "data-ways": junctionKey(j), points: pointsAttr(area),
+      })));
     this.svg.querySelector("g.labels")!.before(...areas);
   }
 
@@ -188,7 +271,7 @@ export class Editor {
       el = this.svg.querySelector(`text.label[data-${sel.of}="${sel.id}"]`);
     } else if (sel?.kind === "junction") {
       // A curve may meet a street more than once: all these junctions are one.
-      this.svg.querySelectorAll(`.junction[data-a="${sel.a}"][data-b="${sel.b}"]`)
+      this.svg.querySelectorAll(`.junction[data-ways="${sel.ids.join(" ")}"]`)
         .forEach((j) => j.classList.add("selected"));
     } else if (sel) {
       // The object's main shape comes first (see render.ts).
@@ -225,7 +308,7 @@ export class Editor {
 
   // ---------- drawing ----------
 
-  /** Handle a click of the street tool at map coordinates (x, y). */
+  /** Handle a click of the street tool, or waterway tool drawing a canal, at map (x, y). */
   streetClick(x: number, y: number): void {
     if (this.pending.length === 0) {
       this.pending = [[x, y]];
@@ -235,12 +318,39 @@ export class Editor {
     const [sx, sy] = this.pending[0];
     if (Math.hypot(x - sx, y - sy) < MIN_STREET_LENGTH) return;
     this.saveUndo();
-    this.map.addStreet([[sx, sy], [x, y]]);
+    if (this.currentTool === "waterway") this.map.addWaterway("canal", [[sx, sy], [x, y]]);
+    else this.map.addStreet([[sx, sy], [x, y]]);
     this.pending = [];
     this.changed();
   }
 
-  /** Handle a click of the curve or railway tool: add a control point. */
+  /**
+   * Handle a click of the sea tool. The first click starts the shoreline at
+   * the nearest point of the canvas edge; the next add control points, until
+   * one within EDGE_SNAP of the edge ends it there. Then a click on either
+   * side of the shoreline makes that side the sea.
+   */
+  seaClick(x: number, y: number): void {
+    const { width, height } = this.map;
+    if (this.seaShoreDone) {
+      const { points, clockwise, corners } = this.seaOf(this.pending, [x, y]);
+      this.saveUndo();
+      this.map.addSea(points, clockwise, corners);
+      this.pending = [];
+      this.changed();
+      return;
+    }
+    if (this.pending.length === 0) {
+      this.pending = [nearestEdgePoint([x, y], width, height)];
+      this.redraw();
+      return;
+    }
+    const p: Point = edgeDistance([x, y], width, height) < EDGE_SNAP
+      ? nearestEdgePoint([x, y], width, height) : [x, y];
+    this.curveClick(...p);
+  }
+
+  /** Handle a click of the curve, railway or river tool: add a control point. */
   curveClick(x: number, y: number): void {
     const last = this.pending.at(-1);
     if (last && Math.hypot(x - last[0], y - last[1]) < MIN_STREET_LENGTH) return;
@@ -256,8 +366,8 @@ export class Editor {
   }
 
   /**
-   * Handle a click of the building or square tool drawing a box shape: the
-   * first click places a corner, the second the opposite corner.
+   * Handle a click of the building, square or basin tool drawing a box shape:
+   * the first click places a corner, the second the opposite corner.
    */
   boxClick(x: number, y: number): void {
     if (this.pending.length === 0) {
@@ -271,18 +381,21 @@ export class Editor {
   }
 
   /**
-   * Add a building or square of the current shape; one overlapping another
-   * of its kind is refused.
+   * Add a building, square or basin of the current shape; a building or
+   * square overlapping another of its kind is refused. Basins may overlap.
    */
   private addShape(points: Point[]): void {
-    const kind = this.currentTool === "building" ? "building" : "square";
-    if (this.overlapTest(kind)(this.shapeKind, points)) {
-      window.alert(CLASH_MESSAGES[kind]);
+    const tool = this.currentTool;
+    // Buildings and squares are offered no curved polygon, so their shape is a ShapeKind.
+    const shape = this.shapeKind as ShapeKind;
+    if ((tool === "building" || tool === "square") && this.overlapTest(tool)(shape, points)) {
+      window.alert(CLASH_MESSAGES[tool]);
       return;
     }
     this.saveUndo();
-    if (kind === "building") this.map.addBuilding(this.shapeKind, points);
-    else this.map.addSquare(this.shapeKind, points);
+    if (tool === "building") this.map.addBuilding(shape, points);
+    else if (tool === "square") this.map.addSquare(shape, points);
+    else this.map.addBasin(this.shapeKind, points);
     this.pending = [];
     this.changed();
   }
@@ -291,7 +404,7 @@ export class Editor {
    * A test whether a building or square of a shape and points would overlap
    * one of its kind other than `id`. Prepared once, for many tests.
    */
-  private overlapTest(kind: Shaped, id?: number): (shape: ShapeKind, points: Point[]) => boolean {
+  private overlapTest(kind: Shaped, id?: number): (shape: BasinShape, points: Point[]) => boolean {
     const others = this.map.items(kind).filter((o) => o.id !== id).map((o) => {
       const outline = shapeOutline(o.shape, o.points);
       return { box: boundingBox(outline), pieces: convexPieces(outline) };
@@ -337,19 +450,20 @@ export class Editor {
   }
 
   /**
-   * Enter or double-click: make a curved street or railway of the control
-   * points placed (at least 2), or a park, district, or polygon building or
-   * square of the vertices (at least 3).
+   * Enter or double-click: make a curved street, railway or river of the
+   * control points placed (at least 2), or a park, district, or polygon or
+   * curved polygon building, square or basin of the vertices (at least 3).
    */
   finishDrawing(): void {
     const tool = this.currentTool;
     const pts = this.pending;
-    if (tool === "curve" || tool === "railway") {
+    if (this.drawsCurve) {
       if (pts.length < 2) return;
       this.saveUndo();
       if (tool === "curve") this.map.addStreet(pts, true);
-      else this.map.addRailway(pts);
-    } else if ((tool === "building" || tool === "square") && !this.drawsBox) {
+      else if (tool === "railway") this.map.addRailway(pts);
+      else this.map.addWaterway("river", pts);
+    } else if (this.drawsShape && !this.drawsBox) {
       if (pts.length >= 3) this.addShape(pts);
       return;
     } else if (tool === "park" || tool === "district") {
@@ -375,8 +489,9 @@ export class Editor {
     if (e.button !== 0 || this.currentTool === "select") return;
     const p = this.toMapPoint(e.clientX, e.clientY);
     if (!p) return;
-    if (this.currentTool === "street") this.streetClick(...p);
+    if (this.drawsLine) this.streetClick(...p);
     else if (this.currentTool === "landmark") this.placeLandmark(...p);
+    else if (this.currentTool === "sea") this.seaClick(...p);
     else if (this.drawsCurve) this.curveClick(...p);
     else if (this.drawsBox) this.boxClick(...p);
     else this.polygonClick(...p);
@@ -401,13 +516,12 @@ export class Editor {
     return undefined;
   }
 
-  /** The two streets (or street and square) of the junction drawn by the element, if any. */
-  junctionAt(target: EventTarget | null): [Road, Road] | undefined {
+  /** The junction drawn by the element, if any. */
+  junctionAt(target: EventTarget | null): Junction | undefined {
     const el = target instanceof Element ? target.closest(".junction") : null;
     if (!el) return undefined;
-    const a = this.map.getRoad(Number(el.getAttribute("data-a")));
-    const b = this.map.getRoad(Number(el.getAttribute("data-b")));
-    return a && b ? [a, b] : undefined;
+    const key = el.getAttribute("data-ways");
+    return this.junctions.find((j) => junctionKey(j) === key);
   }
 
   /** The control point clicked, of the selected object, if any. */
@@ -445,7 +559,7 @@ export class Editor {
         return true;
       }, () => this.editName(obj));
     } else if (junction) {
-      this.select({ kind: "junction", a: junction[0].id, b: junction[1].id });
+      this.select({ kind: "junction", ids: junction.ways.map((w) => w.id) });
     } else if (obj) {
       this.select(obj);
       if (obj.kind === "landmark") {
@@ -492,9 +606,10 @@ export class Editor {
   /**
    * Points an object is dragged by. A street has its control points (ends of
    * a straight one) and centre, a park or district its vertices and centre, a
-   * building or square its vertices or box corners and centre, a landmark its
-   * position. The last point moves the whole object; the others reshape it,
-   * or rotate it around the last one.
+   * building, square or basin its vertices or box corners and centre, a sea
+   * its shoreline's control points and centre, a landmark its position. The
+   * last point moves the whole object; the others reshape it, or rotate it
+   * around the last one.
    */
   controlPoints(ref: ObjectRef): Point[] {
     if (ref.kind === "street") {
@@ -506,23 +621,29 @@ export class Editor {
       return [[l.x, l.y]];
     }
     const area = this.map.get(ref.kind, ref.id)!;
-    return [...area.points, polygonCenter(area.points)];
+    return [...area.points, areaCenter(area)];
   }
 
   /**
    * Move control point `index` of the object by the mouse travel from-to.
    * One step of a drag: the drag saves the undo state once, at its start.
-   * A box corner resizes the box around its centre. Returns false if
-   * refused: a street's control point may not come too close to the next
-   * one, a box side may not get shorter than MIN_STREET_LENGTH nor a capsule
-   * or D-shape too narrow (see shapeFits), and a building or square may not overlap another of
-   * its kind.
+   * A box corner resizes the box around its centre. The ends of a sea's
+   * shoreline slide along the canvas edge. Returns false if refused: a
+   * street's control point may not come too close to the next one, a box
+   * side may not get shorter than MIN_STREET_LENGTH nor a capsule or D-shape
+   * too narrow (see shapeFits), a building or square may not overlap another
+   * of its kind, and a sea, bound to the canvas edge, does not move whole.
    */
   moveControlPoint(ref: ObjectRef, index: number, from: Point, to: Point): boolean {
     const dx = to[0] - from[0];
     const dy = to[1] - from[1];
     const whole = index === this.controlPoints(ref).length - 1;
-    if (ref.kind === "street") {
+    if (ref.kind === "sea") {
+      if (whole) return false;
+      const sea = this.map.get("sea", ref.id)!;
+      sea.points = sea.points.map(([x, y], i): Point => (i === index ? [x + dx, y + dy] : [x, y]));
+      fitSea(sea, this.map.width, this.map.height);
+    } else if (ref.kind === "street") {
       const s = this.map.get("street", ref.id)!;
       const points = s.points.map(([x, y], i): Point =>
         whole || i === index ? [x + dx, y + dy] : [x, y]);
@@ -536,7 +657,7 @@ export class Editor {
       l.y += dy;
     } else {
       const area = this.map.get(ref.kind, ref.id)!;
-      const box = "shape" in area && area.shape !== "polygon";
+      const box = "shape" in area && isBoxShape(area.shape);
       const points = box && !whole
         ? resizeBox(area.points, index, [dx, dy], MIN_STREET_LENGTH)
         : area.points.map(([x, y], i): Point =>
@@ -549,14 +670,15 @@ export class Editor {
   }
 
   /**
-   * Unless the object is a building or square that would not fit its shape,
-   * or overlap another of its kind, at these points.
+   * Unless the object is a building, square or basin that would not fit its
+   * shape, or a building or square that would overlap another of its kind,
+   * at these points.
    */
   private mayMove(ref: ObjectRef, points: Point[]): boolean {
-    if (ref.kind !== "building" && ref.kind !== "square") return true;
+    if (ref.kind !== "building" && ref.kind !== "square" && ref.kind !== "basin") return true;
     const { shape } = this.map.get(ref.kind, ref.id)!;
     if (!shapeFits(shape, points)) return false;
-    if (!this.overlapTest(ref.kind, ref.id)(shape, points)) return true;
+    if (ref.kind === "basin" || !this.overlapTest(ref.kind, ref.id)(shape, points)) return true;
     this.clashed = ref.kind;
     return false;
   }
@@ -565,13 +687,13 @@ export class Editor {
    * Rotate the object around its centre (its last control point) by the
    * angle the mouse travel from-to turns control point `index` by. A moved
    * area label turns with it. One step of a drag. Returns false if refused:
-   * the centre does not rotate, nor does a landmark, and a building or square
-   * may not overlap another of its kind. A building's landmark icon stays
-   * upright.
+   * the centre does not rotate, nor does a landmark or a sea, and a building
+   * or square may not overlap another of its kind. A building's landmark icon
+   * stays upright.
    */
   rotateControlPoint(ref: ObjectRef, index: number, from: Point, to: Point): boolean {
     const points = this.controlPoints(ref);
-    if (ref.kind === "landmark" || index === points.length - 1) return false;
+    if (ref.kind === "landmark" || ref.kind === "sea" || index === points.length - 1) return false;
     const center = points[points.length - 1];
     const [cx, cy] = center;
     if (Math.hypot(from[0] - cx, from[1] - cy) < 1 || Math.hypot(to[0] - cx, to[1] - cy) < 1) {
@@ -609,7 +731,7 @@ export class Editor {
       l.labelDy = (y - l.y) * scale;
     } else {
       const area = this.map.get(ref.kind, ref.id)!;
-      const [cx, cy] = polygonCenter(area.points);
+      const [cx, cy] = areaCenter(area);
       area.labelDx = x - cx;
       area.labelDy = y - cy;
     }
@@ -657,8 +779,10 @@ export class Editor {
     const junction = this.junctionAt(e.target);
     const obj = this.objectAt(e.target);
     if (junction) {
-      this.select({ kind: "junction", a: junction[0].id, b: junction[1].id });
-      this.showJunctionMenu(e, ...junction);
+      this.select({ kind: "junction", ids: junction.ways.map((w) => w.id) });
+      // The redraw made new junction objects: take the selected one's.
+      const j = this.junctions.find((o) => junctionKey(o) === junctionKey(junction))!;
+      showContextMenu(e.clientX, e.clientY, this.junctionMenu(j));
     } else if (obj) {
       this.select(obj);
       showContextMenu(e.clientX, e.clientY, this.objectMenu(obj));
@@ -669,9 +793,13 @@ export class Editor {
 
   private objectMenu(ref: ObjectRef): MenuItem[] {
     const street = ref.kind === "street" ? this.map.get("street", ref.id)! : null;
-    const what = street?.type === "railway" ? "railway" : ref.kind;
+    const special = street && (street.type === "railway" || isWater(street));
+    const what = special ? street.type : ref.kind;
     const del: MenuItem = { label: `Delete ${what}`, action: () => this.deleteSelected() };
     if (street?.type === "railway") return [del];
+    if (street && isWater(street)) {
+      return [{ label: "Set width…", action: () => this.askStreetWidth(street) }, del];
+    }
     const road = street ?? (ref.kind === "square" ? this.map.get("square", ref.id)! : null);
     if (road) {
       const type = (label: string, t: SquareType): MenuItem => ({
@@ -706,32 +834,92 @@ export class Editor {
   }
 
   /**
-   * Streets and squares meet by a crossing or a bridge; a railway meets
-   * anything by a bridge.
+   * "Arrange layers": a submenu of the possible layers of the junction's ways
+   * (see validLayers), top to bottom, "Crossing" first, greyed out where not
+   * possible; layers that would contradict another junction of the same pair
+   * of ways are greyed out too. With more than MAX_LAYER_ITEMS of them, or
+   * more than MAX_LISTED_WAYS ways, a dialog instead.
    */
-  private showJunctionMenu(e: MouseEvent, a: Road, b: Road): void {
-    const upper = upperStreet(a, b);
-    const item = (label: string, upperId: number | null) => ({
-      label, checked: upper === upperId, action: () => this.setJunction(a, b, upperId),
-    });
-    const railA = a.type === "railway";
-    const railB = b.type === "railway";
-    let items: MenuItem[];
-    if (railA && railB) {
-      const [first, second] = a.id < b.id ? [a, b] : [b, a];
-      items = [item("First railway above", first.id), item("Second railway above", second.id)];
-    } else if (railA || railB) {
-      const [rail, street] = railA ? [a, b] : [b, a];
-      const what = isSquare(street) ? "Square" : "Street";
-      items = [item(`${what} above`, street.id), item("Railway above", rail.id)];
-    } else {
-      items = [
-        item("Crossing", null),
-        item(`Bridge: ${a.name} over ${b.name}`, a.id),
-        item(`Bridge: ${b.name} over ${a.name}`, b.id),
-      ];
+  private junctionMenu(j: Junction): MenuItem[] {
+    if (j.ways.length > MAX_LISTED_WAYS) {
+      return [{ label: "Arrange layers…", action: () => void this.askLayers(j) }];
     }
-    showContextMenu(e.clientX, e.clientY, items);
+    const current = j.pairs.map(([a, b]) => this.upper(a, b)).join();
+    const all = possibleLayers(j.ways, j.pairs);
+    const item = (label: string, layers: Layers): MenuItem => ({
+      label,
+      checked: j.pairs.map(([a, b]) => upperIn(layers, a, b)).join() === current,
+      disabled: this.layersConflict(j, layers),
+      action: () => this.setLayers(j, layers),
+    });
+    const crossing = all.find((layers) => layers.length === 1);
+    const items: MenuItem[] = [
+      crossing
+        ? item("Crossing", crossing)
+        : { label: "Crossing", disabled: true },
+      ...all.filter((layers) => layers !== crossing)
+        .map((layers) => item(this.layersLabel(layers), layers)),
+    ];
+    if (items.length > MAX_LAYER_ITEMS) {
+      return [{ label: "Arrange layers…", action: () => void this.askLayers(j) }];
+    }
+    return [{ label: "Arrange layers", submenu: items }];
+  }
+
+  /** The layers top to bottom: "Up Street / Down Street + High Street / Mid River". */
+  private layersLabel(layers: Layers): string {
+    return layers.map((level) => level.map((id) => wayName(this.map.getRoad(id)!)).join(" + "))
+      .join(" / ");
+  }
+
+  /**
+   * The layers would make another junction of the same pair of ways
+   * impossible: a pair meets in one way wherever it meets.
+   */
+  private layersConflict(j: Junction, layers: Layers): boolean {
+    const set = new Map<string, number | null>();
+    for (const [a, b] of j.pairs) {
+      const upper = upperIn(layers, a, b);
+      if (upper !== this.upper(a, b)) set.set(pairKey(a, b), upper);
+    }
+    if (set.size === 0) return false;
+    const upper: UpperOf = (a, b) => {
+      const key = pairKey(a, b);
+      return set.has(key) ? set.get(key)! : this.upper(a, b);
+    };
+    return this.junctions.some((o) => o !== j
+      && o.pairs.some(([a, b]) => set.has(pairKey(a, b)))
+      && !validLayers(o.ways, o.pairs, upper));
+  }
+
+  /**
+   * The dialog of a junction's layers: a level number per way, 1 on top,
+   * ways of the same number crossing. Impossible layers are refused.
+   */
+  private async askLayers(j: Junction): Promise<void> {
+    const levels = wayLevels(j.ways, j.pairs, this.upper);
+    const rows = j.ways.map((w, i) => ({ name: wayName(w), level: (levels?.get(w.id) ?? i) + 1 }));
+    const answer = await this.askLevels(rows);
+    if (!answer) return;
+    const numbers = [...new Set(answer)].sort((p, q) => p - q);
+    const layers = numbers.map((n) => j.ways.filter((_, i) => answer[i] === n).map((w) => w.id));
+    if (!validLayers(j.ways, j.pairs, (a, b) => upperIn(layers, a, b))) {
+      window.alert("These layers are not possible: a railway or water cannot cross another way "
+        + "on its level, water stays below squares, and only one way can go under water.");
+    } else if (this.layersConflict(j, layers)) {
+      window.alert("These layers contradict another junction of the same ways.");
+    } else {
+      this.setLayers(j, layers);
+    }
+  }
+
+  /** Lay the junction's ways in the layers: set how each pair of them meets. */
+  setLayers(j: Junction, layers: Layers): void {
+    this.saveUndo();
+    for (const [a, b] of j.pairs) {
+      if (!fixedJunction(a, b)) setUpperStreet(a, b, upperIn(layers, a, b));
+    }
+    this.changed();
   }
 
   private askStreetWidth(street: Street): void {
@@ -785,13 +973,6 @@ export class Editor {
     this.changed();
   }
 
-  /** Make the junction of a and b a crossing (upperId null) or a bridge of upperId. */
-  setJunction(a: Road, b: Road, upperId: number | null): void {
-    this.saveUndo();
-    setUpperStreet(a, b, upperId);
-    this.changed();
-  }
-
   setStyle(style: MapStyle): void {
     if (JSON.stringify(style) === JSON.stringify(this.map.style)) return;
     this.saveUndo();
@@ -804,6 +985,7 @@ export class Editor {
     this.saveUndo();
     this.map.width = width;
     this.map.height = height;
+    for (const sea of this.map.seas) fitSea(sea, width, height);
     this.changed();
   }
 
@@ -826,8 +1008,10 @@ export class Editor {
     return sel.kind === "label" ? { kind: sel.of, id: sel.id } : sel;
   }
 
+  /** A sea, bound to the canvas edge, is not copied. */
   get canCopy(): boolean {
-    return this.currentTool === "select" && this.selectedObject() !== null;
+    const ref = this.selectedObject();
+    return this.currentTool === "select" && ref !== null && ref.kind !== "sea";
   }
 
   get canPaste(): boolean {
