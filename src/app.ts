@@ -3,13 +3,16 @@
 import { type MenuItem, showContextMenu } from "./contextMenu";
 import { Editor, type Tool } from "./editor";
 import { canChooseSaveTarget, chooseSaveTarget, downloadFile, openFile, writeFile } from "./files";
-import { CityMap, LANDMARK_KINDS } from "./model";
+import { CityMap, LANDMARK_KINDS, SHAPE_KINDS, SHAPE_NAMES } from "./model";
 import type { MapStyle } from "./style";
 import { parseMap, serializeMap } from "./svgio";
 
 const APP_NAME = "CityPlanner";
 
-/** Tools chosen by a plain key press (KeyboardEvent.code). L opens a menu of landmark kinds. */
+/**
+ * Tools chosen by a plain key press (KeyboardEvent.code). L opens a menu of
+ * landmark kinds, B and Q menus of building and square shapes.
+ */
 const TOOL_KEYS: Record<string, Tool> = {
   Space: "select", KeyS: "street", KeyC: "curve", KeyR: "railway", KeyP: "park", KeyD: "district",
 };
@@ -25,6 +28,7 @@ const COLOR_FIELDS: [keyof MapStyle, string][] = [
   ["landmarkColor", "Landmarks"],
   ["parkFill", "Parks"],
   ["parkLabelColor", "Park labels"],
+  ["buildingFill", "Buildings"],
 ];
 
 interface FormField {
@@ -186,7 +190,28 @@ export class App {
       },
       { label: "Park", shortcut: "P", ...tool("park") },
       { label: "District", shortcut: "D", ...tool("district") },
+      {
+        label: "Building", shortcut: "B", checked: ed.tool === "building",
+        submenu: this.shapeItems("building"),
+      },
+      {
+        label: "Square", shortcut: "Q", checked: ed.tool === "square",
+        submenu: this.shapeItems("square"),
+      },
     ];
+  }
+
+  /** Choices of the building or square tool: one per shape. */
+  private shapeItems(t: "building" | "square"): MenuItem[] {
+    const ed = this.editor;
+    return SHAPE_KINDS.map((shape) => ({
+      label: SHAPE_NAMES[shape],
+      checked: ed.tool === t && ed.shapeKind === shape,
+      action: () => {
+        ed.shapeKind = shape;
+        ed.tool = t;
+      },
+    }));
   }
 
   /** Choices of the landmark tool: one per kind. */
@@ -233,6 +258,19 @@ export class App {
       }
       case "landmark":
         return `Landmark (${ed.landmarkKind}): click to place`;
+      case "building":
+      case "square": {
+        const what = `${ed.tool === "building" ? "Building" : "Square"} `
+          + `(${SHAPE_NAMES[ed.shapeKind]})`;
+        if (ed.shapeKind !== "polygon") {
+          return drawing ? `${what}: click the opposite corner (Esc to cancel)`
+            : `${what}: click a corner`;
+        }
+        return drawing
+          ? `${what}: click more vertices; finish at the first vertex, by double-click `
+            + "or Enter (Esc to cancel)"
+          : `${what}: click the first vertex`;
+      }
       default: {
         const what = ed.tool === "park" ? "Park" : "District";
         return drawing
@@ -260,6 +298,9 @@ export class App {
       this.editor.tool = TOOL_KEYS[e.code];
     } else if (plain && !e.shiftKey && e.code === "KeyL") {
       showContextMenu(this.mouse.x, this.mouse.y, this.landmarkItems());
+    } else if (plain && !e.shiftKey && (e.code === "KeyB" || e.code === "KeyQ")) {
+      const items = this.shapeItems(e.code === "KeyB" ? "building" : "square");
+      showContextMenu(this.mouse.x, this.mouse.y, items);
     } else if (e.ctrlKey && e.code === "KeyC") {
       this.editor.copy();
     } else if (e.ctrlKey && e.code === "KeyV") {

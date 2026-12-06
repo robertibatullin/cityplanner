@@ -2,8 +2,9 @@
 
 import type { Point } from "./geometry";
 import {
-  CityMap, DEFAULT_MAP_HEIGHT, DEFAULT_MAP_WIDTH, type District, LANDMARK_KINDS, type Landmark,
-  type LandmarkKind, type Park, STREET_TYPES, type Street, type StreetType,
+  type Building, CityMap, DEFAULT_MAP_HEIGHT, DEFAULT_MAP_WIDTH, type District, LANDMARK_KINDS,
+  type Landmark, type LandmarkKind, type Park, SHAPE_KINDS, type ShapeKind, type Square,
+  STREET_TYPES, type Street, type StreetType,
 } from "./model";
 import { renderMap, styleAttr, SVG_NS } from "./render";
 import { DEFAULT_STYLE, DISTRICT_COLORS, type MapStyle } from "./style";
@@ -51,6 +52,8 @@ export function parseMap(text: string): CityMap {
   map.landmarks = all("g.landmark").map(parseLandmark);
   map.parks = all("polygon.park").map((el) => parseArea(el, "park"));
   map.districts = all("polygon.district").map(parseDistrict);
+  map.buildings = all("polygon.building").map(parseBuilding);
+  map.squares = all("polygon.square").map(parseSquare).sort((a, b) => a.id - b.id);
   return map;
 }
 
@@ -119,6 +122,27 @@ function parseDistrict(el: Element): District {
     malformed("data-color", String(color));
   }
   return { ...parseArea(el, "district"), color };
+}
+
+/** A building's or square's shape and points: a box shape has its 4 corners. */
+function parseShaped(el: Element, kind: string): Park & { shape: ShapeKind } {
+  const shape = el.getAttribute("data-shape") as ShapeKind;
+  if (!SHAPE_KINDS.includes(shape)) malformed("data-shape", shape ?? "");
+  const points = shape === "polygon"
+    ? parsePoints(el, "data-points", 3) : parsePoints(el, "data-points", 4, 4);
+  return { ...parseArea(el, kind), points, shape };
+}
+
+function parseBuilding(el: Element): Building {
+  const icon = el.getAttribute("data-icon") as LandmarkKind | null;
+  if (icon !== null && !LANDMARK_KINDS.includes(icon)) malformed("data-icon", icon);
+  return { ...parseShaped(el, "building"), icon };
+}
+
+function parseSquare(el: Element): Square {
+  const type = el.getAttribute("data-type") ?? "auto";
+  if (type !== "auto" && type !== "pedestrian") malformed("data-type", type);
+  return { ...parseShaped(el, "square"), type, over: parseIds(el, "data-over") };
 }
 
 /** Points "x,y x,y ...", from min to max of them. */

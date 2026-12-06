@@ -2,19 +2,31 @@
 
 import { type MenuItem, showContextMenu } from "./contextMenu";
 import {
-  curvePoints, findJunctions, type Point, polygonCenter, projectOnStreet, rotatePoint,
-  streetCenter,
+  boundingBox, boxesOverlap, convexPieces, curvePoints, findJunctions, type Point,
+  polygonCenter, projectOnStreet, resizeBox, rotatePoint, shapeBox, shapeFits, shapeOutline,
+  sharedAreas, streetCenter,
 } from "./geometry";
 import {
-  CityMap, type District, LANDMARK_LABEL_RANGE, type LandmarkKind, type MapObjects,
-  OBJECT_KINDS, type ObjectKind, type ObjectRef, setUpperStreet, type Street, type StreetType,
-  upperStreet,
+  type Building, CityMap, type District, isSquare, LANDMARK_KINDS, LANDMARK_LABEL_OFFSET,
+  LANDMARK_LABEL_RANGE, type LandmarkKind, type MapObjects, OBJECT_KINDS, type ObjectKind,
+  type ObjectRef, type Road, setUpperStreet, type ShapeKind, type Square, type SquareType,
+  type Street, upperStreet,
 } from "./model";
 import { pointsAttr, renderMap, svgEl } from "./render";
 import { DISTRICT_COLORS, type MapStyle } from "./style";
 
 /** street: a straight street; curve: a curved street. */
-export type Tool = "select" | "street" | "curve" | "railway" | "landmark" | "park" | "district";
+export type Tool =
+  | "select" | "street" | "curve" | "railway" | "landmark" | "park" | "district" | "building"
+  | "square";
+
+/** Buildings may not overlap buildings, nor squares squares. */
+export const CLASH_MESSAGES = {
+  building: "Buildings cannot overlap.", square: "Squares cannot overlap.",
+} as const;
+type Shaped = keyof typeof CLASH_MESSAGES;
+/** Step of the search for a free place for a pasted building or square, map px. */
+const PLACE_STEP = 5;
 
 export type Selection =
   | ObjectRef
@@ -59,6 +71,8 @@ export class Editor {
   pending: Point[] = [];
   /** Kind of landmark the landmark tool places. */
   landmarkKind: LandmarkKind = "Monument";
+  /** Shape the building and square tools draw. */
+  shapeKind: ShapeKind = "rectangle";
   selection: Selection = null;
   /** Called after every change of the map, the tool or the drawing state. */
   onChange: () => void = () => {};
@@ -71,6 +85,8 @@ export class Editor {
   /** The curve so far, when drawing a curved street or railway. */
   private previewCurve: SVGPolylineElement | null = null;
   private drag: Drag | null = null;
+  /** A step of the current drag was refused because buildings or squares would overlap. */
+  private clashed: Shaped | null = null;
   /** Copy of the object copied last, and its kind. */
   private clipboard: { kind: ObjectKind; obj: MapObjects[ObjectKind] } | null = null;
   /** Closes the open name editor, saving its text if commit is true. */
@@ -139,14 +155,25 @@ export class Editor {
     return this.currentTool === "curve" || this.currentTool === "railway";
   }
 
+  /** The building or square tool draws a shape other than a polygon: by 2 corners. */
+  private get drawsBox(): boolean {
+    return (this.currentTool === "building" || this.currentTool === "square")
+      && this.shapeKind !== "polygon";
+  }
+
   private showPreview(points: Point[]): void {
+    if (this.drawsBox && points.length === 2) {
+      const outline = shapeOutline(this.shapeKind, shapeBox(this.shapeKind, points[0], points[1]));
+      this.preview?.setAttribute("points", pointsAttr([...outline, outline[0]]));
+      return;
+    }
     this.preview?.setAttribute("points", pointsAttr(points));
     this.previewCurve?.setAttribute("points", pointsAttr(curvePoints(points)));
   }
 
   /** Editor-only shapes to click junctions by; under the labels, so these stay clickable. */
   private addJunctionAreas(): void {
-    const areas = findJunctions(this.map.streets).map(({ a, b, area }) =>
+    const areas = findJunctions(this.map.roads()).map(({ a, b, area }) =>
       svgEl(document, "polygon", {
         class: "junction", "data-a": String(a.id), "data-b": String(b.id),
         points: pointsAttr(area),
@@ -170,10 +197,12 @@ export class Editor {
     el?.classList.add("selected");
   }
 
-  /** Editor-only circles at the control points of a selected street, park or district. */
+  /** Editor-only circles at the control points of a selected object other than a landmark. */
   private addHandles(): void {
     const sel = this.selection;
-    if (sel?.kind !== "street" && sel?.kind !== "park" && sel?.kind !== "district") return;
+    if (!sel || sel.kind === "label" || sel.kind === "junction" || sel.kind === "landmark") {
+      return;
+    }
     const points = this.controlPoints(sel);
     points.forEach(([x, y], i) => this.svg.append(svgEl(document, "circle", {
       class: i === points.length - 1 ? "handle center" : "handle",
@@ -226,6 +255,77 @@ export class Editor {
     this.changed();
   }
 
+  /**
+   * Handle a click of the building or square tool drawing a box shape: the
+   * first click places a corner, the second the opposite corner.
+   */
+  boxClick(x: number, y: number): void {
+    if (this.pending.length === 0) {
+      this.pending = [[x, y]];
+      this.redraw();
+      return;
+    }
+    const [sx, sy] = this.pending[0];
+    if (Math.abs(x - sx) < MIN_STREET_LENGTH || Math.abs(y - sy) < MIN_STREET_LENGTH) return;
+    this.addShape(shapeBox(this.shapeKind, [sx, sy], [x, y]));
+  }
+
+  /**
+   * Add a building or square of the current shape; one overlapping another
+   * of its kind is refused.
+   */
+  private addShape(points: Point[]): void {
+    const kind = this.currentTool === "building" ? "building" : "square";
+    if (this.overlapTest(kind)(this.shapeKind, points)) {
+      window.alert(CLASH_MESSAGES[kind]);
+      return;
+    }
+    this.saveUndo();
+    if (kind === "building") this.map.addBuilding(this.shapeKind, points);
+    else this.map.addSquare(this.shapeKind, points);
+    this.pending = [];
+    this.changed();
+  }
+
+  /**
+   * A test whether a building or square of a shape and points would overlap
+   * one of its kind other than `id`. Prepared once, for many tests.
+   */
+  private overlapTest(kind: Shaped, id?: number): (shape: ShapeKind, points: Point[]) => boolean {
+    const others = this.map.items(kind).filter((o) => o.id !== id).map((o) => {
+      const outline = shapeOutline(o.shape, o.points);
+      return { box: boundingBox(outline), pieces: convexPieces(outline) };
+    });
+    return (shape, points) => {
+      const outline = shapeOutline(shape, points);
+      const box = boundingBox(outline);
+      const near = others.filter((o) => boxesOverlap(o.box, box));
+      if (near.length === 0) return false;
+      const pieces = convexPieces(outline);
+      return near.some((o) => sharedAreas(pieces, o.pieces).length > 0);
+    };
+  }
+
+  /**
+   * The move nearest to `want` that puts a building or square of the shape
+   * and points where it overlaps none of its kind: searched on rings around
+   * `want`, PLACE_STEP apart.
+   */
+  private freeMove(kind: Shaped, shape: ShapeKind, points: Point[], want: Point): Point {
+    const overlaps = this.overlapTest(kind);
+    const limit = Math.hypot(this.map.width, this.map.height);
+    for (let r = 0; r <= limit; r += PLACE_STEP) {
+      const n = r === 0 ? 1 : Math.ceil((2 * Math.PI * r) / PLACE_STEP);
+      for (let k = 0; k < n; k++) {
+        const a = (2 * Math.PI * k) / n;
+        const move: Point = [want[0] + r * Math.cos(a), want[1] + r * Math.sin(a)];
+        const moved = points.map(([x, y]): Point => [x + move[0], y + move[1]]);
+        if (!overlaps(shape, moved)) return move;
+      }
+    }
+    return want;
+  }
+
   /** Handle a click of the park or district tool: add a vertex, or close the polygon. */
   polygonClick(x: number, y: number): void {
     const pts = this.pending;
@@ -238,7 +338,8 @@ export class Editor {
 
   /**
    * Enter or double-click: make a curved street or railway of the control
-   * points placed (at least 2), or a park or district of the vertices (at least 3).
+   * points placed (at least 2), or a park, district, or polygon building or
+   * square of the vertices (at least 3).
    */
   finishDrawing(): void {
     const tool = this.currentTool;
@@ -248,6 +349,9 @@ export class Editor {
       this.saveUndo();
       if (tool === "curve") this.map.addStreet(pts, true);
       else this.map.addRailway(pts);
+    } else if ((tool === "building" || tool === "square") && !this.drawsBox) {
+      if (pts.length >= 3) this.addShape(pts);
+      return;
     } else if (tool === "park" || tool === "district") {
       if (pts.length < 3) return;
       this.saveUndo();
@@ -274,6 +378,7 @@ export class Editor {
     if (this.currentTool === "street") this.streetClick(...p);
     else if (this.currentTool === "landmark") this.placeLandmark(...p);
     else if (this.drawsCurve) this.curveClick(...p);
+    else if (this.drawsBox) this.boxClick(...p);
     else this.polygonClick(...p);
   }
 
@@ -296,12 +401,12 @@ export class Editor {
     return undefined;
   }
 
-  /** The two streets of the junction drawn by the given element, if any. */
-  junctionAt(target: EventTarget | null): [Street, Street] | undefined {
+  /** The two streets (or street and square) of the junction drawn by the element, if any. */
+  junctionAt(target: EventTarget | null): [Road, Road] | undefined {
     const el = target instanceof Element ? target.closest(".junction") : null;
     if (!el) return undefined;
-    const a = this.map.getStreet(Number(el.getAttribute("data-a")));
-    const b = this.map.getStreet(Number(el.getAttribute("data-b")));
+    const a = this.map.getRoad(Number(el.getAttribute("data-a")));
+    const b = this.map.getRoad(Number(el.getAttribute("data-b")));
     return a && b ? [a, b] : undefined;
   }
 
@@ -355,6 +460,7 @@ export class Editor {
     e.preventDefault(); // no text selection or focus change while dragging
     this.endNameEdit?.(true); // the open name editor keeps focus, so close it here
     this.drag = { x: e.clientX, y: e.clientY, last: null, move, click };
+    this.clashed = null;
   }
 
   private onDragMove(e: MouseEvent): void {
@@ -375,6 +481,10 @@ export class Editor {
     if (!drag) return;
     this.drag = null;
     if (!drag.last) drag.click?.();
+    if (this.clashed) {
+      window.alert(CLASH_MESSAGES[this.clashed]);
+      this.clashed = null;
+    }
   }
 
   // ---------- editing ----------
@@ -382,8 +492,9 @@ export class Editor {
   /**
    * Points an object is dragged by. A street has its control points (ends of
    * a straight one) and centre, a park or district its vertices and centre, a
-   * landmark its position. The last point moves the whole object; the others
-   * reshape it, or rotate it around the last one.
+   * building or square its vertices or box corners and centre, a landmark its
+   * position. The last point moves the whole object; the others reshape it,
+   * or rotate it around the last one.
    */
   controlPoints(ref: ObjectRef): Point[] {
     if (ref.kind === "street") {
@@ -401,8 +512,11 @@ export class Editor {
   /**
    * Move control point `index` of the object by the mouse travel from-to.
    * One step of a drag: the drag saves the undo state once, at its start.
-   * Returns false if refused: a street's control point may not come too close
-   * to the next one.
+   * A box corner resizes the box around its centre. Returns false if
+   * refused: a street's control point may not come too close to the next
+   * one, a box side may not get shorter than MIN_STREET_LENGTH nor a capsule
+   * or D-shape too narrow (see shapeFits), and a building or square may not overlap another of
+   * its kind.
    */
   moveControlPoint(ref: ObjectRef, index: number, from: Point, to: Point): boolean {
     const dx = to[0] - from[0];
@@ -422,18 +536,38 @@ export class Editor {
       l.y += dy;
     } else {
       const area = this.map.get(ref.kind, ref.id)!;
-      area.points = area.points.map(([x, y], i): Point =>
-        whole || i === index ? [x + dx, y + dy] : [x, y]);
+      const box = "shape" in area && area.shape !== "polygon";
+      const points = box && !whole
+        ? resizeBox(area.points, index, [dx, dy], MIN_STREET_LENGTH)
+        : area.points.map(([x, y], i): Point =>
+          whole || i === index ? [x + dx, y + dy] : [x, y]);
+      if (!points || !this.mayMove(ref, points)) return false;
+      area.points = points;
     }
     this.changed();
     return true;
   }
 
   /**
-   * Rotate the street, park or district around its centre (its last control
-   * point) by the angle the mouse travel from-to turns control point `index`
-   * by. A moved park or district label turns with it. One step of a drag.
-   * Returns false if refused: the centre does not rotate, nor does a landmark.
+   * Unless the object is a building or square that would not fit its shape,
+   * or overlap another of its kind, at these points.
+   */
+  private mayMove(ref: ObjectRef, points: Point[]): boolean {
+    if (ref.kind !== "building" && ref.kind !== "square") return true;
+    const { shape } = this.map.get(ref.kind, ref.id)!;
+    if (!shapeFits(shape, points)) return false;
+    if (!this.overlapTest(ref.kind, ref.id)(shape, points)) return true;
+    this.clashed = ref.kind;
+    return false;
+  }
+
+  /**
+   * Rotate the object around its centre (its last control point) by the
+   * angle the mouse travel from-to turns control point `index` by. A moved
+   * area label turns with it. One step of a drag. Returns false if refused:
+   * the centre does not rotate, nor does a landmark, and a building or square
+   * may not overlap another of its kind. A building's landmark icon stays
+   * upright.
    */
   rotateControlPoint(ref: ObjectRef, index: number, from: Point, to: Point): boolean {
     const points = this.controlPoints(ref);
@@ -450,7 +584,9 @@ export class Editor {
       s.points = s.points.map(turn);
     } else {
       const area = this.map.get(ref.kind, ref.id)!;
-      area.points = area.points.map(turn);
+      const turned = area.points.map(turn);
+      if (!this.mayMove(ref, turned)) return false;
+      area.points = turned;
       [area.labelDx, area.labelDy] = rotatePoint([area.labelDx, area.labelDy], [0, 0], angle);
     }
     this.changed();
@@ -534,15 +670,28 @@ export class Editor {
   private objectMenu(ref: ObjectRef): MenuItem[] {
     const street = ref.kind === "street" ? this.map.get("street", ref.id)! : null;
     const what = street?.type === "railway" ? "railway" : ref.kind;
-    const del: MenuItem = { label: `Delete ${what}`, action: () => this.deleteSelected() };    if (street?.type === "railway") return [del];
-    if (street) {
-      const type = (label: string, t: StreetType): MenuItem => ({
-        label, checked: street.type === t, action: () => this.setStreetType(street, t),
+    const del: MenuItem = { label: `Delete ${what}`, action: () => this.deleteSelected() };
+    if (street?.type === "railway") return [del];
+    const road = street ?? (ref.kind === "square" ? this.map.get("square", ref.id)! : null);
+    if (road) {
+      const type = (label: string, t: SquareType): MenuItem => ({
+        label, checked: road.type === t, action: () => this.setStreetType(road, t),
       });
+      const types = [type("Auto", "auto"), type("Pedestrian", "pedestrian")];
+      return street
+        ? [{ label: "Set width…", action: () => this.askStreetWidth(street) }, ...types, del]
+        : [...types, del];
+    }
+    if (ref.kind === "building") {
+      const b = this.map.get("building", ref.id)!;
+      const icon = (label: string, kind: LandmarkKind | null): MenuItem => ({
+        label, checked: b.icon === kind, action: () => this.setBuildingIcon(b, kind),
+      });
+      const icons = LANDMARK_KINDS.map((kind) => icon(kind, kind));
       return [
-        { label: "Set width…", action: () => this.askStreetWidth(street) },
-        type("Auto", "auto"),
-        type("Pedestrian", "pedestrian"),
+        b.icon
+          ? { label: "Landmark icon", submenu: [icon("None", null), ...icons] }
+          : { label: "Add landmark icon", submenu: icons },
         del,
       ];
     }
@@ -556,8 +705,11 @@ export class Editor {
     return [del];
   }
 
-  /** Streets meet by a crossing or a bridge; a railway meets anything by a bridge. */
-  private showJunctionMenu(e: MouseEvent, a: Street, b: Street): void {
+  /**
+   * Streets and squares meet by a crossing or a bridge; a railway meets
+   * anything by a bridge.
+   */
+  private showJunctionMenu(e: MouseEvent, a: Road, b: Road): void {
     const upper = upperStreet(a, b);
     const item = (label: string, upperId: number | null) => ({
       label, checked: upper === upperId, action: () => this.setJunction(a, b, upperId),
@@ -570,7 +722,8 @@ export class Editor {
       items = [item("First railway above", first.id), item("Second railway above", second.id)];
     } else if (railA || railB) {
       const [rail, street] = railA ? [a, b] : [b, a];
-      items = [item("Street above", street.id), item("Railway above", rail.id)];
+      const what = isSquare(street) ? "Square" : "Street";
+      items = [item(`${what} above`, street.id), item("Railway above", rail.id)];
     } else {
       items = [
         item("Crossing", null),
@@ -604,10 +757,25 @@ export class Editor {
     this.changed();
   }
 
-  setStreetType(street: Street, type: StreetType): void {
-    if (street.type === type) return;
+  /** Make a street or square auto or pedestrian. */
+  setStreetType(road: Road, type: SquareType): void {
+    if (road.type === type) return;
     this.saveUndo();
-    street.type = type;
+    road.type = type;
+    this.changed();
+  }
+
+  /**
+   * Put a landmark icon of the kind in the building's centre, or none. A
+   * label still in the centre moves below the icon.
+   */
+  setBuildingIcon(building: Building, icon: LandmarkKind | null): void {
+    if (building.icon === icon) return;
+    this.saveUndo();
+    building.icon = icon;
+    if (icon && building.labelDx === 0 && building.labelDy === 0) {
+      building.labelDy = LANDMARK_LABEL_OFFSET;
+    }
     this.changed();
   }
 
@@ -618,7 +786,7 @@ export class Editor {
   }
 
   /** Make the junction of a and b a crossing (upperId null) or a bridge of upperId. */
-  setJunction(a: Street, b: Street, upperId: number | null): void {
+  setJunction(a: Road, b: Road, upperId: number | null): void {
     this.saveUndo();
     setUpperStreet(a, b, upperId);
     this.changed();
@@ -676,17 +844,23 @@ export class Editor {
   /**
    * Ctrl+V in select mode: add a copy of the object copied, label and name
    * unchanged, PASTE_OFFSET right and down of it, and select it. The next
-   * paste goes PASTE_OFFSET further.
+   * paste goes PASTE_OFFSET further. A building or square copy goes to the
+   * place nearest to that where it overlaps none of its kind.
    */
   paste(): void {
     const clip = this.clipboard;
     if (!this.canPaste || !clip) return;
+    let move: Point = [PASTE_OFFSET, PASTE_OFFSET];
+    if (clip.kind === "building" || clip.kind === "square") {
+      const { shape, points } = clip.obj as Building | Square;
+      move = this.freeMove(clip.kind, shape, points, move);
+    }
     this.saveUndo();
     const copy = this.map.addCopy(clip.kind, clip.obj);
     const ref: ObjectRef = { kind: clip.kind, id: copy.id };
     this.selection = ref;
     const center = this.controlPoints(ref).length - 1;
-    this.moveControlPoint(ref, center, [0, 0], [PASTE_OFFSET, PASTE_OFFSET]);
+    this.moveControlPoint(ref, center, [0, 0], move);
     clip.obj = structuredClone(copy);
   }
 

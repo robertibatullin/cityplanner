@@ -4,30 +4,28 @@
 
 # TODOs
 
-## Rotation
+Add more primitives to Draw: Building and Square
 
-Add a function: In a selection mode, right button drag on a non-central control point (street endpoint or polygon vertex) enables rotation. Left button drag keep moving the control point, as now.
+## Building
 
-## Copy and paste
+Building is a closed path, stroked (same color as street strokes) and filled (darker color than the background). It has a label. On choosing a "Draw/Building" option or clicking a hotkey B, a building type selection menu appears, with types: Rectangle, Ellipse, Stadium, Semi-Stadium (??? I don't know the proper name of this shape), and Polygon.
 
-In Edit, add Copy (Ctrl-C) and Paste (Ctrl-V) active in a selection mode for any object (street, landmark, park, district). The label is copied with the object unchanged. On "paste", the copy of the object should be placed in some distance from the original.
+* Rectangle is drawn from 2 opposite vertices (top left and bottom right). After creation, all 4 vertices and the center become handles. Left-dragging the center moves the object, left-dragging any of the vertices moves this vertex and all others symmetrically (so that the rectangular shape is preserved), and right-dragging rotates it.
 
-## Landmark behavior
+* Ellipse is drawn from 2 oposite corners of its bounding box. After creation, all 4 vertices of the bounding box and the center become handles. The behavior on select is the same as for the rectangle.
 
-On "L" hotkey click, a landmark type selection submenu should appear. 
+* Stadium (???) is a rectangle capped by semicircles. Its width is equal to the semicircle diameter. Its lengths cannot be smaller that width (if equal, it is a circle). Like ellipse, is drawn from 2 opposite corners of the bounding box, and its size and rotation are controlled the same way.
 
-## Curved street
+* Semi-stadium (???) is a rectangle capped by a semicircle on one side. On creation, the rounded side is the right one; then it can be changed by rotation.
 
-A Curved street (hotkey "C") is implemented as a quadratic Bezier curve polyline, built from control points. Make the label bend along the path. Otherwise, the curved street should behave the same as a straight one. 
+* Polygon is a free-form polygon built from vertices like park or district.
 
-## Pedestrian street
+A building context menu should include an "Add landmark icon" option; on selection, a landmark type selection menu should appear, and a respective landmark icon placed in the center of the building. It moves with the building and doesn't have a separate name.
 
-In a street edit menu (for both curved and straight streets), add an option for auto/pedestrian toggle; the derfault street is auto; a pedestrian one is filled with a yellowish color. The crossing between auto and pedestrian is auto. Besides the fill color, there is no difference.
+## Square
 
-## Railway
+Square is drawn like Building, in the same shapes, but is rendered differently and interacts with streets.
 
-The railway (hotkey "R") is always curved, not named, cannot change width. It is rendered like in Google maps, as a thin gray line with transverse strokes: ---|---|---. They belong to the same layer as streets. A junction between a street and a railway is always a bridge, either "Railway above" or "Street above" (default). A junction between 2 railways is always a bridge, either "First railway above" (meaning what was drawn earlier) or "Second railway above" (default).
+Square is stroked and filled with the same color as streets. It can be pedestrian.
 
-## View
-
-In a Tool bar, add "View" with one option: "Hide/show districts". Later, we will add zoom and grid.
+Square/railway and square/street junction logic is the same as street/railwayand street/street. The default square/street junction is a crossing, and the default square/railway junction in a bridge with the square above. An intersection of two squares is impossible and should cause an alert mesage.

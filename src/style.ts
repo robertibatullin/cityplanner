@@ -11,6 +11,8 @@ export interface MapStyle {
   landmarkColor: string;
   parkFill: string;
   parkLabelColor: string;
+  /** Buildings are outlined in streetStroke. */
+  buildingFill: string;
   /** Font size of street, landmark and park labels, px. District labels are larger. */
   fontSize: number;
   /** Width of new streets, px. */
@@ -27,6 +29,7 @@ export const DEFAULT_STYLE: MapStyle = {
   landmarkColor: "#5a3e2b",
   parkFill: "#c5e3ad",
   parkLabelColor: "#2e6b2e",
+  buildingFill: "#d6ccb4",
   fontSize: 12,
   streetWidth: 20,
 };

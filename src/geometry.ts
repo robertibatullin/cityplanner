@@ -10,7 +10,7 @@
  * found with convex polygon clipping.
  */
 
-import type { Street } from "./model";
+import { isSquare, type Road, type ShapeKind, type Street } from "./model";
 
 export type Point = [number, number];
 
@@ -211,16 +211,199 @@ export function convexHull(points: Point[]): Point[] {
   return [...half(sorted), ...half(sorted.slice().reverse())];
 }
 
+// ---------- shapes of buildings and squares ----------
+
+/** Segments of a quarter of a circle or ellipse in a shape's outline. */
+const QUARTER_SEGMENTS = 12;
+
+/** Centre, unit x axis and half sizes of a box given by its corners TL, TR, BR, BL. */
+function boxFrame(corners: Point[]): { c: Point; u: Point; hw: number; hh: number } {
+  const [tl, tr, , bl] = corners;
+  const w = dist(tl, tr);
+  return {
+    c: mid(corners[0], corners[2]),
+    u: w === 0 ? [1, 0] : [(tr[0] - tl[0]) / w, (tr[1] - tl[1]) / w],
+    hw: w / 2,
+    hh: dist(tl, bl) / 2,
+  };
+}
+
+/** The box's local point (x right, y down before rotation) on the map. */
+function boxPoint({ c, u }: { c: Point; u: Point }, x: number, y: number): Point {
+  // The y axis is the x axis turned by 90 degrees clockwise on screen: (-uy, ux).
+  return [c[0] + x * u[0] - y * u[1], c[1] + x * u[1] + y * u[0]];
+}
+
+/** Corners TL, TR, BR, BL of the box with centre c, x axis u and half sizes hw, hh. */
+function boxCorners(c: Point, u: Point, hw: number, hh: number): Point[] {
+  const f = { c, u };
+  return [boxPoint(f, -hw, -hh), boxPoint(f, hw, -hh), boxPoint(f, hw, hh), boxPoint(f, -hw, hh)];
+}
+
+/** Corners TL, TR, BR, BL of the upright box with opposite corners a and b. */
+export function boxFromDiagonal([ax, ay]: Point, [bx, by]: Point): Point[] {
+  const [x1, x2] = [Math.min(ax, bx), Math.max(ax, bx)];
+  const [y1, y2] = [Math.min(ay, by), Math.max(ay, by)];
+  return [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
+}
+
+/** Least width of a shape's box per height: a capsule as wide as high, a D-shape half. */
+function minWidthRatio(shape: ShapeKind): number {
+  return shape === "capsule" ? 1 : shape === "dshape" ? 0.5 : 0;
+}
+
 /**
- * Areas shared by two streets: one per place where they meet (a curve may
- * meet another street more than once). Empty if they do not meet.
+ * The box a shape is drawn in from corner a toward corner b, widened toward
+ * b if the shape needs it (see minWidthRatio).
  */
-export function junctionAreas(a: Street, b: Street): Point[][] {
-  const piecesB = streetPieces(b).map((p) => ({ p, box: boundingBox(p) }));
+export function shapeBox(shape: ShapeKind, a: Point, [bx, by]: Point): Point[] {
+  const minWidth = minWidthRatio(shape) * Math.abs(by - a[1]);
+  if (Math.abs(bx - a[0]) < minWidth) {
+    bx = a[0] + (bx < a[0] ? -minWidth : minWidth);
+  }
+  return boxFromDiagonal(a, [bx, by]);
+}
+
+/** The box is wide enough for the shape (see minWidthRatio). */
+export function shapeFits(shape: ShapeKind, corners: Point[]): boolean {
+  if (shape === "polygon") return true;
+  const { hw, hh } = boxFrame(corners);
+  return hw >= minWidthRatio(shape) * hh - 1e-9;
+}
+
+/**
+ * The box with corner `index` moved by (dx, dy), and the others moved so that
+ * it stays a box of the same centre and direction. Null if a side would get
+ * shorter than minSize: a corner is not dragged past the centre.
+ */
+export function resizeBox(corners: Point[], index: number, [dx, dy]: Point, minSize: number):
+  Point[] | null {
+  const { c, u } = boxFrame(corners);
+  const [x, y] = corners[index];
+  const [qx, qy] = [x + dx - c[0], y + dy - c[1]];
+  // Corner index has local signs TL (-,-), TR (+,-), BR (+,+), BL (-,+).
+  const sx = index === 1 || index === 2 ? 1 : -1;
+  const sy = index >= 2 ? 1 : -1;
+  const hw = sx * (qx * u[0] + qy * u[1]);
+  const hh = sy * (-qx * u[1] + qy * u[0]);
+  if (2 * hw < minSize || 2 * hh < minSize) return null;
+  return boxCorners(c, u, hw, hh);
+}
+
+/**
+ * A box of half sizes hw, hh with its left corners rounded by radius rl and
+ * right ones by rr, from the top right corner clockwise on screen.
+ */
+function roundedBox(hw: number, hh: number, rl: number, rr: number): Point[] {
+  const corners: [number, number, number, number][] = [ // centre x, y, radius, start angle
+    [hw - rr, -hh + rr, rr, -90], [hw - rr, hh - rr, rr, 0],
+    [-hw + rl, hh - rl, rl, 90], [-hw + rl, -hh + rl, rl, 180],
+  ];
+  return corners.flatMap(([cx, cy, r, start]): Point[] => {
+    if (r === 0) return [[cx, cy]];
+    return Array.from({ length: QUARTER_SEGMENTS + 1 }, (_, k): Point => {
+      const a = ((start + (90 * k) / QUARTER_SEGMENTS) * Math.PI) / 180;
+      return [cx + r * Math.cos(a), cy + r * Math.sin(a)];
+    });
+  });
+}
+
+/** Outline polygon of a building or square: see SHAPE_KINDS. */
+export function shapeOutline(shape: ShapeKind, points: Point[]): Point[] {
+  if (shape === "polygon" || shape === "rectangle") return points;
+  const frame = boxFrame(points);
+  const { hw, hh } = frame;
+  let local: Point[];
+  if (shape === "ellipse") {
+    local = Array.from({ length: 4 * QUARTER_SEGMENTS }, (_, k): Point => {
+      const a = (k * Math.PI) / (2 * QUARTER_SEGMENTS);
+      return [hw * Math.cos(a), hh * Math.sin(a)];
+    });
+  } else if (shape === "capsule") { // semicircles left and right (see shapeFits)
+    const r = Math.min(hw, hh);
+    local = roundedBox(hw, hh, r, r);
+  } else { // dshape: a semicircle on the right (see shapeFits)
+    local = roundedBox(hw, hh, 0, Math.min(hh, 2 * hw));
+  }
+  const out = local.map(([x, y]) => boxPoint(frame, x, y));
+  return out.filter((p, i) => dist(p, out[(i + 1) % out.length]) > 1e-9);
+}
+
+function isConvex(poly: Point[]): boolean {
+  const n = poly.length;
+  let sign = 0;
+  for (let i = 0; i < n; i++) {
+    const [a, b, c] = [poly[i], poly[(i + 1) % n], poly[(i + 2) % n]];
+    const turn = cross(b[0] - a[0], b[1] - a[1], c[0] - b[0], c[1] - b[1]);
+    if (Math.abs(turn) < 1e-9) continue;
+    if (sign !== 0 && Math.sign(turn) !== sign) return false;
+    sign = Math.sign(turn);
+  }
+  return true;
+}
+
+/**
+ * The polygon cut into convex pieces: itself if convex, otherwise triangles
+ * (ear clipping). A self-crossing polygon may leave one non-convex piece.
+ */
+export function convexPieces(poly: Point[]): Point[][] {
+  if (isConvex(poly)) return [poly];
+  const o = orientation(poly);
+  const left = (p: Point, q: Point, r: Point) =>
+    o * cross(q[0] - p[0], q[1] - p[1], r[0] - p[0], r[1] - p[1]);
+  const rest = poly.slice();
+  const pieces: Point[][] = [];
+  while (rest.length > 3) {
+    const n = rest.length;
+    const ear = rest.findIndex((b, i) => {
+      const a = rest[(i + n - 1) % n];
+      const c = rest[(i + 1) % n];
+      if (left(a, b, c) <= 1e-9) return false; // a reflex corner
+      return !rest.some((p) => p !== a && p !== b && p !== c
+        && left(a, b, p) >= 0 && left(b, c, p) >= 0 && left(c, a, p) >= 0);
+    });
+    if (ear < 0) break;
+    pieces.push([rest[(ear + n - 1) % n], rest[ear], rest[(ear + 1) % n]]);
+    rest.splice(ear, 1);
+  }
+  pieces.push(rest);
+  return pieces;
+}
+
+// ---------- roads: streets, railways and squares ----------
+
+/** Outline of a street or square. */
+export function roadOutline(r: Road): Point[] {
+  return isSquare(r) ? shapeOutline(r.shape, r.points) : streetOutline(r);
+}
+
+/** Convex pieces tiling a street or square. */
+export function roadPieces(r: Road): Point[][] {
+  return isSquare(r) ? convexPieces(roadOutline(r)) : streetPieces(r);
+}
+
+/** Lines drawn along the sides of a street or square: a square's whole outline. */
+export function roadSides(r: Road): Point[][] {
+  if (!isSquare(r)) return streetSides(r);
+  const outline = roadOutline(r);
+  return [[...outline, outline[0]]];
+}
+
+/**
+ * Areas shared by two streets or squares: one per place where they meet (a
+ * curve may meet another street more than once). Empty if they do not meet.
+ */
+export function junctionAreas(a: Road, b: Road): Point[][] {
+  return sharedAreas(roadPieces(a), roadPieces(b));
+}
+
+/** Areas shared by two shapes, each given by its convex pieces. */
+export function sharedAreas(piecesA: Point[][], piecesB: Point[][]): Point[][] {
+  const boxesB = piecesB.map((p) => ({ p, box: boundingBox(p) }));
   const parts: Point[][] = [];
-  for (const pa of streetPieces(a)) {
+  for (const pa of piecesA) {
     const boxA = boundingBox(pa);
-    for (const { p, box } of piecesB) {
+    for (const { p, box } of boxesB) {
       if (!boxesOverlap(boxA, box)) continue;
       const area = convexIntersection(pa, p);
       if (area.length >= 3 && Math.abs(signedArea(area)) > 1e-6) parts.push(area);
@@ -244,17 +427,17 @@ export function junctionAreas(a: Street, b: Street): Point[][] {
 }
 
 export interface Junction {
-  a: Street;
-  b: Street;
+  a: Road;
+  b: Road;
   area: Point[];
 }
 
-/** All junctions between the given streets. */
-export function findJunctions(streets: Street[]): Junction[] {
-  const boxes = streets.map((s) => boundingBox(streetOutline(s)));
+/** All junctions between the given streets and squares. */
+export function findJunctions(roads: Road[]): Junction[] {
+  const boxes = roads.map((r) => boundingBox(roadOutline(r)));
   const result: Junction[] = [];
-  streets.forEach((a, i) => {
-    streets.forEach((b, j) => {
+  roads.forEach((a, i) => {
+    roads.forEach((b, j) => {
       if (j <= i || !boxesOverlap(boxes[i], boxes[j])) return;
       for (const area of junctionAreas(a, b)) result.push({ a, b, area });
     });

@@ -101,19 +101,24 @@ describe("SVG file format", () => {
     expect(parse(m).querySelector(`text.label[data-street="${rail.id}"]`)).toBeNull();
   });
 
-  it("draws districts, parks, streets, landmarks, then labels, street labels last", () => {
-    const m = new CityMap();
-    m.addStreet([[0, 0], [100, 0]]);
-    m.addLandmark("Church", 50, 50);
-    m.addPark([[0, 0], [10, 0], [10, 10]]);
-    m.addDistrict([[0, 0], [10, 0], [10, 10]]);
-    const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
-    const layers = Array.from(doc.documentElement.children).map((el) => el.getAttribute("class"));
-    expect(layers).toEqual(
-      ["land", "districts", "parks", "fills", "sides", "railways", "landmarks", "labels"]);
-    const labels = Array.from(doc.querySelectorAll("text.label")).map((el) => el.textContent);
-    expect(labels).toEqual(["District #1", "Park #1", "Church #1", "Street #1"]);
-  });
+  it("draws districts, parks, streets, buildings, landmarks, then labels, street labels last",
+    () => {
+      const m = new CityMap();
+      m.addStreet([[0, 0], [100, 0]]);
+      m.addLandmark("Church", 50, 50);
+      m.addPark([[0, 0], [10, 0], [10, 10]]);
+      m.addDistrict([[0, 0], [10, 0], [10, 10]]);
+      m.addBuilding("rectangle", [[200, 200], [240, 200], [240, 230], [200, 230]]);
+      m.addSquare("ellipse", [[300, 300], [360, 300], [360, 340], [300, 340]]);
+      const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
+      const layers = Array.from(doc.documentElement.children)
+        .map((el) => el.getAttribute("class"));
+      expect(layers).toEqual(["land", "districts", "parks", "fills", "sides", "railways",
+        "buildings", "landmarks", "labels"]);
+      const labels = Array.from(doc.querySelectorAll("text.label")).map((el) => el.textContent);
+      expect(labels).toEqual(
+        ["District #1", "Park #1", "Church #1", "Building #1", "Square #1", "Street #1"]);
+    });
 
   it("round-trips landmarks, parks, districts and the map style", () => {
     const m = new CityMap();
@@ -131,6 +136,67 @@ describe("SVG file format", () => {
     expect(loaded.landmarks).toEqual(m.landmarks);
     expect(loaded.parks).toEqual(m.parks);
     expect(loaded.districts).toEqual(m.districts);
+  });
+
+  const BOX: [number, number][] = [[100, 100], [200, 100], [200, 160], [100, 160]];
+
+  it("round-trips buildings and squares", () => {
+    const m = new CityMap();
+    m.addStreet([[0, 0], [100, 0]]);
+    const b = m.addBuilding("dshape", BOX);
+    b.icon = "Church";
+    b.labelDy = 12.5;
+    m.addBuilding("polygon", [[0, 300], [50, 300], [20, 350]]);
+    const q = m.addSquare("capsule", [[300, 100], [400, 100], [400, 140], [300, 140]]);
+    q.type = "pedestrian";
+    q.over = [1];
+
+    const loaded = parseMap(serializeMap(m));
+    expect(loaded.buildings).toEqual(m.buildings);
+    expect(loaded.squares).toEqual(m.squares);
+    expect(loaded.nextStreetId()).toBe(3);
+  });
+
+  it("rejects malformed buildings and squares", () => {
+    const bad = (body: string) => () => parseMap(`<svg xmlns="${SVG_NS}">${body}</svg>`);
+    const pts = 'points="0,0 1,0 1,1"';
+    expect(bad(`<polygon class="building" data-building="1" data-shape="star" ${pts}
+      data-points="0,0 1,0 1,1"/>`)).toThrow("data-shape");
+    expect(bad(`<polygon class="building" data-building="1" data-shape="ellipse" ${pts}
+      data-points="0,0 1,0 1,1"/>`)).toThrow("data-points"); // a box has 4 corners
+    expect(bad(`<polygon class="square" data-square="1" data-shape="polygon" ${pts}
+      data-points="0,0 1,0 1,1" data-type="railway"/>`)).toThrow("data-type");
+  });
+
+  it("draws a square like a street: sides hidden at a crossing, kept over a bridge", () => {
+    const m = new CityMap();
+    const q = m.addSquare("rectangle", BOX);
+    const s = m.addStreet([[0, 130], [150, 130]]); // ends inside the square
+    const squareSides = () => Array.from(parse(m).querySelectorAll("g.sides polyline"))
+      .filter((el) => el.getAttribute("data-square") === String(q.id)).length;
+    expect([squareSides(), lines(m, s.id)]).toEqual([2, 2]); // the outline cut by the street
+    q.over = [s.id];
+    expect([squareSides(), lines(m, s.id)]).toEqual([1, 2]); // the street's ends hidden
+    const fill = parse(m).querySelector("g.fills polygon.square")!;
+    expect(fill.getAttribute("fill")).toBe(m.style.streetFill);
+  });
+
+  it("puts a square over a railway by default", () => {
+    const m = new CityMap();
+    m.addSquare("rectangle", BOX);
+    const rail = m.addRailway([[150, 0], [150, 300]]);
+    expect(lines(m, rail.id, "railways")).toBe(2);
+  });
+
+  it("draws a building outlined, with its landmark icon in the centre", () => {
+    const m = new CityMap();
+    const b = m.addBuilding("rectangle", BOX);
+    expect(parse(m).querySelectorAll(`[data-building="${b.id}"]`)).toHaveLength(2); // + label
+    b.icon = "Museum";
+    const shapes = parse(m).querySelectorAll(`g.buildings [data-building="${b.id}"]`);
+    expect(shapes).toHaveLength(2);
+    expect(shapes[0].getAttribute("stroke")).toBe(m.style.streetStroke);
+    expect(shapes[1].getAttribute("transform")).toBe("translate(150 130)");
   });
 
   it("gives files without a style the default one", () => {

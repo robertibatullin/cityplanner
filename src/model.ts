@@ -62,15 +62,61 @@ export interface District extends Park {
   color: number;
 }
 
+/**
+ * Shapes of buildings and squares. A polygon is kept by its vertices; the
+ * others by the corners of their bounding box, in the order top left, top
+ * right, bottom right, bottom left before any rotation. A capsule is a box,
+ * at least as wide as high, capped by semicircles at its left and right sides
+ * before rotation; a D-shape, at least half as wide as high, has one cap, on
+ * its right side.
+ */
+export const SHAPE_KINDS = ["rectangle", "ellipse", "capsule", "dshape", "polygon"] as const;
+export type ShapeKind = (typeof SHAPE_KINDS)[number];
+
+export const SHAPE_NAMES: Record<ShapeKind, string> = {
+  rectangle: "Rectangle", ellipse: "Ellipse", capsule: "Capsule", dshape: "D-shape",
+  polygon: "Polygon",
+};
+
+export interface Building extends Park {
+  shape: ShapeKind;
+  /** Landmark icon in the centre of the building, if any. */
+  icon: LandmarkKind | null;
+}
+
+export type SquareType = Exclude<StreetType, "railway">;
+
+/**
+ * A square meets streets and railways as a street does. It shares the id
+ * numbering of streets, so `over` lists may hold the ids of both.
+ */
+export interface Square extends Park {
+  shape: ShapeKind;
+  type: SquareType;
+  /** Ids of the streets this square passes over by a bridge. */
+  over: number[];
+}
+
+/** Streets, railways and squares: what meets by crossings and bridges. */
+export type Road = Street | Square;
+
+export function isSquare(r: Road): r is Square {
+  return "shape" in r;
+}
+
 export interface MapObjects {
   street: Street;
   landmark: Landmark;
   park: Park;
   district: District;
+  building: Building;
+  square: Square;
 }
 
 export type ObjectKind = keyof MapObjects;
-export const OBJECT_KINDS: ObjectKind[] = ["street", "landmark", "park", "district"];
+export const OBJECT_KINDS: ObjectKind[] = [
+  "street", "landmark", "park", "district", "building", "square",
+];
 
 export interface ObjectRef {
   kind: ObjectKind;
@@ -78,11 +124,12 @@ export interface ObjectRef {
 }
 
 /**
- * Id of the street on top at the junction of a and b, or null for a crossing.
- * A railway always meets by a bridge: unless set otherwise, a street passes
- * over a railway, and the later railway (higher id) over the earlier one.
+ * Id of the street (or square) on top at the junction of a and b, or null for
+ * a crossing. A railway always meets by a bridge: unless set otherwise, a
+ * street or square passes over a railway, and the later railway (higher id)
+ * over the earlier one.
  */
-export function upperStreet(a: Street, b: Street): number | null {
+export function upperStreet(a: Road, b: Road): number | null {
   if (a.over.includes(b.id)) return a.id;
   if (b.over.includes(a.id)) return b.id;
   const railA = a.type === "railway";
@@ -94,7 +141,7 @@ export function upperStreet(a: Street, b: Street): number | null {
 }
 
 /** Make the junction of a and b a crossing (upperId null) or a bridge of upperId. */
-export function setUpperStreet(a: Street, b: Street, upperId: number | null): void {
+export function setUpperStreet(a: Road, b: Road, upperId: number | null): void {
   a.over = a.over.filter((id) => id !== b.id);
   b.over = b.over.filter((id) => id !== a.id);
   if (upperId === a.id) a.over.push(b.id);
@@ -113,6 +160,8 @@ export class CityMap {
   landmarks: Landmark[] = [];
   parks: Park[] = [];
   districts: District[] = [];
+  buildings: Building[] = [];
+  squares: Square[] = [];
 
   constructor(width = DEFAULT_MAP_WIDTH, height = DEFAULT_MAP_HEIGHT) {
     this.width = width;
@@ -127,12 +176,15 @@ export class CityMap {
     copy.landmarks = structuredClone(this.landmarks);
     copy.parks = structuredClone(this.parks);
     copy.districts = structuredClone(this.districts);
+    copy.buildings = structuredClone(this.buildings);
+    copy.squares = structuredClone(this.squares);
     return copy;
   }
 
   items<K extends ObjectKind>(kind: K): MapObjects[K][] {
     const lists: { [P in ObjectKind]: MapObjects[P][] } = {
       street: this.streets, landmark: this.landmarks, park: this.parks, district: this.districts,
+      building: this.buildings, square: this.squares,
     };
     return lists[kind];
   }
@@ -145,8 +197,19 @@ export class CityMap {
     return this.get("street", id);
   }
 
+  /** Streets, railways and squares. */
+  roads(): Road[] {
+    return [...this.streets, ...this.squares];
+  }
+
+  /** The street, railway or square of the id. */
+  getRoad(id: number): Road | undefined {
+    return this.getStreet(id) ?? this.get("square", id);
+  }
+
+  /** Next id of a street or square: they share one numbering. */
   nextStreetId(): number {
-    return nextId(this.streets);
+    return nextId(this.roads());
   }
 
   /** A straight street has 2 points; a curved one may have more. */
@@ -172,10 +235,11 @@ export class CityMap {
     return railway;
   }
 
-  /** Add a copy of the object with a new id; a street copy passes over no other street. */
+  /** Add a copy of the object with a new id; a street or square copy passes over nothing. */
   addCopy<K extends ObjectKind>(kind: K, obj: MapObjects[K]): MapObjects[K] {
     const items = this.items(kind);
-    const copy = { ...structuredClone(obj), id: nextId(items) };
+    const road = kind === "street" || kind === "square";
+    const copy = { ...structuredClone(obj), id: road ? this.nextStreetId() : nextId(items) };
     if ("over" in copy) copy.over = [];
     items.push(copy);
     return copy;
@@ -211,17 +275,40 @@ export class CityMap {
     return district;
   }
 
+  /** points: see SHAPE_KINDS. */
+  addBuilding(shape: ShapeKind, points: Point[]): Building {
+    const id = nextId(this.buildings);
+    const building: Building = {
+      id, name: `Building #${id}`, shape, points, labelDx: 0, labelDy: 0, icon: null,
+    };
+    this.buildings.push(building);
+    return building;
+  }
+
+  /** points: see SHAPE_KINDS. Squares are numbered by name apart from streets. */
+  addSquare(shape: ShapeKind, points: Point[]): Square {
+    const number = this.squares.length + 1;
+    const square: Square = {
+      id: this.nextStreetId(), name: `Square #${number}`, shape, points,
+      labelDx: 0, labelDy: 0, type: "auto", over: [],
+    };
+    this.squares.push(square);
+    return square;
+  }
+
   delete(ref: ObjectRef): void {
     const { kind, id } = ref;
-    if (kind === "street") this.deleteStreet(id);
+    if (kind === "street" || kind === "square") this.deleteStreet(id);
     else if (kind === "landmark") this.landmarks = this.landmarks.filter((l) => l.id !== id);
     else if (kind === "park") this.parks = this.parks.filter((p) => p.id !== id);
+    else if (kind === "building") this.buildings = this.buildings.filter((b) => b.id !== id);
     else this.districts = this.districts.filter((d) => d.id !== id);
   }
 
-  /** Remove the street and the bridges other streets have over it. */
+  /** Remove the street or square and the bridges others have over it. */
   deleteStreet(id: number): void {
     this.streets = this.streets.filter((s) => s.id !== id);
-    for (const s of this.streets) s.over = s.over.filter((other) => other !== id);
+    this.squares = this.squares.filter((s) => s.id !== id);
+    for (const r of this.roads()) r.over = r.over.filter((other) => other !== id);
   }
 }

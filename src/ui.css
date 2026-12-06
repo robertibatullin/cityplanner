@@ -60,7 +60,9 @@ body {
 }
 
 .workspace polygon.park.selected,
-.workspace polygon.district.selected {
+.workspace polygon.district.selected,
+.workspace polygon.building.selected,
+.workspace polygon.square.selected {
   stroke: #1a5fb4;
   stroke-width: 3px;
   stroke-dasharray: 6 3;

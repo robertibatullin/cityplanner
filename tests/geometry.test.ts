@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
-  curvedLabelPlacement, curvePoints, findJunctions, junctionAreas, LABEL_GAP, labelAngle,
-  labelPlacement, offsetPolyline, type Point, polygonCenter, polylineOutside, projectOnStreet,
-  rotatePoint, segmentOutside, streetOutline, streetPieces, streetSides,
+  boundingBox, boxFromDiagonal, convexPieces, curvedLabelPlacement, curvePoints, findJunctions,
+  junctionAreas, LABEL_GAP, labelAngle, labelPlacement, offsetPolyline, type Point,
+  polygonCenter, polylineOutside, projectOnStreet, resizeBox, rotatePoint, segmentOutside,
+  shapeBox, shapeFits, shapeOutline, streetOutline, streetPieces, streetSides,
 } from "../src/geometry";
-import type { Street } from "../src/model";
+import type { Square, Street } from "../src/model";
 
 const FONT = 12;
 
@@ -220,5 +221,93 @@ describe("polygonCenter", () => {
 
   it("falls back to the vertex average for a polygon without area", () => {
     expectPoints([polygonCenter([[0, 0], [10, 0], [20, 0]])], [[10, 0]]);
+  });
+});
+
+describe("shapes of buildings and squares", () => {
+  const box = boxFromDiagonal([100, 60], [0, 0]); // 100 x 60
+
+  it("make an upright box of 2 opposite corners, in the order TL, TR, BR, BL", () => {
+    expect(box).toEqual([[0, 0], [100, 0], [100, 60], [0, 60]]);
+  });
+
+  it("fill their bounding box", () => {
+    for (const shape of ["rectangle", "ellipse", "capsule", "dshape"] as const) {
+      const [x1, y1, x2, y2] = boundingBox(shapeOutline(shape, box));
+      expect([x1, y1, x2, y2].map((v) => Math.round(v))).toEqual([0, 0, 100, 60]);
+    }
+  });
+
+  it("draw a capsule at least as wide as high, toward the second corner", () => {
+    expect(shapeBox("capsule", [100, 0], [60, 100]))
+      .toEqual([[0, 0], [100, 0], [100, 100], [0, 100]]);
+    expect(shapeBox("ellipse", [100, 0], [60, 100]))
+      .toEqual([[60, 0], [100, 0], [100, 100], [60, 100]]);
+    expect(shapeBox("dshape", [100, 0], [60, 100]))
+      .toEqual([[50, 0], [100, 0], [100, 100], [50, 100]]);
+    expect(shapeBox("dshape", [0, 0], [60, 100]))
+      .toEqual([[0, 0], [60, 0], [60, 100], [0, 100]]);
+    expect(shapeFits("dshape", [[0, 0], [40, 0], [40, 100], [0, 100]])).toBe(false);
+    expect(shapeFits("dshape", [[0, 0], [50, 0], [50, 100], [0, 100]])).toBe(true);
+    expect(shapeFits("capsule", [[0, 0], [40, 0], [40, 100], [0, 100]])).toBe(false);
+    expect(shapeFits("ellipse", [[0, 0], [40, 0], [40, 100], [0, 100]])).toBe(true);
+  });
+
+  it("round a capsule at its left and right sides, a D-shape at its right side only", () => {
+    const capsule = shapeOutline("capsule", box);
+    expect(capsule.some(([x, y]) => x === 0 && y === 0)).toBe(false);
+    expect(capsule.some(([x, y]) => Math.abs(x - 30) < 1e-9 && Math.abs(y) < 1e-9)).toBe(true);
+    const d = shapeOutline("dshape", box);
+    expect(d).toContainEqual([0, 0]);
+    expect(d).toContainEqual([0, 60]);
+    expect(d.some(([x, y]) => Math.abs(x - 100) < 1e-9 && Math.abs(y - 30) < 1e-9)).toBe(true);
+    expect(d.some(([x, y]) => x === 100 && y === 0)).toBe(false);
+  });
+
+  it("turn with their box", () => {
+    const turned = box.map((p) => rotatePoint(p, [50, 30], Math.PI / 2));
+    const [x1, y1, x2, y2] = boundingBox(shapeOutline("ellipse", turned));
+    expect([x1, y1, x2, y2].map((v) => Math.round(v))).toEqual([20, -20, 80, 80]);
+  });
+
+  it("are resized by a corner around the centre, not below the minimum", () => {
+    // The bottom right corner 10 right and 20 down: 20 wider, 40 higher.
+    expectPoints(resizeBox(box, 2, [10, 20], 10)!, [[-10, -20], [110, -20], [110, 80], [-10, 80]]);
+    // The top left corner the same way: smaller.
+    expectPoints(resizeBox(box, 0, [10, 20], 10)!, [[10, 20], [90, 20], [90, 40], [10, 40]]);
+    expect(resizeBox(box, 0, [10, 26], 10)).toBeNull(); // 8 high
+    expect(resizeBox(box, 0, [10, 40], 10)).toBeNull(); // past the centre
+  });
+
+  it("keep their direction when resized after a turn", () => {
+    const turned = box.map((p) => rotatePoint(p, [50, 30], Math.PI / 2));
+    // Turned clockwise: the old bottom right corner is now bottom left, at (20, 80).
+    expectPoints([turned[2]], [[20, 80]]);
+    const resized = resizeBox(turned, 2, [-10, 0], 10)!;
+    expectPoints(resized, [[90, -20], [90, 80], [10, 80], [10, -20]]);
+  });
+
+  it("are cut into convex pieces when concave", () => {
+    const square: Point[] = [[0, 0], [100, 0], [100, 100], [0, 100]];
+    expect(convexPieces(square)).toEqual([square]);
+    const ell: Point[] = [[0, 0], [100, 0], [100, 40], [40, 40], [40, 100], [0, 100]];
+    const pieces = convexPieces(ell);
+    expect(pieces).toHaveLength(4);
+    expect(pieces.every((p) => p.length === 3)).toBe(true);
+    const area = (p: Point[]) => Math.abs(p.reduce((s, [x, y], i) => {
+      const [nx, ny] = p[(i + 1) % p.length];
+      return s + x * ny - nx * y;
+    }, 0)) / 2;
+    expect(pieces.reduce((s, p) => s + area(p), 0)).toBeCloseTo(area(ell));
+  });
+
+  it("of a square meet streets like a street, only where the square is", () => {
+    const square: Square = {
+      id: 2, name: "Q", shape: "polygon", type: "auto", over: [], labelDx: 0, labelDy: 0,
+      points: [[0, 0], [100, 0], [100, 40], [40, 40], [40, 100], [0, 100]],
+    };
+    expect(junctionAreas(street(-50, 20, 150, 20), square)).toHaveLength(1);
+    expect(junctionAreas(street(70, 70, 150, 70), square)).toEqual([]); // in the notch
+    expect(findJunctions([street(-50, 20, 150, 20), square])).toHaveLength(1);
   });
 });

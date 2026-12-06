@@ -477,6 +477,182 @@ describe("Park and district", () => {
   });
 });
 
+describe("Building and square", () => {
+  it("are drawn by 2 opposite corners in the chosen shape", () => {
+    editor.tool = "building";
+    editor.shapeKind = "ellipse";
+    editor.boxClick(100, 80);
+    expect(host.querySelector(".preview")).not.toBeNull();
+    editor.boxClick(105, 200); // too narrow: ignored
+    editor.boxClick(0, 0);
+    expect(editor.map.buildings[0]).toMatchObject({
+      shape: "ellipse", points: [[0, 0], [100, 0], [100, 80], [0, 80]],
+    });
+    expect(host.querySelector("polygon.building")).not.toBeNull();
+  });
+
+  it("are drawn as polygons vertex by vertex", () => {
+    editor.tool = "square";
+    editor.shapeKind = "polygon";
+    editor.polygonClick(0, 0);
+    editor.polygonClick(100, 0);
+    editor.polygonClick(50, 80);
+    editor.polygonClick(1, 1);
+    expect(editor.map.squares[0]).toMatchObject({ shape: "polygon", type: "auto" });
+    expect(editor.map.squares[0].points).toHaveLength(3);
+  });
+
+  it("box shapes are resized by a corner, moved by the centre, turned by the right button", () => {
+    editor.tool = "building";
+    editor.boxClick(0, 0);
+    editor.boxClick(100, 60);
+    editor.tool = "select";
+    editor.select({ kind: "building", id: 1 });
+    expect(host.querySelectorAll("circle.handle")).toHaveLength(5);
+    const ref = { kind: "building", id: 1 } as const;
+    expect(editor.moveControlPoint(ref, 2, [100, 60], [110, 80])).toBe(true);
+    expect(editor.map.buildings[0].points).toEqual([[-10, -20], [110, -20], [110, 80], [-10, 80]]);
+    expect(editor.moveControlPoint(ref, 2, [110, 80], [-50, 80])).toBe(false); // past the centre
+    editor.moveControlPoint(ref, 4, [50, 30], [60, 30]);
+    expect(editor.map.buildings[0].points[0]).toEqual([0, -20]);
+    expect(editor.rotateControlPoint(ref, 1, [120, -20], [120, 100])).toBe(true);
+  });
+
+  it("a building gets a landmark icon from its context menu, its label moved below", () => {
+    editor.tool = "building";
+    editor.boxClick(0, 0);
+    editor.boxClick(100, 60);
+    rightClick(host.querySelector("polygon.building")!);
+    expect(menuButtons().map((b) => b.textContent))
+      .toEqual(["Add landmark icon", "Monument", "Church", "Museum", "Theatre", "Delete building"]);
+    menuButtons()[2].click();
+    expect(editor.map.buildings[0]).toMatchObject({ icon: "Church", labelDy: 20 });
+    expect(host.querySelector('g.buildings path[data-building="1"]')).not.toBeNull();
+    rightClick(host.querySelector("polygon.building")!);
+    expect(menuButtons()[0].textContent).toBe("Landmark icon");
+    menuButtons()[1].click(); // None
+    expect(editor.map.buildings[0].icon).toBeNull();
+  });
+
+  it("a square is made pedestrian from its context menu", () => {
+    editor.tool = "square";
+    editor.boxClick(0, 0);
+    editor.boxClick(100, 60);
+    rightClick(host.querySelector("polygon.square")!);
+    expect(menuButtons().map((b) => b.textContent))
+      .toEqual(["Auto", "Pedestrian", "Delete square"]);
+    menuButtons()[1].click();
+    expect(editor.map.squares[0].type).toBe("pedestrian");
+    expect(host.querySelector("polygon.square")!.getAttribute("fill"))
+      .toBe(editor.map.style.pedestrianFill);
+  });
+
+  it("square junctions are chosen like street junctions", () => {
+    editor.tool = "square";
+    editor.boxClick(0, 0);
+    editor.boxClick(100, 100); // id 1
+    editor.tool = "street";
+    editor.streetClick(50, 50);
+    editor.streetClick(300, 50); // id 2
+    editor.tool = "railway";
+    editor.curveClick(80, -50);
+    editor.curveClick(80, 300);
+    editor.finishDrawing(); // id 3
+    editor.tool = "select";
+    const labels = () => menuButtons().map((b) => b.textContent);
+    rightClick(host.querySelector('.junction[data-a="2"][data-b="1"]')!);
+    expect(labels()).toEqual(
+      ["Crossing", "Bridge: Street #2 over Square #1", "Bridge: Square #1 over Street #2"]);
+    rightClick(host.querySelector('.junction[data-a="3"][data-b="1"]')!);
+    expect(labels()).toEqual(["Square above", "Railway above"]);
+  });
+
+  it("squares may not overlap: drawing and moving are refused with an alert", () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    editor.tool = "square";
+    editor.boxClick(0, 0);
+    editor.boxClick(100, 100);
+    editor.boxClick(50, 50);
+    editor.boxClick(200, 200);
+    expect(editor.map.squares).toHaveLength(1);
+    expect(alert).toHaveBeenCalledOnce();
+    expect(editor.canUndo).toBe(true); // the first square only
+    expect(editor.pending).toEqual([[50, 50]]); // another opposite corner may be clicked
+    editor.cancel();
+    editor.boxClick(150, 0);
+    editor.boxClick(250, 100);
+    expect(editor.map.squares).toHaveLength(2);
+
+    const ref = { kind: "square", id: 2 } as const;
+    expect(editor.moveControlPoint(ref, 4, [200, 50], [150, 50])).toBe(true); // edges touch
+    expect(editor.moveControlPoint(ref, 4, [150, 50], [140, 50])).toBe(false);
+    expect(editor.moveControlPoint(ref, 0, [100, 0], [90, 0])).toBe(false);
+    expect(editor.map.squares[1].points[0]).toEqual([100, 0]);
+
+    expect(alert).toHaveBeenCalledOnce(); // no drag: the drag end alerts
+  });
+
+  it("buildings may not overlap buildings either, but may overlap squares", () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    editor.tool = "building";
+    editor.boxClick(0, 0);
+    editor.boxClick(100, 100);
+    editor.boxClick(50, 50);
+    editor.boxClick(200, 200);
+    expect(editor.map.buildings).toHaveLength(1);
+    expect(alert).toHaveBeenCalledWith("Buildings cannot overlap.");
+    editor.cancel();
+    editor.tool = "square";
+    editor.boxClick(50, 50);
+    editor.boxClick(200, 200);
+    expect(editor.map.squares).toHaveLength(1);
+    expect(editor.rotateControlPoint({ kind: "building", id: 1 }, 1, [100, 0], [100, 100]))
+      .toBe(true); // a square: no matter
+  });
+
+  it("copies of buildings and squares are pasted at the nearest free place", () => {
+    editor.tool = "building";
+    editor.boxClick(0, 0);
+    editor.boxClick(100, 100);
+    editor.boxClick(100, 0);
+    editor.boxClick(200, 100); // id 2, right of building 1
+    editor.tool = "select";
+    editor.select({ kind: "building", id: 1 });
+    editor.copy();
+    editor.paste();
+    const [[x, y]] = editor.map.buildings[2].points;
+    // The nearest free place to (20, 20) is (20, 100), below building 1: found
+    // to the step of the search.
+    expect(Math.hypot(x - 20, y - 20)).toBeGreaterThanOrEqual(80);
+    expect(Math.hypot(x - 20, y - 20)).toBeLessThanOrEqual(85);
+    expect(y).toBeGreaterThanOrEqual(100);
+    expect(editor.selection).toEqual({ kind: "building", id: 3 });
+    editor.undo();
+    expect(editor.map.buildings).toHaveLength(2);
+  });
+
+  it("a capsule is drawn at least as wide as high, and kept so", () => {
+    editor.tool = "square";
+    editor.shapeKind = "capsule";
+    editor.boxClick(100, 0);
+    editor.boxClick(60, 100); // 40 wide, 100 high: widened to the left
+    expect(editor.map.squares[0].points).toEqual([[0, 0], [100, 0], [100, 100], [0, 100]]);
+    const ref = { kind: "square", id: 1 } as const;
+    expect(editor.moveControlPoint(ref, 2, [100, 100], [90, 100])).toBe(false);
+    expect(editor.moveControlPoint(ref, 2, [100, 100], [110, 100])).toBe(true);
+  });
+
+  it("a building's landmark icon stays upright when the building turns", () => {
+    editor.tool = "building";
+    editor.boxClick(0, 0);
+    editor.boxClick(100, 60);
+    editor.setBuildingIcon(editor.map.buildings[0], "Church");
+    editor.rotateControlPoint({ kind: "building", id: 1 }, 1, [100, 0], [100, 100]);
+    const icon = host.querySelector('g.buildings path[data-building="1"]')!;
+    expect(icon.getAttribute("transform")).toBe("translate(50 30)");
+  });
+});
+
 describe("Map style", () => {
   it("is changed and undone like any other change", () => {
     drawStreet();

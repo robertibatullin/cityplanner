@@ -36,6 +36,41 @@ describe("CityMap", () => {
     expect(b.over).toEqual([]);
   });
 
+  it("numbers squares with streets, names buildings and squares apart", () => {
+    const m = new CityMap();
+    const box: [number, number][] = [[0, 0], [10, 0], [10, 10], [0, 10]];
+    m.addStreet([[0, 0], [100, 0]]);
+    const q = m.addSquare("ellipse", box);
+    const b = m.addBuilding("rectangle", box);
+    expect([q.id, q.name, q.type]).toEqual([2, "Square #1", "auto"]);
+    expect([b.id, b.name, b.icon]).toEqual([1, "Building #1", null]);
+    expect(m.addStreet([[0, 50], [100, 50]]).id).toBe(3);
+    expect(m.getRoad(2)).toBe(q);
+    expect(m.addCopy("square", q).id).toBe(4);
+  });
+
+  it("deletes a square and the bridges over it, and a street under a square", () => {
+    const m = new CityMap();
+    const s = m.addStreet([[0, 0], [100, 0]]);
+    const q = m.addSquare("rectangle", [[0, 0], [10, 0], [10, 10], [0, 10]]);
+    s.over = [q.id];
+    m.delete({ kind: "square", id: q.id });
+    expect([m.squares, s.over]).toEqual([[], []]);
+    const q2 = m.addSquare("rectangle", [[0, 0], [10, 0], [10, 10], [0, 10]]);
+    q2.over = [s.id];
+    m.delete({ kind: "street", id: s.id });
+    expect(q2.over).toEqual([]);
+  });
+
+  it("puts a square over a railway by default, meets a street by a crossing", () => {
+    const m = new CityMap();
+    const q = m.addSquare("rectangle", [[0, 0], [10, 0], [10, 10], [0, 10]]);
+    const rail = m.addRailway([[0, 0], [100, 0]]);
+    const s = m.addStreet([[0, 0], [100, 50]]);
+    expect(upperStreet(q, rail)).toBe(q.id);
+    expect(upperStreet(q, s)).toBeNull();
+  });
+
   it("names landmarks per kind, places their labels below them", () => {
     const m = new CityMap();
     m.addLandmark("Church", 0, 0);
