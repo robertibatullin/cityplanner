@@ -2,7 +2,9 @@
 
 import { fitSea, fringeCourse, type Point, shoreRuns } from "./geometry";
 import {
-  type Basin, BASIN_SHAPES, type BasinShape, type Building, CityMap, DEFAULT_MAP_HEIGHT,
+  type Basin, BASIN_SHAPES, type BasinShape, type Building, type Castle, CASTLE_SHAPES,
+  CASTLE_TOWERS, type CastleShape, type CastleTowers, CityMap,
+  DEFAULT_MAP_HEIGHT,
   DEFAULT_MAP_WIDTH, type District, type Fringe, FRINGE_TYPES, type FringeType, type Grid,
   GRID_TYPES, type GridType, innerIndexes, isBoxShape,
   isWater, LANDMARK_KINDS, type Landmark, type LandmarkKind, type Park, type Sea, SHAPE_KINDS,
@@ -55,6 +57,7 @@ export function parseMap(text: string): CityMap {
   map.parks = all("polygon.park").map((el) => parseArea(el, "park"));
   map.districts = all("polygon.district").map(parseDistrict);
   map.buildings = all("polygon.building").map(parseBuilding);
+  map.castles = all("polygon.castle").map(parseCastle);
   map.squares = all("polygon.square").map(parseSquare).sort((a, b) => a.id - b.id);
   map.basins = all("polygon.basin").map(parseBasin).sort((a, b) => a.id - b.id);
   map.seas = all("polygon.sea").map(parseSea).sort((a, b) => a.id - b.id);
@@ -106,6 +109,7 @@ function parseGrid(el: Element): Grid {
     width: requiredNumber(el, "data-width"),
     randomness: requiredNumber(el, "data-randomness"),
     seed: requiredNumber(el, "data-seed"),
+    pedestrian: el.getAttribute("data-pedestrian") === "true",
     streets: parseIds(el, "data-streets"),
   };
 }
@@ -252,11 +256,19 @@ function parseBuilding(el: Element): Building {
   return { ...parseShaped<ShapeKind>(el, "building", SHAPE_KINDS), icon };
 }
 
+function parseCastle(el: Element): Castle {
+  const towers = el.getAttribute("data-towers") as CastleTowers;
+  if (!CASTLE_TOWERS.includes(towers)) malformed("data-towers", towers ?? "");
+  return { ...parseShaped<CastleShape>(el, "castle", CASTLE_SHAPES), towers };
+}
+
+/** Squares of older files have no lawn. */
 function parseSquare(el: Element): Square {
   const type = el.getAttribute("data-type") ?? "auto";
   if (type !== "auto" && type !== "pedestrian") malformed("data-type", type);
   return {
     ...parseShaped<ShapeKind>(el, "square", SHAPE_KINDS), type, over: parseIds(el, "data-over"),
+    lawn: el.getAttribute("data-lawn") === "true",
   };
 }
 

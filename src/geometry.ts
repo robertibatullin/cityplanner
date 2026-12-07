@@ -11,8 +11,8 @@
  */
 
 import {
-  type BasinShape, type Fringe, type Grid, innerIndexes, isWater, pairKey, type Park, type Road,
-  roadKind, type Sea, type ShoreEnd, type Street, type Way,
+  type BasinShape, type Castle, type Fringe, type Grid, innerIndexes, isBoxShape, isWater, pairKey,
+  type Park, type Road, roadKind, type Sea, type ShoreEnd, type Street, type Way,
 } from "./model";
 
 export type Point = [number, number];
@@ -532,6 +532,162 @@ export function shapeOutline(shape: BasinShape, points: Point[]): Point[] {
   return out.filter((p, i) => dist(p, out[(i + 1) % out.length]) > 1e-9);
 }
 
+/**
+ * The outline of a square's lawn: its shape shrunk by `inset` on each side (a
+ * box shape keeps its centre and direction, a polygon's sides move in
+ * parallel). Null if the shape is too small for it: a side of the box no
+ * longer than 2 × inset, or a side of the polygon vanishing or turning over.
+ */
+export function lawnOutline(shape: BasinShape, points: Point[], inset: number): Point[] | null {
+  if (isBoxShape(shape)) {
+    const { c, u, hw, hh } = boxFrame(points);
+    if (hw <= inset || hh <= inset) return null;
+    return shapeOutline(shape, boxCorners(c, u, hw - inset, hh - inset));
+  }
+  const n = points.length;
+  const o = orientation(points);
+  const inward = (a: Point, b: Point): Point => {
+    const d = dist(a, b) || 1;
+    return [-o * (b[1] - a[1]) / d, o * (b[0] - a[0]) / d];
+  };
+  const out: Point[] = [];
+  for (let i = 0; i < n; i++) {
+    const [a, p, b] = [points[(i + n - 1) % n], points[i], points[(i + 1) % n]];
+    const [n1, n2] = [inward(a, p), inward(p, b)];
+    const k = 1 + n1[0] * n2[0] + n1[1] * n2[1];
+    if (k < 1e-6) return null; // a corner turning back on itself
+    out.push([p[0] + ((n1[0] + n2[0]) * inset) / k, p[1] + ((n1[1] + n2[1]) * inset) / k]);
+  }
+  const turned = out.some((q, i) => {
+    const [p, r] = [points[i], points[(i + 1) % n]];
+    const s = out[(i + 1) % n];
+    return (s[0] - q[0]) * (r[0] - p[0]) + (s[1] - q[1]) * (r[1] - p[1]) <= 1e-9;
+  });
+  return turned ? null : out;
+}
+
+// ---------- castles ----------
+
+/**
+ * Width of a castle's bastion, or diameter of its round tower, per average
+ * length of the two walls at its corner.
+ */
+export const CASTLE_TOWER_SIZE = 1 / 3;
+/**
+ * How far a castle's towers stand out, in tower widths: a bastion's faces
+ * from the walls, a round tower's centre from its corner.
+ */
+export const CASTLE_TOWER_OFFSET = 0.25;
+
+/**
+ * A corner of a polygon, between walls from a to p and from p to b: its
+ * tower's width (see CASTLE_TOWER_SIZE) and how far the tower stands out;
+ * the outward normals of the walls, and the direction out along its bisector.
+ */
+interface Corner {
+  p: Point; a: Point; b: Point; size: number; out: number; n1: Point; n2: Point; dir: Point;
+}
+
+function corners(pts: Point[]): Corner[] {
+  const n = pts.length;
+  const o = orientation(pts);
+  const outward = (a: Point, b: Point): Point => {
+    const d = dist(a, b) || 1;
+    return [o * (b[1] - a[1]) / d, -o * (b[0] - a[0]) / d];
+  };
+  return pts.map((p, i) => {
+    const [a, b] = [pts[(i + n - 1) % n], pts[(i + 1) % n]];
+    const size = (CASTLE_TOWER_SIZE * (dist(a, p) + dist(p, b))) / 2;
+    const [n1, n2] = [outward(a, p), outward(p, b)];
+    const len = Math.hypot(n1[0] + n2[0], n1[1] + n2[1]);
+    // A corner turning back on itself points along its wall.
+    const dir: Point = len > 1e-9 ? [(n1[0] + n2[0]) / len, (n1[1] + n2[1]) / len]
+      : [(p[0] - a[0]) / (dist(a, p) || 1), (p[1] - a[1]) / (dist(a, p) || 1)];
+    return { p, a, b, size, out: CASTLE_TOWER_OFFSET * size, n1, n2, dir };
+  });
+}
+
+/**
+ * The polygon with a bastion at each corner: the corner pushed out, keeping
+ * its shape. Its faces run parallel to the two walls, CASTLE_TOWER_OFFSET
+ * tower widths out from them, meeting in a point at the corner's angle; each
+ * face is a tower width long (at most half its wall), and a flank runs back
+ * from its end straight to the wall. Bastions meeting halfway along a wall
+ * join into one face, stepped if they stand out unequally.
+ */
+export function bastionOutline(points: Point[]): Point[] {
+  const ring = corners(points).flatMap(({ p, a, b, size, out, n1, n2, dir }): Point[] => {
+    // The end of a face along the wall from p to q, and where its flank meets the wall.
+    const face = (q: Point, normal: Point): [Point, Point] => {
+      const len = Math.min(size, dist(p, q) / 2);
+      const d = dist(p, q) || 1;
+      const [x, y]: Point = [p[0] + ((q[0] - p[0]) * len) / d, p[1] + ((q[1] - p[1]) * len) / d];
+      return [[x, y], [x + normal[0] * out, y + normal[1] * out]];
+    };
+    const [wallA, faceA] = face(a, n1);
+    const [wallB, faceB] = face(b, n2);
+    // The faces meet where the walls moved out meet; a corner turning back on itself: ahead.
+    const k = 1 + n1[0] * n2[0] + n1[1] * n2[1];
+    const tip: Point = k > 1e-6
+      ? [p[0] + ((n1[0] + n2[0]) * out) / k, p[1] + ((n1[1] + n2[1]) * out) / k]
+      : [p[0] + dir[0] * out, p[1] + dir[1] * out];
+    return [wallA, faceA, tip, faceB, wallB];
+  });
+  return withoutStraightCorners(ring);
+}
+
+/**
+ * The polygon without its corners of no turn: vertices on a straight line
+ * between their neighbours, doubled vertices, and spikes going back the way
+ * they came.
+ */
+function withoutStraightCorners(poly: Point[]): Point[] {
+  const pts = poly.slice();
+  for (let i = 0; pts.length > 3 && i < pts.length;) {
+    const n = pts.length;
+    const [a, b, c] = [pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]];
+    const [ab, bc] = [dist(a, b), dist(b, c)];
+    const turn = cross(b[0] - a[0], b[1] - a[1], c[0] - b[0], c[1] - b[1]);
+    if (ab < 1e-6 || bc < 1e-6 || Math.abs(turn) <= 1e-9 * ab * bc) {
+      pts.splice(i, 1);
+      i = 0; // its neighbours may have become straight
+    } else {
+      i++;
+    }
+  }
+  return pts;
+}
+
+/**
+ * The polygons a castle is made of: its own, then, if it has round towers, a
+ * tower per corner (a bastion castle has its bastions in its polygon: see
+ * bastionOutline). A round tower is CASTLE_TOWER_SIZE of the average length
+ * of the two walls at its corner wide, its centre CASTLE_TOWER_OFFSET tower
+ * widths out from the corner along the corner's bisector.
+ */
+export function castleParts(c: Pick<Castle, "points" | "towers">): Point[][] {
+  if (c.towers === "bastion") return [c.points];
+  const towers = corners(c.points).map(({ p, size, out, dir }): Point[] => {
+    const centre: Point = [p[0] + out * dir[0], p[1] + out * dir[1]];
+    const r = size / 2;
+    return Array.from({ length: 4 * QUARTER_SEGMENTS }, (_, k): Point => {
+      const t = (k * Math.PI) / (2 * QUARTER_SEGMENTS);
+      return [centre[0] + r * Math.cos(t), centre[1] + r * Math.sin(t)];
+    });
+  });
+  return [c.points, ...towers];
+}
+
+/**
+ * A castle's walls: the outlines of its parts (see castleParts) where no
+ * other part covers them.
+ */
+export function castleWalls(parts: Point[][]): Point[][] {
+  const pieces = parts.map(convexPieces);
+  return parts.flatMap((part, i) => polylineOutside([...part, part[0]],
+    pieces.filter((_, j) => j !== i).flat()));
+}
+
 function isConvex(poly: Point[]): boolean {
   const n = poly.length;
   let sign = 0;
@@ -764,9 +920,12 @@ function segmentInside([p, q]: [Point, Point], poly: Point[]): [number, number] 
   return tIn < tOut ? [tIn, tOut] : null;
 }
 
+/** Parts of segments shorter than this (map px) are dropped: they would show as dots. */
+const MIN_PART_LENGTH = 1e-3;
+
 /**
  * Parts of segment p-q lying outside all the given convex polygons, or, if
- * inside is true, inside any of them.
+ * inside is true, inside any of them; none shorter than MIN_PART_LENGTH.
  */
 export function segmentOutside(
   seg: [Point, Point], polys: Point[][], inside = false,
@@ -788,7 +947,9 @@ export function segmentOutside(
     t = Math.max(t, tOut);
   }
   if (t < 1) outside.push([t, 1]);
-  return (inside ? within : outside).map(([u, v]) => [at(u), at(v)]);
+  const length = dist(p, q);
+  return (inside ? within : outside).filter(([u, v]) => (v - u) * length >= MIN_PART_LENGTH)
+    .map(([u, v]) => [at(u), at(v)]);
 }
 
 /**

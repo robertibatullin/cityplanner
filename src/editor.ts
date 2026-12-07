@@ -2,18 +2,19 @@
 
 import { type MenuItem, showContextMenu } from "./contextMenu";
 import {
-  areaCenter, boundingBox, boxesOverlap, closedCurvePoints, convexPieces, curvePoints,
+  areaCenter, bastionOutline, boundingBox, boxesOverlap, castleParts, closedCurvePoints, convexPieces, curvePoints,
   edgeCorners, edgeDistance, findJunctions, fitSea, fringeCourse, fringeLabelLine, fringeLayout,
   fringeShores,
   gridAnchor, gridFrame, gridStreets,
   type Junction, junctionKey, nearestEdgePoint, pathLength, type Point, pointInPolygon,
   polygonCenter,
   pointOnPath, projectOnPath, projectOnStreet, resizeBox, roadSides, rotatePoint, seaOutline,
-  shapeBox, shapeFits, shapeOutline, sharedAreas, type ShoreRun, shorePoint, streetCenter,
-  wetPairs, joinLines,
+  lawnOutline, shapeBox, shapeFits, shapeOutline, sharedAreas, type ShoreRun, shorePoint,
+  streetCenter, wetPairs, joinLines,
 } from "./geometry";
 import {
-  type Basin, type BasinShape, type Building, CityMap, type District, fixedJunction, type Fringe,
+  type Basin, type BasinShape, type Building, type Castle, type CastleShape, type CastleTowers,
+  CityMap, type District, fixedJunction, type Fringe,
   type FringeType,
   type Grid, type GridType, innerIndexes, isBoxShape, isWater,
   LANDMARK_KINDS, LANDMARK_LABEL_OFFSET, LANDMARK_LABEL_RANGE, type LandmarkKind, type Layers,
@@ -33,7 +34,7 @@ import { DISTRICT_COLORS, type MapStyle } from "./style";
 export type Tool =
   | "select" | "street" | "polyline" | "curve" | "ring" | "railway" | "landmark" | "park"
   | "district"
-  | "building" | "square" | "waterway" | "basin" | "sea" | "fringe" | "grid";
+  | "building" | "castle" | "square" | "waterway" | "basin" | "sea" | "fringe" | "grid";
 
 /** A point of a shoreline, as a shoreline end and on the map. */
 interface ShorePoint {
@@ -41,13 +42,22 @@ interface ShorePoint {
   point: Point;
 }
 
-/** Buildings may not overlap buildings, nor squares squares. */
+/** Buildings may not overlap buildings, nor castles castles, nor squares squares. */
 export const CLASH_MESSAGES = {
-  building: "Buildings cannot overlap.", square: "Squares cannot overlap.",
+  building: "Buildings cannot overlap.", castle: "Castles cannot overlap.",
+  square: "Squares cannot overlap.",
 } as const;
 type Shaped = keyof typeof CLASH_MESSAGES;
-/** Step of the search for a free place for a pasted building or square, map px. */
+/** A building, castle or square, as far as its overlapping others goes. */
+type ShapedLike = Pick<Building | Square, "shape" | "points">
+  | Pick<Castle, "shape" | "points" | "towers">;
+/** Step of the search for a free place for a pasted building, castle or square, map px. */
 const PLACE_STEP = 5;
+
+/** The polygons of a building or square (its outline), or of a castle with its towers. */
+function shapedParts(o: ShapedLike): Point[][] {
+  return "towers" in o ? castleParts(o) : [shapeOutline(o.shape, o.points)];
+}
 
 export type Selection =
   | ObjectRef
@@ -85,8 +95,7 @@ const MAX_LISTED_WAYS = 5;
 /** Most streets of a grid in one direction, radii or rings. */
 const MAX_GRID_STREETS = 50;
 /** Largest block size of an irregular grid. */
-const MAX_GRID_BLOCK = 2000;
-/** Most the view zooms in: times the normal size. */
+const MAX_GRID_BLOCK = 2000;/** Most the view zooms in: times the normal size. */
 export const MAX_ZOOM = 10;
 /** Each zoom in or out step scales the view by this. */
 export const ZOOM_STEP = 1.25;
@@ -125,6 +134,8 @@ export class Editor {
    * chosen for basins only.
    */
   shapeKind: BasinShape = "rectangle";
+  /** What the castle tool puts at the corners. */
+  castleTowers: CastleTowers = "bastion";
   /** Kind of waterway the waterway tool draws. */
   waterwayType: WaterwayType = "river";
   /** Type of fringe the fringe tool draws. */
@@ -277,7 +288,7 @@ export class Editor {
     // Zooming out, a shape is hidden once it shrinks below MIN_SHOWN_SIZE; one that small
     // at normal size shows until then.
     const shown = (size: number) => size * zoom >= Math.min(MIN_SHOWN_SIZE, size);
-    const areaShown = (a: Park | Sea | Building | Square | Basin) => {
+    const areaShown = (a: Park | Sea | Building | Castle | Square | Basin) => {
       const outline = "corners" in a ? seaOutline(a)
         : "shape" in a ? shapeOutline(a.shape, a.points) : a.points;
       const [x1, y1, x2, y2] = boundingBox(outline);
@@ -290,6 +301,7 @@ export class Editor {
     view.parks = map.parks.filter(areaShown);
     view.districts = map.districts.filter(areaShown);
     view.buildings = map.buildings.filter(areaShown);
+    view.castles = map.castles.filter(areaShown);
     view.squares = map.squares.filter(areaShown);
     view.basins = map.basins.filter(areaShown);
     view.seas = map.seas.filter(areaShown);
@@ -341,10 +353,10 @@ export class Editor {
 
   private get drawsShape(): boolean {
     const tool = this.currentTool;
-    return tool === "building" || tool === "square" || tool === "basin";
+    return tool === "building" || tool === "castle" || tool === "square" || tool === "basin";
   }
 
-  /** The tool draws a box shape by 2 corners: a ring, or a building, square or basin. */
+  /** The tool draws a box shape by 2 corners: a ring, or a building, castle, square or basin. */
   private get drawsBox(): boolean {
     return this.currentTool === "ring" || (this.drawsShape && isBoxShape(this.shapeKind));
   }
@@ -621,19 +633,30 @@ export class Editor {
   }
 
   /**
-   * Add a building, square or basin of the current shape; a building or
-   * square overlapping another of its kind is refused. Basins may overlap.
+   * Add a building, castle, square or basin of the current shape; one
+   * overlapping another of its kind is refused, except a basin: basins may
+   * overlap. A castle with bastions is made a polygon with its bastions (see
+   * geometry.bastionOutline).
    */
   private addShape(points: Point[]): void {
     const tool = this.currentTool;
-    // Buildings and squares are offered no curved polygon, so their shape is a ShapeKind.
+    // Only basins are offered a curved polygon, only castles their towers.
     const shape = this.shapeKind as ShapeKind;
-    if ((tool === "building" || tool === "square") && this.overlapTest(tool)(shape, points)) {
-      window.alert(CLASH_MESSAGES[tool]);
-      return;
+    const bastions = this.castleTowers === "bastion";
+    const castle = {
+      shape: bastions ? "polygon" : shape as CastleShape,
+      points: bastions ? bastionOutline(points) : points,
+      towers: this.castleTowers,
+    };
+    if (tool === "building" || tool === "castle" || tool === "square") {
+      if (this.overlapTest(tool)(tool === "castle" ? castle : { shape, points })) {
+        window.alert(CLASH_MESSAGES[tool]);
+        return;
+      }
     }
     this.saveUndo();
     if (tool === "building") this.map.addBuilding(shape, points);
+    else if (tool === "castle") this.map.addCastle(castle.shape, castle.towers, castle.points);
     else if (tool === "square") this.map.addSquare(shape, points);
     else this.map.addBasin(this.shapeKind, points);
     this.pending = [];
@@ -641,30 +664,28 @@ export class Editor {
   }
 
   /**
-   * A test whether a building or square of a shape and points would overlap
-   * one of its kind other than `id`. Prepared once, for many tests.
+   * A test whether a building, castle or square would overlap one of its
+   * kind other than `id`. Prepared once, for many tests.
    */
-  private overlapTest(kind: Shaped, id?: number): (shape: BasinShape, points: Point[]) => boolean {
-    const others = this.map.items(kind).filter((o) => o.id !== id).map((o) => {
-      const outline = shapeOutline(o.shape, o.points);
-      return { box: boundingBox(outline), pieces: convexPieces(outline) };
-    });
-    return (shape, points) => {
-      const outline = shapeOutline(shape, points);
-      const box = boundingBox(outline);
-      const near = others.filter((o) => boxesOverlap(o.box, box));
-      if (near.length === 0) return false;
-      const pieces = convexPieces(outline);
-      return near.some((o) => sharedAreas(pieces, o.pieces).length > 0);
+  private overlapTest(kind: Shaped, id?: number): (obj: ShapedLike) => boolean {
+    const measure = (o: ShapedLike) => {
+      const parts = shapedParts(o);
+      return { box: boundingBox(parts.flat()), pieces: parts.flatMap(convexPieces) };
+    };
+    const others = this.map.items(kind).filter((o) => o.id !== id).map(measure);
+    return (obj) => {
+      const { box, pieces } = measure(obj);
+      return others.some((o) => boxesOverlap(o.box, box)
+        && sharedAreas(pieces, o.pieces).length > 0);
     };
   }
 
   /**
-   * The move nearest to `want` that puts a building or square of the shape
-   * and points where it overlaps none of its kind: searched on rings around
-   * `want`, PLACE_STEP apart.
+   * The move nearest to `want` that puts a building, castle or square where
+   * it overlaps none of its kind: searched on rings around `want`,
+   * PLACE_STEP apart.
    */
-  private freeMove(kind: Shaped, shape: ShapeKind, points: Point[], want: Point): Point {
+  private freeMove(kind: Shaped, obj: ShapedLike, want: Point): Point {
     const overlaps = this.overlapTest(kind);
     const limit = Math.hypot(this.map.width, this.map.height);
     for (let r = 0; r <= limit; r += PLACE_STEP) {
@@ -672,8 +693,8 @@ export class Editor {
       for (let k = 0; k < n; k++) {
         const a = (2 * Math.PI * k) / n;
         const move: Point = [want[0] + r * Math.cos(a), want[1] + r * Math.sin(a)];
-        const moved = points.map(([x, y]): Point => [x + move[0], y + move[1]]);
-        if (!overlaps(shape, moved)) return move;
+        const points = obj.points.map(([x, y]): Point => [x + move[0], y + move[1]]);
+        if (!overlaps({ ...obj, points })) return move;
       }
     }
     return want;
@@ -865,7 +886,7 @@ export class Editor {
    * Points an object is dragged by. A street has its control points (ends of
    * a straight one, box corners of a ring) and centre, a park or district its
    * vertices and centre, a
-   * building, square or basin its vertices or box corners and centre, a sea
+   * building, castle, square or basin its vertices or box corners and centre, a sea
    * its shoreline's control points and centre, a landmark its position. The
    * last point moves the whole object; the others reshape it, or rotate it
    * around the last one. A fringe has only its ends, on its shoreline. A
@@ -902,8 +923,8 @@ export class Editor {
    * shoreline, to the point nearest the mouse. Returns false if refused: a
    * street's control point may not come too close to the next one, a box
    * side may not get shorter than MIN_STREET_LENGTH nor a capsule or D-shape
-   * too narrow (see shapeFits), a building or square may not overlap another
-   * of its kind, a fringe may not get shorter than MIN_STREET_LENGTH, and a
+   * too narrow (see shapeFits), a building, castle or square may not overlap
+   * another of its kind, a fringe may not get shorter than MIN_STREET_LENGTH, and a
    * sea, bound to the canvas edge, does not move whole. A grid's anchor moves
    * its streets, not its polygon.
    */
@@ -978,15 +999,16 @@ export class Editor {
   }
 
   /**
-   * Unless the object is a building, square or basin that would not fit its
-   * shape, or a building or square that would overlap another of its kind,
-   * at these points.
+   * Unless the object is a building, castle, square or basin that would not
+   * fit its shape, or a building, castle or square that would overlap another
+   * of its kind, at these points.
    */
   private mayMove(ref: ObjectRef, points: Point[]): boolean {
-    if (ref.kind !== "building" && ref.kind !== "square" && ref.kind !== "basin") return true;
-    const { shape } = this.map.get(ref.kind, ref.id)!;
-    if (!shapeFits(shape, points)) return false;
-    if (ref.kind === "basin" || !this.overlapTest(ref.kind, ref.id)(shape, points)) return true;
+    if (ref.kind === "basin") return shapeFits(this.map.get("basin", ref.id)!.shape, points);
+    if (ref.kind !== "building" && ref.kind !== "castle" && ref.kind !== "square") return true;
+    const obj = this.map.get(ref.kind, ref.id)!;
+    if (!shapeFits(obj.shape, points)) return false;
+    if (!this.overlapTest(ref.kind, ref.id)({ ...obj, points })) return true;
     this.clashed = ref.kind;
     return false;
   }
@@ -996,7 +1018,7 @@ export class Editor {
    * angle the mouse travel from-to turns control point `index` by. A moved
    * area label turns with it. One step of a drag. Returns false if refused:
    * the centre does not rotate, nor does a landmark, a sea or a fringe, and
-   * a building or square may not overlap another of its kind. A building's
+   * a building, castle or square may not overlap another of its kind. A building's
    * landmark icon stays upright. A grid's anchor rotates its streets around
    * their origin, not its polygon.
    */
@@ -1148,7 +1170,8 @@ export class Editor {
 
   /**
    * A street grid's menu: its numbers of streets (an irregular grid: its block
-   * size and dead end fraction), the width of its streets, their randomness;
+   * size and dead end fraction), the width of its streets, whether they are
+   * pedestrian, their randomness;
    * Separate, which leaves its streets as streets of their own.
    */
   private gridMenu(g: Grid): MenuItem[] {
@@ -1166,6 +1189,10 @@ export class Editor {
     return [
       ...counts,
       { label: "Street width…", action: () => this.askStreetWidth(g) },
+      {
+        label: "Pedestrian", checked: g.pedestrian,
+        action: () => this.setGridPedestrian(g, !g.pedestrian),
+      },
       {
         label: "Randomness…",
         action: () => this.askGridNumber(g, "Randomness", g.randomness, 100, (n) => {
@@ -1207,9 +1234,18 @@ export class Editor {
     old.slice(places.length).forEach((s) => this.map.deleteStreet(s.id));
     g.streets = places.map((place, i) => {
       const s = old[i] ?? this.map.addStreet(place.points, place.controls);
-      Object.assign(s, place, { name: "" });
+      Object.assign(s, place, { name: "", type: g.pedestrian ? "pedestrian" : "auto" });
       return s.id;
     });
+  }
+
+  /** Make all the grid's streets pedestrian, or open to traffic. */
+  setGridPedestrian(g: Grid, pedestrian: boolean): void {
+    if (g.pedestrian === pedestrian) return;
+    this.saveUndo();
+    g.pedestrian = pedestrian;
+    this.fitGrid(g);
+    this.changed();
   }
 
   /** Remove the grid, leaving its streets as streets of their own. */
@@ -1363,13 +1399,25 @@ export class Editor {
     }
     const road = street ?? (ref.kind === "square" ? this.map.get("square", ref.id)! : null);
     if (road) {
-      const type = (label: string, t: SquareType): MenuItem => ({
-        label, checked: road.type === t, action: () => this.setStreetType(road, t),
-      });
-      const types = [type("Auto", "auto"), type("Pedestrian", "pedestrian")];
-      return street
-        ? [{ label: "Set width…", action: () => this.askStreetWidth(street) }, ...types, del]
-        : [...types, del];
+      // One toggle: a street or square is open to traffic unless pedestrian.
+      const pedestrian = road.type === "pedestrian";
+      const types: MenuItem[] = [{
+        label: "Pedestrian", checked: pedestrian,
+        action: () => this.setStreetType(road, pedestrian ? "auto" : "pedestrian"),
+      }];
+      if (street) {
+        return [{ label: "Set width…", action: () => this.askStreetWidth(street) }, ...types, del];
+      }
+      const q = road as Square;
+      const fits = lawnOutline(q.shape, q.points, this.map.style.streetWidth) !== null;
+      return [
+        ...types,
+        {
+          label: "Lawn", checked: q.lawn, disabled: !q.lawn && !fits,
+          action: () => this.setLawn(q, !q.lawn),
+        },
+        del,
+      ];
     }
     if (ref.kind === "building") {
       const b = this.map.get("building", ref.id)!;
@@ -1540,6 +1588,14 @@ export class Editor {
     this.changed();
   }
 
+  /** Draw the square with a lawn in its middle, or without. */
+  setLawn(square: Square, lawn: boolean): void {
+    if (square.lawn === lawn) return;
+    this.saveUndo();
+    square.lawn = lawn;
+    this.changed();
+  }
+
   setDistrictColor(district: District, color: number): void {
     this.saveUndo();
     district.color = color;
@@ -1605,16 +1661,15 @@ export class Editor {
   /**
    * Ctrl+V in select mode: add a copy of the object copied, label and name
    * unchanged, PASTE_OFFSET right and down of it, and select it. The next
-   * paste goes PASTE_OFFSET further. A building or square copy goes to the
+   * paste goes PASTE_OFFSET further. A building, castle or square copy goes to the
    * place nearest to that where it overlaps none of its kind.
    */
   paste(): void {
     const clip = this.clipboard;
     if (!this.canPaste || !clip) return;
     let move: Point = [PASTE_OFFSET, PASTE_OFFSET];
-    if (clip.kind === "building" || clip.kind === "square") {
-      const { shape, points } = clip.obj as Building | Square;
-      move = this.freeMove(clip.kind, shape, points, move);
+    if (clip.kind === "building" || clip.kind === "castle" || clip.kind === "square") {
+      move = this.freeMove(clip.kind, clip.obj as Building | Castle | Square, move);
     }
     this.saveUndo();
     const copy = this.map.addCopy(clip.kind, clip.obj);

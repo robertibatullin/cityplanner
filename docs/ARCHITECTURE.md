@@ -24,7 +24,7 @@ Dependencies run one way: `app` → `editor` → `render`/`svgio` → `geometry`
 
 ## Data flow
 
-- `CityMap` holds plain objects in lists per kind (`streets`, `squares`, `basins`, `seas`, `fringes`, `grids`, `parks`, `districts`, `buildings`, `landmarks`), plus `width`, `height` and `style`. Objects are plain data: no methods, no cached geometry. Everything drawn is recomputed from them.
+- `CityMap` holds plain objects in lists per kind (`streets`, `squares`, `basins`, `seas`, `fringes`, `grids`, `parks`, `districts`, `buildings`, `castles`, `landmarks`), plus `width`, `height` and `style`. Objects are plain data: no methods, no cached geometry. Everything drawn is recomputed from them.
 - After every change the editor calls `redraw()`. It renders the whole map anew (`renderMap`), adds editor-only shapes (junction hit areas, selection marks, handles, previews), and replaces the SVG in the page. There is no incremental update.
 - Undo keeps whole copies of the map (`CityMap.clone`): `saveUndo()` before a change. A drag is one undo step.
 - The file is the rendered SVG. Each object's main shape carries its model values in `data-*` attributes, and `parseMap` reads only those; the visible geometry is never parsed back. Every shape and label of an object carries `data-<kind>="<id>"`, which is how clicks find objects (`Editor.objectAt`).
@@ -53,7 +53,9 @@ A junction's ways are arranged in layers (`Layers`), and `validLayers` rejects i
 
 **Shorelines and fringes.** Water outlines merge where waters meet (`shoreRuns`). A fringe (quay or beach) follows the merged shoreline between two `ShoreEnd`s, but only along the water shorelines listed in its `via`. It runs with land on its right on screen. Side 0 of a waterway is offset along the normal (−dy, dx), so for a waterway drawn left to right it is the lower bank, on screen. `fringeLayout` computes the shoreline stretches and bands of all fringes; `render` and `editor` share it. A quay meets streets, railways and squares as a street does, independent of its water (default: a crossing). A quay counts as auto: a pedestrian way crossing it gets an auto-filled patch. A quay passes over other water than its own by a bridge.
 
-**Rendering layers**, bottom to top: land, districts, parks, water, fringes, street and square fills (pedestrian under auto), side lines, shorelines, railways, tunnel sides, buildings, landmarks, labels. Side lines are hidden where another way covers them (`hiders`). A way under water or under a quay has its fill cut out by an SVG mask (`cutMask`).
+**Rendering layers**, bottom to top: land, districts, parks, water, castles, fringes, street and square fills (pedestrian under auto; a square's lawn right over its fill), side lines, shorelines, railways, tunnel sides, buildings, landmarks, labels. Side lines are hidden where another way covers them (`hiders`); shorelines are hidden under castles too. A way under water or under a quay has its fill cut out by an SVG mask (`cutMask`).
+
+**Castles.** A castle is a rectangle or polygon with a bastion or round tower at each corner. Bastions are made part of the castle's polygon once, when it is drawn (`bastionOutline`): from then on it is a plain polygon, its bastions reshaped vertex by vertex. Round towers are generated at the corners whenever it is drawn (`castleParts`). It is drawn as the fills of all its parts in the land color, covering water, parks and districts, then its walls: the parts' outlines where no other part covers them (`castleWalls`). Castles may not overlap one another, towers included; buildings and squares share the same overlap test (`Editor.overlapTest`).
 
 **Street grids.** A grid is a polygon plus parameters. Its streets are real streets of the map, listed in `grid.streets`, and rebuilt by `Editor.fitGrid` whenever the grid changes. They keep their ids in order, so their junction settings survive. A click on a grid street selects the grid.
 

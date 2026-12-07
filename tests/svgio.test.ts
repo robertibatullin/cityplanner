@@ -41,7 +41,9 @@ describe("SVG file format", () => {
   it("round-trips street grids, their streets drawn as streets", () => {
     const m = new CityMap();
     const g = m.addGrid("radial", [[0, 0], [200, 0], [200, 200], [0, 200]]);
-    Object.assign(g, { dx: 5.5, dy: -3, angle: 30, counts: [4, 2], randomness: 40 });
+    Object.assign(g, {
+      dx: 5.5, dy: -3, angle: 30, counts: [4, 2], randomness: 40, pedestrian: true,
+    });
     g.streets = [m.addStreet([[0, 0], [100, 0]]).id];
 
     const loaded = parseMap(serializeMap(m));
@@ -62,6 +64,17 @@ describe("SVG file format", () => {
     expect(loaded.streets).toEqual(m.streets);
     expect(loaded.basins).toEqual(m.basins);
     expect(loaded.seas).toEqual(m.seas);
+  });
+
+  it("round-trips castles and squares' lawns", () => {
+    const m = new CityMap();
+    m.addCastle("rectangle", "round", [[0, 0], [120, 0], [120, 60], [0, 60]]);
+    m.addCastle("polygon", "bastion", [[300, 0], [400, 0], [410, 20], [350, 90]]);
+    m.addSquare("rectangle", [[500, 0], [600, 0], [600, 100], [500, 100]]).lawn = true;
+    m.addSquare("ellipse", [[500, 200], [600, 200], [600, 300], [500, 300]]);
+    const loaded = parseMap(serializeMap(m));
+    expect(loaded.castles).toEqual(m.castles);
+    expect(loaded.squares).toEqual(m.squares);
   });
 
   /** A fringe along the map's merged shorelines from a to b (see geometry.fringeCourse). */
@@ -338,7 +351,8 @@ describe("SVG file format", () => {
       const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
       const layers = Array.from(doc.documentElement.children)
         .map((el) => el.getAttribute("class"));
-      expect(layers).toEqual(["land", "districts", "parks", "water", "fringes", "fills", "sides",
+      expect(layers).toEqual(["land", "districts", "parks", "water", "castles", "fringes", "fills",
+        "sides",
         "shorelines", "railways", "tunnels", "buildings", "landmarks", "labels", "grids"]);
       const labels = Array.from(doc.querySelectorAll("text.label")).map((el) => el.textContent);
       expect(labels).toEqual(

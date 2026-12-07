@@ -2,8 +2,9 @@
  * Builds the SVG picture of a map. The same element tree is shown in the
  * editor and written to the file, so the screen and the file always match.
  *
- * Layers, bottom to top: land, districts, parks, water, fringes (quays and
- * beaches), street and square fills, street and square side lines,
+ * Layers, bottom to top: land, districts, parks, water, castles, fringes
+ * (quays and beaches), street and square fills (with squares' lawns), street
+ * and square side lines,
  * shorelines, railways, tunnels, buildings, landmarks, labels, street grids (not drawn: their
  * streets are drawn as streets). Streets and squares are split into fills and
  * side lines so that no fill covers another street's side lines. Pedestrian
@@ -12,8 +13,9 @@
  *
  * Water (waterways, basins and seas) is filled over districts and parks,
  * under all else; its outline is drawn as shorelines, where no other water,
- * nor a street, railway or square above it, covers it: the shorelines of water bodies that
- * meet merge into one. Where a street or railway goes in a tunnel under
+ * nor a street, railway or square above it, nor a castle, covers it: the shorelines of
+ * water bodies that meet merge into one. A castle is filled in the land color, covering
+ * water, districts and parks; streets pass over its walls (as gates). Where a street or railway goes in a tunnel under
  * water, it is not filled (a mask cuts the water out of its fill) and its
  * sides are drawn dashed.
  *
@@ -26,7 +28,7 @@
  * Each object's main shape holds its model values in data-* attributes (read
  * back by svgio.parseMap): <g class="street"> (railways and waterways too),
  * <g class="landmark">, <polygon class="park">, <polygon class="district">,
- * <polygon class="building">, <polygon class="square">,
+ * <polygon class="building">, <polygon class="castle">, <polygon class="square">,
  * <polygon class="basin">, <polygon class="sea">, <g class="fringe">, <polygon class="grid">.
  * Every shape and label of an object carries data-<kind> with the object's
  * id; the main shape comes first. The map style is kept in data-* attributes
@@ -34,21 +36,21 @@
  */
 
 import {
-  areaCenter, type Band, bandOutline, bandPieces, boundingBox, boxesOverlap,
-  type CurvedLabelPlacement,
+  areaCenter, type Band, bandOutline, bandPieces, boundingBox, boxesOverlap, castleParts,
+  castleWalls, convexPieces, type CurvedLabelPlacement,
   curvedLabelPlacement, findJunctions, fringeLabelLine, fringeLayout, isStraight, junctionAreas,
-  type QuayPieces, wetPairs,
+  lawnOutline, type QuayPieces, wetPairs,
   labelPlacement, pathLabelPlacement, type Point, polygonCenter, polylineOutside, roadOutline,
   roadPieces, roadSides, seaOutline, shapeOutline, sharedAreas, sharedParts, streetOutline, streetPath,
 } from "./geometry";
 import {
-  type Basin, type BasinShape, type Building, type CityMap, type District, type Fringe, type Grid,
+  type Basin, type BasinShape, type Building, type Castle, type CityMap, type District, type Fringe, type Grid,
   isSquare,
   isWater, type Landmark, type LandmarkKind, pairKey, type Park, type Road, roadKind, type Sea,
   type ShoreEnd, type Square, type SquareType, type Street, type UpperOf, upperStreet,
 } from "./model";
 import {
-  DISTRICT_COLORS, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING, DISTRICT_STROKE_WIDTH,
+  CASTLE_WALL_COLOR, CASTLE_WALL_WIDTH, DISTRICT_COLORS, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING, DISTRICT_STROKE_WIDTH,
   FONT_FAMILY, type MapStyle, RAILWAY_LINE_WIDTH, RAILWAY_TIE_LENGTH, RAILWAY_TIE_SPACING,
   RAILWAY_TIE_WIDTH, STREET_STROKE_WIDTH, TUNNEL_DASHES,
 } from "./style";
@@ -134,6 +136,7 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
   const water = svgEl(doc, "g", { class: "water" });
   const fringes = svgEl(doc, "g", { class: "fringes" });
   const parks = svgEl(doc, "g", { class: "parks" });
+  const castles = svgEl(doc, "g", { class: "castles" });
   const buildings = svgEl(doc, "g", { class: "buildings" });
   const fills = svgEl(doc, "g", { class: "fills" });
   const sides = svgEl(doc, "g", { class: "sides" });
@@ -164,6 +167,17 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
   for (const q of map.squares.filter((o) => o.name)) {
     labels.append(renderAreaLabel(doc, "square", q, st.fontSize, st.labelColor));
   }
+  for (const c of map.castles) {
+    const parts = castleParts(c);
+    castles.append(...renderCastle(doc, c, parts, st));
+    if (c.name) labels.append(renderAreaLabel(doc, "castle", c, st.fontSize, st.labelColor));
+    // Shorelines are hidden under castles.
+    const pieces = parts.flatMap(convexPieces);
+    const box = boundingBox(parts.flat());
+    for (const w of waters) {
+      if (boxesOverlap(box, boundingBox(roadOutline(w)))) hiders.get(w.id)!.push(...pieces);
+    }
+  }
   for (const w of waters) {
     water.append(renderWater(doc, w, st));
     shorelines.append(...renderRoadSides(doc, w, hiders.get(w.id)!, st));
@@ -184,6 +198,13 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
       (isSquare(r) ? fill : fill.lastElementChild!).setAttribute("mask", cutMask(doc, defs, r, cut));
     }
     fills.append(fill);
+    const lawn = isSquare(r) && r.lawn ? lawnOutline(r.shape, r.points, st.streetWidth) : null;
+    if (lawn) {
+      fills.append(svgEl(doc, "polygon", {
+        "data-square": String(r.id), points: pointsAttr(lawn), fill: st.parkFill,
+        stroke: st.streetStroke, "stroke-width": STREET_STROKE_WIDTH, "stroke-linejoin": "round",
+      }));
+    }
   }
   for (const patch of patches) {
     fills.append(svgEl(doc, "polygon", {
@@ -214,14 +235,14 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
   const grids = svgEl(doc, "g", { class: "grids" });
   grids.append(...map.grids.map((g) => renderGrid(doc, g)));
   if (defs.childElementCount > 0) svg.append(defs);
-  svg.append(districts, parks, water, fringes, fills, sides, shorelines, railways, tunnelSides,
+  svg.append(districts, parks, water, castles, fringes, fills, sides, shorelines, railways, tunnelSides,
     buildings, landmarks, labels, grids);
   return svg;
 }
 
 /** A street grid's main shape: its polygon, not drawn; its streets are drawn as streets. */
 function renderGrid(doc: Document, g: Grid): SVGPolygonElement {
-  return svgEl(doc, "polygon", {
+  const el = svgEl(doc, "polygon", {
     class: "grid",
     "data-grid": String(g.id),
     "data-type": g.type,
@@ -233,6 +254,8 @@ function renderGrid(doc: Document, g: Grid): SVGPolygonElement {
     "data-streets": g.streets.join(" "),
     points: pointsAttr(g.points), fill: "none", stroke: "none",
   });
+  if (g.pedestrian) el.setAttribute("data-pedestrian", "true");
+  return el;
 }
 
 /**
@@ -535,6 +558,7 @@ function renderRoadSides(
 function renderSquareFill(doc: Document, q: Square, st: MapStyle): SVGPolygonElement {
   const attrs = shapedAttrs("square", q);
   attrs["data-type"] = q.type;
+  if (q.lawn) attrs["data-lawn"] = "true";
   if (q.over.length > 0) attrs["data-over"] = q.over.join(" ");
   return svgEl(doc, "polygon", { ...attrs, fill: streetFill(q, st), stroke: "none" });
 }
@@ -556,6 +580,29 @@ function renderBuilding(doc: Document, b: Building, st: MapStyle): SVGElement[] 
     }));
   }
   return shapes;
+}
+
+/**
+ * A castle of the parts (see geometry.castleParts): its main shape, the fill
+ * of its own polygon, then the fills of its towers, all in the land color;
+ * then its walls (see geometry.castleWalls).
+ */
+function renderCastle(doc: Document, c: Castle, parts: Point[][], st: MapStyle): SVGElement[] {
+  const attrs = shapedAttrs("castle", c);
+  attrs["data-towers"] = c.towers;
+  const id = String(c.id);
+  const paint = { fill: st.landColor, stroke: "none" };
+  return [
+    svgEl(doc, "polygon", { ...attrs, ...paint }),
+    ...parts.slice(1).map((tower) => svgEl(doc, "polygon", {
+      "data-castle": id, points: pointsAttr(tower), ...paint,
+    })),
+    ...castleWalls(parts).map((wall) => svgEl(doc, "polyline", {
+      "data-castle": id, points: pointsAttr(wall), fill: "none",
+      stroke: CASTLE_WALL_COLOR, "stroke-width": CASTLE_WALL_WIDTH,
+      "stroke-linejoin": "round", "stroke-linecap": "round",
+    })),
+  ];
 }
 
 /**

@@ -54,6 +54,9 @@ export const RAILWAY_TIE_LENGTH = 7;
 export const RAILWAY_TIE_WIDTH = 1.5;
 export const RAILWAY_TIE_SPACING = 10;
 export const DISTRICT_STROKE_WIDTH = 2;
+/** Castle walls: thick black lines. */
+export const CASTLE_WALL_WIDTH = 3;
+export const CASTLE_WALL_COLOR = "#000000";
 /** Dashes of the sides of a street or railway in a tunnel under water. */
 export const TUNNEL_DASHES = "5 3";
 export const FONT_FAMILY = "Arial, sans-serif";

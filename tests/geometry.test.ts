@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  boundingBox, boxFromDiagonal, closedCurvePoints, convexPieces, curvedLabelPlacement,
+  bastionOutline, boundingBox, boxFromDiagonal, castleParts, castleWalls, closedCurvePoints, lawnOutline,
+  pathLength, convexPieces, curvedLabelPlacement,
   curvePoints, edgeCorners, findJunctions, fitSea, type Band, fringeBand, fringeBands, fringeCourse, fringeShores,
   junctionAreas,
   LABEL_GAP, labelAngle,
@@ -528,7 +529,7 @@ describe("shapes of buildings and squares", () => {
   it("of a square meet streets like a street, only where the square is", () => {
     const square: Square = {
       id: 2, name: "Q", shape: "polygon", type: "auto", over: [], labelDx: 0, labelDy: 0,
-      points: [[0, 0], [100, 0], [100, 40], [40, 40], [40, 100], [0, 100]],
+      lawn: false, points: [[0, 0], [100, 0], [100, 40], [40, 40], [40, 100], [0, 100]],
     };
     expect(junctionAreas(street(-50, 20, 150, 20), square)).toHaveLength(1);
     expect(junctionAreas(street(70, 70, 150, 70), square)).toEqual([]); // in the notch
@@ -721,5 +722,86 @@ describe("shoreline fringes", () => {
     }
     expect(depthAt(bandA, 450)).toBeCloseTo(20, 0);
     expect(depthAt(bandA, 420)).toBeLessThan(depthAt(bandA, 480));
+  });
+});
+
+describe("castle", () => {
+  const rect: Point[] = [[0, 0], [120, 0], [120, 60], [0, 60]];
+  // Walls 120 and 60 at each corner: towers 30 wide, standing 7.5 out.
+
+  it("has a bastion at each corner, part of its polygon: the corner pushed out", () => {
+    // Faces 7.5 out from the walls, 30 long, but at most half the 60 wall: there the
+    // bastions meet in one face.
+    const expected: Point[] = [[-7.5, -7.5], [30, -7.5], [30, 0], [90, 0], [90, -7.5],
+      [127.5, -7.5], [127.5, 67.5], [90, 67.5], [90, 60], [30, 60], [30, 67.5], [-7.5, 67.5]];
+    for (const points of [rect, rect.slice().reverse()]) { // drawn either way round
+      const outline = bastionOutline(points);
+      expect(outline).toHaveLength(expected.length);
+      for (const [x, y] of expected) {
+        expect(outline.some(([u, v]) => Math.hypot(u - x, v - y) < 1e-9)).toBe(true);
+      }
+    }
+    expect(castleParts({ points: rect, towers: "bastion" })).toEqual([rect]);
+  });
+
+  it("has bastions with faces parallel to the walls at any angle", () => {
+    const triangle: Point[] = [[0, 0], [300, 0], [150, 260]];
+    const [, faceA, tip, faceB] = bastionOutline(triangle);
+    const direction = ([x1, y1]: Point, [x2, y2]: Point) => Math.atan2(y2 - y1, x2 - x1);
+    expect(direction(tip, faceB)).toBeCloseTo(direction([0, 0], [300, 0]));
+    expect(direction(tip, faceA)).toBeCloseTo(direction([0, 0], [150, 260]));
+  });
+
+  it("has round towers, 30 wide, their centres 7.5 out from the corners", () => {
+    const parts = castleParts({ points: rect, towers: "round" });
+    expect(parts).toHaveLength(5);
+    const [x1, y1, x2, y2] = boundingBox(parts[3]); // at (120, 60)
+    expect((x1 + x2) / 2).toBeCloseTo(120 + 7.5 / Math.SQRT2);
+    expect((y1 + y2) / 2).toBeCloseTo(60 + 7.5 / Math.SQRT2);
+    expect(x2 - x1).toBeCloseTo(30);
+  });
+
+  it("is walled along its outline", () => {
+    // Bastions 40 wide, 10 out: faces of 50 and flanks of 10; 40 of each wall free.
+    const square: Point[] = [[0, 0], [120, 0], [120, 120], [0, 120]];
+    const walls = castleWalls(castleParts({ points: bastionOutline(square), towers: "bastion" }));
+    expect(walls.reduce((sum, w) => sum + pathLength(w), 0)).toBeCloseTo(4 * 120 + 4 * 40);
+  });
+
+  it.each(["bastion", "round"] as const)(
+    "has walls only on its outline, with %s towers, none of no length", (towers) => {
+      // Long and flat: sharp ends, a high obtuse top, nearly straight corners below.
+      const base: Point[] = [[0, 40], [100, 60], [250, 80], [330, 85], [160, 0]];
+      const points = towers === "bastion" ? bastionOutline(base) : base;
+      const parts = castleParts({ points, towers });
+      const inCastle = (p: Point) => parts.some((part) => pointInPolygon(p, part));
+      for (const wall of castleWalls(parts)) {
+        expect(pathLength(wall)).toBeGreaterThan(0.01);
+        wall.slice(1).forEach(([x2, y2], i) => {
+          const [x1, y1] = wall[i];
+          const len = Math.hypot(x2 - x1, y2 - y1);
+          const [mx, my] = [(x1 + x2) / 2, (y1 + y2) / 2];
+          const [nx, ny] = [(y1 - y2) / len * 0.01, (x2 - x1) / len * 0.01];
+          // The castle on one side of it, not on the other.
+          expect(inCastle([mx + nx, my + ny])).not.toBe(inCastle([mx - nx, my - ny]));
+        });
+      }
+    });
+});
+
+describe("lawn", () => {
+  it("of a box shape is the box shrunk on each side", () => {
+    const box = boxFromDiagonal([0, 0], [100, 60]);
+    expectPoints(lawnOutline("rectangle", box, 20)!, [[20, 20], [80, 20], [80, 40], [20, 40]]);
+    expect(lawnOutline("ellipse", box, 30)).toBeNull();
+  });
+
+  it("of a polygon has its sides moved in, unless one turns over", () => {
+    const l: Point[] = [[0, 0], [100, 0], [100, 40], [40, 40], [40, 100], [0, 100]];
+    expectPoints(lawnOutline("polygon", l, 10)!,
+      [[10, 10], [90, 10], [90, 30], [30, 30], [30, 90], [10, 90]]);
+    expectPoints(lawnOutline("polygon", l.slice().reverse(), 10)!,
+      [[10, 90], [30, 90], [30, 30], [90, 30], [90, 10], [10, 10]]);
+    expect(lawnOutline("polygon", l, 25)).toBeNull(); // the arms are 40 wide
   });
 });

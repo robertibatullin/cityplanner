@@ -72,7 +72,7 @@ describe("Editor", () => {
     expect(menuButtons()).toHaveLength(0);
     rightClick(host.querySelector("g.street polygon")!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Set width…", "Auto", "Pedestrian", "Delete street"]);
+      .toEqual(["Set width…", "Pedestrian", "Delete street"]);
   });
 
   it("does not make a street of a double click, e.g. on a street name", () => {
@@ -822,11 +822,15 @@ describe("Building and square", () => {
     editor.boxClick(100, 60);
     rightClick(host.querySelector("polygon.square")!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Auto", "Pedestrian", "Delete square"]);
-    menuButtons()[1].click();
+      .toEqual(["Pedestrian", "Lawn", "Delete square"]);
+    menuButtons()[0].click();
     expect(editor.map.squares[0].type).toBe("pedestrian");
     expect(host.querySelector("polygon.square")!.getAttribute("fill"))
       .toBe(editor.map.style.pedestrianFill);
+    rightClick(host.querySelector("polygon.square")!);
+    expect(menuButtons()[0].classList.contains("checked")).toBe(true);
+    menuButtons()[0].click(); // toggled back
+    expect(editor.map.squares[0].type).toBe("auto");
   });
 
   it("square junctions are arranged like street junctions", () => {
@@ -934,6 +938,85 @@ describe("Building and square", () => {
     editor.rotateControlPoint({ kind: "building", id: 1 }, 1, [100, 0], [100, 100]);
     const icon = host.querySelector('g.buildings path[data-building="1"]')!;
     expect(icon.getAttribute("transform")).toBe("translate(50 30)");
+  });
+});
+
+describe("Castle", () => {
+  function drawCastle(x: number, y: number): void {
+    editor.tool = "castle";
+    editor.boxClick(x, y);
+    editor.boxClick(x + 120, y + 60);
+  }
+
+  it("with round towers is drawn as a rectangle or a polygon, walled in black", () => {
+    editor.castleTowers = "round";
+    drawCastle(100, 100);
+    expect(editor.map.castles[0]).toMatchObject({
+      name: "Castle #1", shape: "rectangle", towers: "round", points: [[100, 100], [220, 100],
+        [220, 160], [100, 160]],
+    });
+    editor.shapeKind = "polygon";
+    [[400, 100], [500, 100], [450, 200]].forEach(([x, y]) => editor.polygonClick(x, y));
+    editor.finishDrawing();
+    expect(editor.map.castles[1]).toMatchObject({ shape: "polygon", towers: "round" });
+    // Its own polygon, 3 towers, and walls.
+    expect(host.querySelectorAll('g.castles polygon[data-castle="2"]')).toHaveLength(4);
+    expect(host.querySelector('g.castles polyline[data-castle="2"]')!.getAttribute("stroke"))
+      .toBe("#000000");
+  });
+
+  it("with bastions is made a polygon with them, its bastions reshaped by their vertices", () => {
+    drawCastle(0, 0);
+    const castle = editor.map.castles[0];
+    expect(castle).toMatchObject({ shape: "polygon", towers: "bastion" });
+    expect(castle.points).toHaveLength(12); // see geometry: bastionOutline
+    expect(castle.points[0]).toEqual([-7.5, -7.5]); // a bastion's tip
+    editor.tool = "select";
+    editor.select({ kind: "castle", id: 1 });
+    expect(host.querySelectorAll("circle.handle")).toHaveLength(13);
+    expect(editor.moveControlPoint({ kind: "castle", id: 1 }, 0, [-7.5, -7.5], [-20, -20]))
+      .toBe(true);
+    expect(castle.points[0]).toEqual([-20, -20]);
+    expect(host.querySelectorAll('g.castles polygon[data-castle="1"]')).toHaveLength(1);
+  });
+
+  it("may not overlap another castle, its towers included", () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    drawCastle(0, 0);
+    drawCastle(130, 0); // the walls 10 apart, the bastions 7.5 out of each: overlap
+    expect(editor.map.castles).toHaveLength(1);
+    expect(alert).toHaveBeenCalledWith("Castles cannot overlap.");
+    editor.cancel();
+    drawCastle(200, 0);
+    expect(editor.map.castles).toHaveLength(2);
+    const ref = { kind: "castle", id: 2 } as const;
+    expect(editor.moveControlPoint(ref, 12, [260, 30], [200, 30])).toBe(true); // 5 apart
+    expect(editor.moveControlPoint(ref, 12, [200, 30], [190, 30])).toBe(false);
+  });
+
+  it("has only Delete in its context menu", () => {
+    drawCastle(0, 0);
+    editor.tool = "select";
+    rightClick(host.querySelector("polygon.castle")!);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Delete castle"]);
+  });
+});
+
+describe("Lawn", () => {
+  it("is set from a square's context menu, if the square is large enough", () => {
+    editor.tool = "square";
+    editor.boxClick(0, 0);
+    editor.boxClick(100, 30); // 30 high: less than 2 street widths
+    editor.boxClick(200, 0);
+    editor.boxClick(300, 100);
+    editor.tool = "select";
+    rightClick(host.querySelector('polygon.square[data-square="1"]')!);
+    expect(menuButtons()[1]).toMatchObject({ textContent: "Lawn", disabled: true });
+    rightClick(host.querySelector('polygon.square[data-square="2"]')!);
+    menuButtons()[1].click();
+    expect(editor.map.squares[1].lawn).toBe(true);
+    const lawn = host.querySelector(`g.fills polygon[data-square="2"][fill="${DEFAULT_STYLE.parkFill}"]`);
+    expect(lawn!.getAttribute("points")).toBe("220,20 280,20 280,80 220,80");
   });
 });
 
@@ -1091,7 +1174,7 @@ describe("Street grid", () => {
     rightClick(streetEl(1));
     const labels = menuButtons().map((b) => b.textContent);
     expect(labels).toEqual(["Number of horizontal streets…", "Number of vertical streets…",
-      "Street width…", "Randomness…", "Separate", "Delete grid"]);
+      "Street width…", "Pedestrian", "Randomness…", "Separate", "Delete grid"]);
     menuButtons()[0].click();
     expect(editor.map.grids[0].counts).toEqual([3, 1]);
     expect(editor.map.streets).toHaveLength(4);
@@ -1108,6 +1191,25 @@ describe("Street grid", () => {
     expect(editor.objectAt(streetEl(1))).toEqual({ kind: "street", id: 1 });
     rightClick(streetEl(1));
     expect(menuButtons()[0].textContent).toBe("Add label");
+  });
+
+  it("makes all its streets pedestrian at once, new ones too, and back", () => {
+    const pedestrian = () => editor.map.streets.map((s) => s.type === "pedestrian");
+    rightClick(streetEl(1));
+    menuButtons().find((b) => b.textContent === "Pedestrian")!.click();
+    expect(editor.map.grids[0].pedestrian).toBe(true);
+    expect(pedestrian()).toEqual([true, true]);
+    vi.spyOn(window, "prompt").mockReturnValue("3");
+    rightClick(streetEl(1));
+    menuButtons()[0].click(); // 3 horizontal streets: 2 more
+    expect(pedestrian()).toEqual([true, true, true, true]);
+    rightClick(streetEl(1));
+    const toggle = menuButtons().find((b) => b.textContent === "Pedestrian")!;
+    expect(toggle.classList.contains("checked")).toBe(true);
+    toggle.click();
+    expect(pedestrian()).toEqual([false, false, false, false]);
+    editor.undo();
+    expect(pedestrian()).toEqual([true, true, true, true]);
   });
 
   it("irregular: is set up by block size and dead end fraction", () => {
@@ -1203,7 +1305,7 @@ describe("Ring street", () => {
     editor.tool = "select";
     rightClick(host.querySelector('g.street polygon[data-street="1"]')!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Set width…", "Auto", "Pedestrian", "Delete street"]);
+      .toEqual(["Set width…", "Pedestrian", "Delete street"]);
   });
 });
 

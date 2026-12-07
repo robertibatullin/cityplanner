@@ -4,9 +4,8 @@ import { type MenuItem, showContextMenu } from "./contextMenu";
 import { Editor, type Tool } from "./editor";
 import { canChooseSaveTarget, chooseSaveTarget, downloadFile, openFile, writeFile } from "./files";
 import {
-  BASIN_SHAPES, type BasinShape, CityMap, type FringeType, type GridType, LANDMARK_KINDS,
-  SHAPE_KINDS,
-  SHAPE_NAMES, type WaterwayType,
+  BASIN_SHAPES, type BasinShape, CASTLE_SHAPES, CASTLE_TOWERS, type CastleTowers, CityMap,
+  type FringeType, type GridType, LANDMARK_KINDS, SHAPE_KINDS, SHAPE_NAMES, type WaterwayType,
 } from "./model";
 import type { MapStyle } from "./style";
 import { parseMap, serializeMap } from "./svgio";
@@ -22,6 +21,9 @@ const TOOL_KEYS: Record<string, Tool> = {
   Space: "select", KeyS: "street", KeyP: "polyline", KeyC: "curve", KeyR: "railway", KeyK: "park",
   KeyD: "district",
 };
+
+/** Names of what stands at a castle's corners, in the castle tool's choices. */
+const TOWER_NAMES: Record<CastleTowers, string> = { bastion: "bastions", round: "round towers" };
 
 /** Map colors set in Edit > Colors, in dialog order. */
 const COLOR_FIELDS: [keyof MapStyle, string][] = [
@@ -229,6 +231,10 @@ export class App {
         submenu: this.shapeItems("building"),
       },
       {
+        label: "Castle", checked: ed.tool === "castle",
+        submenu: this.castleItems(),
+      },
+      {
         label: "Square", shortcut: "Q", checked: ed.tool === "square",
         submenu: this.shapeItems("square"),
       },
@@ -289,6 +295,20 @@ export class App {
         ed.tool = t;
       },
     }));
+  }
+
+  /** Choices of the castle tool: a rectangle or polygon, with bastions or round towers. */
+  private castleItems(): MenuItem[] {
+    const ed = this.editor;
+    return CASTLE_SHAPES.flatMap((shape) => CASTLE_TOWERS.map((towers): MenuItem => ({
+      label: `${SHAPE_NAMES[shape]}, ${TOWER_NAMES[towers]}`,
+      checked: ed.tool === "castle" && ed.shapeKind === shape && ed.castleTowers === towers,
+      action: () => {
+        ed.shapeKind = shape;
+        ed.castleTowers = towers;
+        ed.tool = "castle";
+      },
+    })));
   }
 
   /** Choices of the waterway tool: river or canal. */
@@ -377,10 +397,13 @@ export class App {
       case "landmark":
         return `Landmark (${ed.landmarkKind}): click to place`;
       case "building":
+      case "castle":
       case "square":
       case "basin": {
-        const name = { building: "Building", square: "Square", basin: "Basin" }[ed.tool];
-        const what = `${name} (${SHAPE_NAMES[ed.shapeKind]})`;
+        const name = { building: "Building", castle: "Castle", square: "Square", basin: "Basin" }[
+          ed.tool];
+        const towers = ed.tool === "castle" ? `, ${TOWER_NAMES[ed.castleTowers]}` : "";
+        const what = `${name} (${SHAPE_NAMES[ed.shapeKind]}${towers})`;
         if (ed.shapeKind !== "polygon" && ed.shapeKind !== "curved") {
           return drawing ? `${what}: click the opposite corner (Esc to cancel)`
             : `${what}: click a corner`;

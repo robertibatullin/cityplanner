@@ -113,6 +113,28 @@ export interface Building extends Park {
   icon: LandmarkKind | null;
 }
 
+/** Shapes of castles: a rectangle by its box corners, a polygon by its vertices. */
+export const CASTLE_SHAPES = ["rectangle", "polygon"] as const;
+export type CastleShape = (typeof CASTLE_SHAPES)[number];
+
+/**
+ * What stands at a castle's corners: bastions, made part of its polygon when
+ * it is drawn (see geometry.bastionOutline), so reshaped by hand vertex by
+ * vertex; or round towers, drawn at its corners as it changes (see
+ * geometry.castleParts).
+ */
+export const CASTLE_TOWERS = ["bastion", "round"] as const;
+export type CastleTowers = (typeof CASTLE_TOWERS)[number];
+
+/**
+ * A castle: a walled polygon with a bastion or round tower at each corner.
+ * A bastion castle is a polygon. Castles may not overlap one another.
+ */
+export interface Castle extends Park {
+  shape: CastleShape;
+  towers: CastleTowers;
+}
+
 export type SquareType = "auto" | "pedestrian";
 
 /**
@@ -124,6 +146,11 @@ export interface Square extends Park {
   type: SquareType;
   /** Ids of the streets this square passes over by a bridge. */
   over: number[];
+  /**
+   * Drawn with a lawn in the middle: the square's shape shrunk by the map's
+   * street width on each side, if the square is large enough for it.
+   */
+  lawn: boolean;
 }
 
 /** A closed body of water. It shares the id numbering of streets, as a square does. */
@@ -221,6 +248,8 @@ export interface Grid {
   randomness: number;
   /** Seed of the random shifts, so they stay the same. */
   seed: number;
+  /** Its streets are pedestrian, or else open to traffic. */
+  pedestrian: boolean;
   /** Ids of its streets. */
   streets: number[];
 }
@@ -268,6 +297,7 @@ export interface MapObjects {
   park: Park;
   district: District;
   building: Building;
+  castle: Castle;
   square: Square;
   basin: Basin;
   sea: Sea;
@@ -277,7 +307,8 @@ export interface MapObjects {
 
 export type ObjectKind = keyof MapObjects;
 export const OBJECT_KINDS: ObjectKind[] = [
-  "street", "landmark", "park", "district", "building", "square", "basin", "sea", "fringe", "grid",
+  "street", "landmark", "park", "district", "building", "castle", "square", "basin", "sea", "fringe",
+  "grid",
 ];
 
 export interface ObjectRef {
@@ -483,6 +514,7 @@ export class CityMap {
   parks: Park[] = [];
   districts: District[] = [];
   buildings: Building[] = [];
+  castles: Castle[] = [];
   squares: Square[] = [];
   basins: Basin[] = [];
   seas: Sea[] = [];
@@ -503,6 +535,7 @@ export class CityMap {
     copy.parks = structuredClone(this.parks);
     copy.districts = structuredClone(this.districts);
     copy.buildings = structuredClone(this.buildings);
+    copy.castles = structuredClone(this.castles);
     copy.squares = structuredClone(this.squares);
     copy.basins = structuredClone(this.basins);
     copy.seas = structuredClone(this.seas);
@@ -514,7 +547,7 @@ export class CityMap {
   items<K extends ObjectKind>(kind: K): MapObjects[K][] {
     const lists: { [P in ObjectKind]: MapObjects[P][] } = {
       street: this.streets, landmark: this.landmarks, park: this.parks, district: this.districts,
-      building: this.buildings, square: this.squares, basin: this.basins, sea: this.seas,
+      building: this.buildings, castle: this.castles, square: this.squares, basin: this.basins, sea: this.seas,
       fringe: this.fringes, grid: this.grids,
     };
     return lists[kind];
@@ -648,12 +681,22 @@ export class CityMap {
     return building;
   }
 
+  /** points: see SHAPE_KINDS; of a bastion castle, with its bastions. */
+  addCastle(shape: CastleShape, towers: CastleTowers, points: Point[]): Castle {
+    const id = nextId(this.castles);
+    const castle: Castle = {
+      id, name: `Castle #${id}`, shape, points, labelDx: 0, labelDy: 0, towers,
+    };
+    this.castles.push(castle);
+    return castle;
+  }
+
   /** points: see SHAPE_KINDS. Squares are numbered by name apart from streets. */
   addSquare(shape: ShapeKind, points: Point[]): Square {
     const number = this.squares.length + 1;
     const square: Square = {
       id: this.nextStreetId(), name: `Square #${number}`, shape, points,
-      labelDx: 0, labelDy: 0, type: "auto", over: [],
+      labelDx: 0, labelDy: 0, type: "auto", over: [], lawn: false,
     };
     this.squares.push(square);
     return square;
@@ -707,7 +750,7 @@ export class CityMap {
     const grid: Grid = {
       id: nextId(this.grids), type, points, dx: 0, dy: 0, angle: 0, counts: [...GRID_COUNTS[type]],
       width: this.style.streetWidth, randomness: 0, seed: Math.floor(Math.random() * 2 ** 32),
-      streets: [],
+      pedestrian: false, streets: [],
     };
     this.grids.push(grid);
     return grid;
@@ -731,6 +774,7 @@ export class CityMap {
     else if (kind === "landmark") this.landmarks = this.landmarks.filter((l) => l.id !== id);
     else if (kind === "park") this.parks = this.parks.filter((p) => p.id !== id);
     else if (kind === "building") this.buildings = this.buildings.filter((b) => b.id !== id);
+    else if (kind === "castle") this.castles = this.castles.filter((c) => c.id !== id);
     else this.districts = this.districts.filter((d) => d.id !== id);
   }
 
