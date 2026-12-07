@@ -4,6 +4,7 @@ import { Editor, PASTE_OFFSET } from "../src/editor";
 import { findJunctions, fringeShores, shoreRuns } from "../src/geometry";
 import { CityMap, isWater, LANDMARK_LABEL_RANGE, type ShoreEnd, upperStreet } from "../src/model";
 import { DEFAULT_STYLE, DISTRICT_COLORS } from "../src/style";
+import { serializeMap } from "../src/svgio";
 
 let host: HTMLElement;
 let editor: Editor;
@@ -104,6 +105,186 @@ describe("Editor", () => {
     editor.tool = "select";
     expect(editor.pending).toEqual([]);
     expect(host.dataset.tool).toBe("select");
+  });
+});
+
+describe("Zoom", () => {
+  /** The workspace as a window of the size, the canvas in it at 1:1 padded by 16 px. */
+  function sizeHost(width: number, height: number): void {
+    Object.defineProperty(host, "clientWidth", { configurable: true, value: width });
+    Object.defineProperty(host, "clientHeight", { configurable: true, value: height });
+  }
+  const svgSize = () => ["width", "height"].map((a) => Number(host.querySelector("svg")!.getAttribute(a)));
+
+  it("scales shapes, not labels, icons nor handles; zooms in up to 10 times", () => {
+    drawStreet();
+    editor.tool = "landmark";
+    editor.placeLandmark(100, 100);
+    editor.tool = "select";
+    editor.select({ kind: "street", id: 1 });
+    editor.zoomBy(1);
+    expect(editor.zoom).toBeCloseTo(1.25);
+    expect(svgSize()).toEqual([1500, 1000]);
+    const fontSize = Number(host.querySelector("text.label")!.getAttribute("font-size"));
+    expect(fontSize).toBeCloseTo(DEFAULT_STYLE.fontSize / 1.25);
+    expect(host.querySelector("g.landmark")!.getAttribute("transform")).toContain("scale(0.8)");
+    expect(Number(host.querySelector("circle.handle")!.getAttribute("r"))).toBeCloseTo(4);
+    const label = host.querySelector('text.label[data-landmark="1"]')!;
+    expect(Number(label.getAttribute("y"))).toBeCloseTo(100 + 20 / 1.25); // the same on screen
+    editor.zoomBy(100);
+    expect(editor.zoom).toBe(10);
+  });
+
+  it("zooms out to the full canvas, hiding shapes smaller than 5 px on screen", () => {
+    sizeHost(632, 432); // the 1200x800 canvas fits at half size
+    drawStreet();
+    editor.setStreetWidth(editor.map.streets[0], 8);
+    const shown = () => host.querySelectorAll('[data-street="1"]').length;
+    editor.zoomBy(-1);
+    expect(editor.zoom).toBeCloseTo(0.8); // 6.4 px wide on screen
+    expect(shown()).toBeGreaterThan(0);
+    editor.zoomBy(-10);
+    expect(editor.zoom).toBeCloseTo(0.5); // 4 px wide: hidden, label too
+    expect(svgSize()).toEqual([600, 400]);
+    expect(shown()).toBe(0);
+    expect(host.querySelector("text.label")).toBeNull();
+    expect(editor.map.streets).toHaveLength(1); // still in the map
+  });
+
+  it("a hidden street meets nothing: no gaps in the sides of streets it crosses", () => {
+    sizeHost(632, 432);
+    drawStreet(); // #1, 20 wide, along y = 50
+    editor.map.addStreet([[100, 0], [100, 100]], [], 4); // #2 across it, 4 wide
+    editor.redraw();
+    const sides = () => host.querySelectorAll('g.sides polyline[data-street="1"]').length;
+    expect(sides()).toBe(4); // a crossing at normal size, though thinner than 5 px
+    expect(host.querySelectorAll(".junction")).not.toHaveLength(0);
+    editor.zoomBy(-1);
+    expect(host.querySelectorAll('[data-street="2"]')).toHaveLength(0);
+    expect(sides()).toBe(2);
+    expect(host.querySelectorAll(".junction")).toHaveLength(0);
+  });
+
+  it("keeps a label beside a narrow street next to it on screen", () => {
+    drawStreet(); // along y = 50
+    editor.setStreetWidth(editor.map.streets[0], 8); // the label goes above it
+    const gap = () => (50 - Number(host.querySelector("text.label")!.getAttribute("y"))) * editor.zoom;
+    const normal = gap();
+    editor.zoomBy(10); // 8 * 9.3 px wide: the label now fits inside
+    expect(gap()).toBeCloseTo(0);
+    editor.zoomBy(-10);
+    editor.setStreetWidth(editor.map.streets[0], 2);
+    const thin = gap();
+    editor.zoomBy(2); // still too narrow: beside it, the street's half width further on screen
+    expect(gap()).toBeCloseTo(thin + 1 * (editor.zoom - 1), 5);
+    expect(normal).toBeGreaterThan(0);
+  });
+
+  it("full canvas fills a workspace larger than the canvas", () => {
+    sizeHost(2432, 1632);
+    editor.zoomFull();
+    expect(editor.zoom).toBeCloseTo(2);
+    editor.zoomBy(-10);
+    expect(editor.zoom).toBe(1); // not below the normal size
+  });
+
+  it("is a view only: the file keeps the normal size", () => {
+    drawStreet();
+    editor.zoomBy(2);
+    expect(serializeMap(editor.map)).toContain('width="1200"');
+  });
+});
+
+describe("Merging", () => {
+  function ctrlClick(el: Element): void {
+    el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, ctrlKey: true, button: 0 }));
+  }
+  const street = (id: number) => host.querySelector(`g.fills polygon[data-street="${id}"]`)!;
+
+  it("picks several ways by Ctrl+click, without handles; sets their width at once", () => {
+    editor.map.addStreet([[0, 50], [200, 50]]);
+    editor.map.addStreet([[300, 50], [500, 50]]);
+    editor.tool = "select";
+    street(1).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    ctrlClick(street(2));
+    expect(editor.selection).toEqual(
+      { kind: "multi", refs: [{ kind: "street", id: 1 }, { kind: "street", id: 2 }] });
+    expect(host.querySelectorAll("circle.handle")).toHaveLength(0);
+    expect(host.querySelectorAll("polygon.selected")).toHaveLength(2);
+    rightClick(street(2));
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Set width…", "Merge"]);
+    vi.spyOn(window, "prompt").mockReturnValue("12");
+    menuButtons()[0].click();
+    expect(editor.map.streets.map((s) => s.width)).toEqual([12, 12]);
+    expect(editor.canUndo).toBe(true);
+    editor.undo();
+    expect(editor.map.streets.map((s) => s.width)).toEqual([20, 20]);
+
+    editor.tool = "select";
+    ctrlClick(street(1));
+    ctrlClick(street(2));
+    ctrlClick(street(1)); // out again: street 2 alone, with handles
+    expect(editor.selection).toEqual({ kind: "street", id: 2 });
+    expect(host.querySelectorAll("circle.handle")).toHaveLength(3);
+  });
+
+  it("merges streets into the first picked, offering their names", () => {
+    editor.map.addStreet([[0, 50], [200, 50]]);
+    editor.map.addStreet([[300, 150], [300, 300]]);
+    const across = editor.map.addStreet([[250, 250], [350, 250]]); // #3, over #2
+    across.over = [2];
+    editor.map.getStreet(2)!.name = "High Street";
+    editor.tool = "select";
+    ctrlClick(street(1));
+    ctrlClick(street(2));
+    rightClick(street(1));
+    menuButtons()[1].click();
+    expect(editor.map.streets.map((s) => s.id)).toEqual([1, 3]);
+    expect(editor.map.streets[0]).toMatchObject({
+      points: [[0, 50], [200, 50], [300, 50], [300, 150], [300, 300]], controls: [2],
+    });
+    expect(across.over).toEqual([1]);
+    // The names menu.
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Street #1", "High Street", "Other…"]);
+    menuButtons()[1].click();
+    expect(editor.map.streets[0].name).toBe("High Street");
+    editor.undo(); // the merge and its name at once
+    expect(editor.map.streets).toHaveLength(3);
+  });
+
+  it("merges only ways of one kind and width", () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    editor.map.addStreet([[0, 50], [200, 50]]);
+    editor.map.addRailway([[300, 50], [500, 50]]);
+    editor.map.addStreet([[0, 150], [200, 150]], [], 8);
+    const ref = (id: number) => ({ kind: "street", id }) as const;
+    expect(editor.mergeRefusal([ref(1), ref(2)])).toContain("of one kind");
+    expect(editor.mergeRefusal([ref(1), ref(3)])).toContain("equal width");
+    editor.merge([ref(1), ref(3)]);
+    expect(alert).toHaveBeenCalledOnce();
+    expect(editor.map.streets).toHaveLength(3);
+  });
+
+  it("merges quays of one shoreline along it, over the gap between them", () => {
+    editor.map.addWaterway("canal", [[0, 200], [600, 200]]); // banks at y 190 and 210
+    editor.tool = "fringe";
+    editor.fringeClick(50, 190);
+    editor.fringeClick(200, 190);
+    editor.fringeClick(400, 190);
+    editor.fringeClick(550, 190);
+    editor.fringeClick(300, 210); // the other bank
+    editor.fringeClick(500, 210);
+    const [a, b, c] = editor.map.fringes.map((f) => ({ kind: "fringe", id: f.id }) as const);
+    expect(editor.mergeRefusal([a, c])).toContain("same shoreline");
+    vi.spyOn(window, "prompt").mockReturnValue("Long Quay");
+    editor.merge([b, a]);
+    expect(editor.map.fringes).toHaveLength(2);
+    const waters = editor.map.roads().filter(isWater);
+    const [shore] = fringeShores(editor.map.fringes[0], shoreRuns(waters), waters);
+    const xs = shore.map(([x]) => x);
+    expect([Math.min(...xs), Math.max(...xs)]).toEqual([50, 550]);
+    menuButtons().at(-1)!.click(); // Other…
+    expect(editor.map.fringes[0].name).toBe("Long Quay");
   });
 });
 
@@ -358,7 +539,7 @@ describe("Junction of three ways", () => {
     expect([upperStreet(up, down), upperStreet(river, down), upperStreet(up, river)])
       .toEqual([up.id, river.id, up.id]);
     expect(host.querySelector('g.fills polygon[data-street="1"]')!.getAttribute("mask"))
-      .toBe("url(#tunnel-mask-1)");
+      .toBe("url(#cut-mask-1)");
     expect(host.querySelector('g.fills polygon[data-street="2"]')!.hasAttribute("mask"))
       .toBe(false);
     // Each side of Down Street is dashed under the river, but not under Up Street.
@@ -798,7 +979,7 @@ describe("Curved street and railway", () => {
     expect(host.querySelectorAll(".preview")).toHaveLength(2); // control line and curve
     editor.finishDrawing();
     expect(editor.map.streets[0]).toMatchObject({
-      curved: true, type: "auto", points: [[0, 100], [100, 0], [200, 100]],
+      controls: [1], type: "auto", points: [[0, 100], [100, 0], [200, 100]],
     });
     expect(host.querySelector("text.label textPath")?.textContent).toBe("Street #1");
 
@@ -806,8 +987,20 @@ describe("Curved street and railway", () => {
     editor.curveClick(0, 50);
     editor.finishDrawing(); // one point: nothing
     editor.curveClick(200, 50);
+    editor.curveClick(400, 100);
     editor.finishDrawing();
-    expect(editor.map.streets[1]).toMatchObject({ type: "railway", curved: true, name: "" });
+    expect(editor.map.streets[1]).toMatchObject({ type: "railway", controls: [1], name: "" });
+  });
+
+  it("a polyline street passes through all its points, its label bent along it", () => {
+    editor.tool = "polyline";
+    drawArch();
+    expect(host.querySelectorAll(".preview")).toHaveLength(1); // no curve
+    editor.finishDrawing();
+    expect(editor.map.streets[0]).toMatchObject({
+      controls: [], type: "auto", points: [[0, 100], [100, 0], [200, 100]],
+    });
+    expect(host.querySelector("text.label textPath")?.textContent).toBe("Street #1");
   });
 
   it("have a handle per control point and a centre", () => {
@@ -963,7 +1156,7 @@ describe("Ring street", () => {
 
   it("is drawn by 2 opposite corners of its box", () => {
     expect(editor.map.streets[0]).toMatchObject({
-      name: "Street #1", curved: true, ring: true,
+      name: "Street #1", controls: [], ring: true,
       points: [[100, 100], [300, 100], [300, 200], [100, 200]],
     });
     expect(host.querySelector("text.label textPath")?.textContent).toBe("Street #1");
@@ -1131,8 +1324,8 @@ describe("Water", () => {
     editor.curveClick(150, 250);
     editor.curveClick(300, 200);
     editor.finishDrawing();
-    expect(editor.map.streets.map((s) => [s.type, s.curved])).toEqual(
-      [["canal", false], ["river", true]]);
+    expect(editor.map.streets.map((s) => [s.type, s.controls])).toEqual(
+      [["canal", []], ["river", [1]]]);
     rightClick(host.querySelector(`g.water [data-street="2"]`)!);
     expect(menuButtons().map((b) => b.textContent)).toEqual(["Set width…", "Delete river"]);
   });
@@ -1221,10 +1414,10 @@ describe("Shoreline fringes", () => {
     editor.fringeClick(303, 200);
     const [f] = editor.map.fringes;
     expect({ ...f, from: rounded(f.from), to: rounded(f.to) }).toEqual({
-      id: 1, name: "Quay #1", type: "quay",
+      id: 2, name: "Quay #1", type: "quay", // numbered on after the basin
       // Kept with land on its right: counterclockwise around the basin.
       from: { water: 1, side: 0, pos: 0.375 }, to: { water: 1, side: 0, pos: 0.125 },
-      via: [[1, 0]], width: DEFAULT_STYLE.streetWidth, labelPos: 0.5,
+      via: [[1, 0]], width: DEFAULT_STYLE.streetWidth, labelPos: 0.5, over: [],
     });
     expect(host.querySelector("text.label[data-fringe]")?.textContent).toBe("Quay #1");
   });
@@ -1259,7 +1452,7 @@ describe("Shoreline fringes", () => {
     const b = basin([[100, 100], [300, 100], [300, 300], [100, 300]]);
     editor.fringeClick(200, 100);
     editor.fringeClick(300, 200);
-    const ref = { kind: "fringe", id: 1 } as const;
+    const ref = { kind: "fringe", id: editor.map.fringes[0].id } as const;
     const points = () => editor.controlPoints(ref).map((p) => p.map(Math.round));
     editor.moveControlPoint({ kind: "basin", id: b.id }, 4, [0, 0], [10, 20]);
     expect(points()).toEqual([[310, 220], [210, 120]]);
@@ -1267,6 +1460,41 @@ describe("Shoreline fringes", () => {
     expect(points()[0]).toEqual([250, 320]);
     expect(editor.moveControlPoint(ref, 0, [250, 320], [250, 500])).toBe(false); // off the shoreline
     expect(editor.rotateControlPoint(ref, 0, [210, 120], [210, 0])).toBe(false);
+  });
+
+  it("a quay meets a street as a street does, whatever its water does", () => {
+    editor.map.addWaterway("canal", [[0, 200], [400, 200]]); // banks at y 190 and 210
+    editor.tool = "fringe";
+    editor.fringeClick(50, 190);
+    editor.fringeClick(350, 190); // quay #2, from y 190 up to 170
+    editor.map.addStreet([[200, 0], [200, 180]]); // street #3, ends on the quay
+    editor.tool = "select";
+    const fill = () => host.querySelector('g.fills polygon[data-street="3"]')!;
+    /** How far down the street's sides show. */
+    const sidesEnd = () => Math.max(...Array.from(host.querySelectorAll('g.sides polyline[data-street="3"]'))
+      .flatMap((l) => l.getAttribute("points")!.split(" ").map((p) => Number(p.split(",")[1]))));
+
+    rightClick(host.querySelector('.junction[data-ways="2 3"]')!);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(
+      ["Arrange layers", "Crossing", "Quay #1 / Street #3", "Street #3 / Quay #1"]);
+    expect(menuButtons()[1].classList.contains("checked")).toBe(true); // a crossing by default
+    expect(sidesEnd()).toBeCloseTo(170); // hidden on the quay
+    expect(fill().hasAttribute("mask")).toBe(false); // its fill covers the quay's border
+
+    menuButtons()[2].click(); // the quay over the street
+    expect(editor.map.fringes[0].over).toEqual([3]);
+    expect(sidesEnd()).toBeCloseTo(170);
+    expect(fill().getAttribute("mask")).toBe("url(#cut-mask-3)");
+
+    rightClick(host.querySelector('.junction[data-ways="2 3"]')!);
+    menuButtons()[3].click(); // the street over the quay
+    expect(editor.map.getStreet(3)!.over).toEqual([2]);
+    expect(sidesEnd()).toBeCloseTo(180);
+    expect(fill().hasAttribute("mask")).toBe(false);
+
+    editor.select({ kind: "fringe", id: 2 });
+    editor.deleteSelected();
+    expect(editor.map.getStreet(3)!.over).toEqual([]);
   });
 
   it("has a menu to set its width and delete it", () => {

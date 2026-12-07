@@ -4,7 +4,7 @@ import { fitSea, fringeCourse, type Point, shoreRuns } from "./geometry";
 import {
   type Basin, BASIN_SHAPES, type BasinShape, type Building, CityMap, DEFAULT_MAP_HEIGHT,
   DEFAULT_MAP_WIDTH, type District, type Fringe, FRINGE_TYPES, type FringeType, type Grid,
-  GRID_TYPES, type GridType, isBoxShape,
+  GRID_TYPES, type GridType, innerIndexes, isBoxShape,
   isWater, LANDMARK_KINDS, type Landmark, type LandmarkKind, type Park, type Sea, SHAPE_KINDS,
   type ShapeKind, type ShoreEnd, type Square, STREET_TYPES, type Street, type StreetType,
 } from "./model";
@@ -60,11 +60,19 @@ export function parseMap(text: string): CityMap {
   map.seas = all("polygon.sea").map(parseSea).sort((a, b) => a.id - b.id);
   for (const sea of map.seas) fitSea(sea, map.width, map.height);
   map.fringes = all("g.fringe").map(parseFringe).sort((a, b) => a.id - b.id);
+  // Fringes of older files are numbered apart from streets: number them on after them.
+  const roadIds = new Set(map.roads().map((r) => r.id));
+  if (map.fringes.some((f) => roadIds.has(f.id))) {
+    const first = map.fringes.length > 0 ? map.nextStreetId() : 0;
+    map.fringes.forEach((f, i) => {
+      f.id = first + i;
+    });
+  }
   const waters = map.roads().filter(isWater);
   for (const f of map.fringes) {
     for (const [attr, end] of [["data-from", f.from], ["data-to", f.to]] as const) {
       const water = waters.find((w) => w.id === end.water);
-      if (!water || end.side > ("curved" in water ? 1 : 0)) malformed(attr, String(end.water));
+      if (!water || end.side > ("controls" in water ? 1 : 0)) malformed(attr, String(end.water));
     }
     f.via = f.via.filter(([w]) => waters.some((o) => o.id === w));
   }
@@ -142,6 +150,7 @@ function parseFringe(g: Element): Fringe {
     via,
     width: requiredNumber(g, "data-width"),
     labelPos: optionalNumber(g, "data-label-pos", 0.5),
+    over: parseIds(g, "data-over"),
   };
 }
 
@@ -159,25 +168,31 @@ function parseStyle(root: Element): MapStyle {
 
 /**
  * Files of older versions have only straight auto streets, with ends in
- * data-x1 ... data-y2. A ring has the 4 corners of its box.
+ * data-x1 ... data-y2; later ones mark a street drawn curved by
+ * data-curved, all its inner points being curve controls. A ring has the 4
+ * corners of its box.
  */
 function parseStreet(g: Element): Street {
   const type = (g.getAttribute("data-type") ?? "auto") as StreetType;
   if (!STREET_TYPES.includes(type)) malformed("data-type", type);
   const ring = g.getAttribute("data-ring") === "true";
-  const curved = ring || g.getAttribute("data-curved") === "true";
   const points: Point[] = g.hasAttribute("data-points")
-    ? parsePoints(g, "data-points", ring ? 4 : 2, ring ? 4 : curved ? Infinity : 2)
+    ? parsePoints(g, "data-points", ring ? 4 : 2, ring ? 4 : Infinity)
     : [
       [requiredNumber(g, "data-x1"), requiredNumber(g, "data-y1")],
       [requiredNumber(g, "data-x2"), requiredNumber(g, "data-y2")],
     ];
+  const controls = ring ? [] : g.getAttribute("data-curved") === "true" ? innerIndexes(points)
+    : parseIds(g, "data-controls");
+  if (controls.some((i) => i < 1 || i > points.length - 2)) {
+    malformed("data-controls", g.getAttribute("data-controls") ?? "");
+  }
   return {
     id: requiredNumber(g, "data-id"),
     name: g.getAttribute("data-name") ?? "",
     type,
     points,
-    curved,
+    controls,
     ring,
     width: requiredNumber(g, "data-width"),
     labelPos: optionalNumber(g, "data-label-pos", 0.5),

@@ -4,23 +4,26 @@
  * Coordinates are screen-like: x grows to the right, y grows downwards.
  * Angles are in degrees, clockwise on screen (as in SVG rotate()).
  *
- * A street is a band around its centre line: the line of a straight street,
- * a fine polyline along a curved one. The band is cut into convex pieces, one
+ * A street is a band around its centre line: a fine polyline through its
+ * points, pulled toward its curve controls. The band is cut into convex pieces, one
  * per segment of the centre line, so junctions and hidden side lines are
  * found with convex polygon clipping.
  */
 
 import {
-  type BasinShape, type Fringe, type Grid, isWater, pairKey, type Park, type Road, type Sea,
-  type ShoreEnd, type Street,
+  type BasinShape, type Fringe, type Grid, innerIndexes, isWater, pairKey, type Park, type Road,
+  roadKind, type Sea, type ShoreEnd, type Street, type Way,
 } from "./model";
 
 export type Point = [number, number];
 
-/** Min free space between label and street side, per side. */
-export const LABEL_PADDING = 2;
-/** Gap between street side and a label placed outside the street. */
-export const LABEL_GAP = 3;
+/**
+ * Min free space between label and street side, per side, as a share of the
+ * font size: so that it keeps its size on screen with the labels at any zoom.
+ */
+export const LABEL_PADDING = 1 / 6;
+/** Gap between street side and a label placed outside the street, as a share of the font size. */
+export const LABEL_GAP = 1 / 4;
 /** Length (map px) of the segments a curve is drawn with. */
 const CURVE_STEP = 6;
 /** A side of a street is moved out at most this many half-widths at a sharp bend. */
@@ -71,13 +74,105 @@ export function closedCurvePoints(ctrl: Point[]): Point[] {
   return curvePoints([join, ...ctrl, join]).slice(0, -1);
 }
 
+/**
+ * Fine polyline through the points other than the curve controls (indexes
+ * `controls`), bending sharply at them; between two of them, it is pulled
+ * toward the controls between (see curvePoints).
+ */
+export function streetLine(points: Point[], controls: number[]): Point[] {
+  const out: Point[] = [points[0]];
+  let from = 0;
+  for (let i = 1; i < points.length; i++) {
+    if (i < points.length - 1 && controls.includes(i)) continue;
+    out.push(...curvePoints(points.slice(from, i + 1)).slice(1));
+    from = i;
+  }
+  return out;
+}
+
 /** Centre line of the street; a ring's is closed: its last point is its first. */
 export function streetPath(s: Street): Point[] {
   if (s.ring) {
     const ellipse = shapeOutline("ellipse", s.points);
     return [...ellipse, ellipse[0]];
   }
-  return s.curved ? curvePoints(s.points) : s.points;
+  return streetLine(s.points, s.controls);
+}
+
+/** The points of a street and its curve controls (see Street). */
+export type StreetLine = Pick<Street, "points" | "controls">;
+
+function reverseLine({ points, controls }: StreetLine): StreetLine {
+  return { points: points.slice().reverse(), controls: controls.map((i) => points.length - 1 - i) };
+}
+
+/**
+ * The lines joined into one, end to end: starting from the first, the line
+ * with an end nearest to an end of those joined so far comes next. Ends
+ * closer than minLength become one point; others are joined by a quadratic
+ * Bezier whose control is where the lines' directions at those ends meet, so
+ * that it goes on smoothly from both; if they do not meet ahead of both ends
+ * (within twice the gap), or too near one of them, by a straight line. The
+ * ends joined become points the line passes through.
+ */
+export function joinLines(lines: StreetLine[], minLength: number): StreetLine {
+  let line = lines[0];
+  const rest = lines.slice(1);
+  while (rest.length > 0) {
+    // The nearest pair of ends: k the line's (0 start, 1 end), j the next one's.
+    let best = { i: 0, k: 1, j: 0, d: Infinity };
+    rest.forEach((o, i) => {
+      for (const k of [0, 1]) {
+        for (const j of [0, 1]) {
+          const d = dist(line.points.at(-k)!, o.points.at(-j)!);
+          if (d < best.d) best = { i, k, j, d };
+        }
+      }
+    });
+    const [next] = rest.splice(best.i, 1);
+    // Ends at(-0) are starts: the line is joined at its end to the next one's start.
+    if (best.k === 0) line = reverseLine(line);
+    line = joinTwo(line, best.j === 0 ? next : reverseLine(next), minLength);
+  }
+  return line;
+}
+
+/** Line b joined after line a (see joinLines). */
+function joinTwo(a: StreetLine, b: StreetLine, minLength: number): StreetLine {
+  const n = a.points.length;
+  const [p, e] = a.points.slice(-2);
+  const [s, q] = b.points;
+  const gap = dist(e, s);
+  if (gap < minLength) {
+    return {
+      points: [...a.points, ...b.points.slice(1)],
+      controls: [...a.controls, ...b.controls.map((i) => i + n - 1)],
+    };
+  }
+  // e + t d = s + u f, d and f the directions out of the ends: t d - u f = w.
+  const [dx, dy] = [e[0] - p[0], e[1] - p[1]];
+  const [fx, fy] = [s[0] - q[0], s[1] - q[1]];
+  const [wx, wy] = [s[0] - e[0], s[1] - e[1]];
+  const den = cross(dx, dy, fx, fy);
+  let control: Point | null = null;
+  if (Math.abs(den) > 1e-12) {
+    const t = cross(wx, wy, fx, fy) / den;
+    const u = cross(wx, wy, dx, dy) / den;
+    const c: Point = [e[0] + t * dx, e[1] + t * dy];
+    const fits = (d: number) => d >= minLength && d <= 2 * gap;
+    if (t > 0 && u > 0 && fits(dist(c, e)) && fits(dist(c, s))) control = c;
+  }
+  const join = control ? [control] : [];
+  return {
+    points: [...a.points, ...join, ...b.points],
+    controls: [...a.controls, ...(control ? [n] : []),
+      ...b.controls.map((i) => i + n + join.length)],
+  };
+}
+
+/** A straight street, of 2 points: its label is not bent. */
+export function isStraight(s: Street): boolean {
+  return !s.ring && s.points.length === 2;
 }
 
 /** Centre of the street's control points: the middle of a straight street. */
@@ -482,13 +577,13 @@ export function convexPieces(poly: Point[]): Point[][] {
 
 /** Outline of a street, square, basin or sea. */
 export function roadOutline(r: Road): Point[] {
-  if ("curved" in r) return streetOutline(r);
+  if ("controls" in r) return streetOutline(r);
   return "corners" in r ? seaOutline(r) : shapeOutline(r.shape, r.points);
 }
 
 /** Convex pieces tiling a street, square, basin or sea. */
 export function roadPieces(r: Road): Point[][] {
-  return "curved" in r ? streetPieces(r) : convexPieces(roadOutline(r));
+  return "controls" in r ? streetPieces(r) : convexPieces(roadOutline(r));
 }
 
 /**
@@ -497,7 +592,7 @@ export function roadPieces(r: Road): Point[][] {
  * sides of water are its shorelines.
  */
 export function roadSides(r: Road): Point[][] {
-  if ("curved" in r) return streetSides(r);
+  if ("controls" in r) return streetSides(r);
   if ("corners" in r) return [curvePoints(r.points)];
   const outline = roadOutline(r);
   return [[...outline, outline[0]]];
@@ -564,14 +659,14 @@ function piecesOverlap(a: Point[], b: Point[]): boolean {
 
 /**
  * A junction: a place where two or more ways (streets, railways, squares,
- * water) meet. One object however many ways meet there: their layers are
- * arranged together.
+ * water, quays) meet. One object however many ways meet there: their layers
+ * are arranged together.
  */
 export interface Junction {
   /** The ways meeting here, by id. */
-  ways: Road[];
+  ways: Way[];
   /** The pairs of them that meet here, each once. */
-  pairs: [Road, Road][];
+  pairs: [Way, Way][];
   /** Convex parts of the areas shared by its pairs: together, the junction's place. */
   areas: Point[][];
 }
@@ -592,19 +687,29 @@ export function junctionKey(j: Junction): string {
   return j.ways.map((w) => w.id).join(" ");
 }
 
+/** A quay and the convex pieces of its bands: how it meets ways (see findJunctions). */
+export interface QuayPieces {
+  quay: Fringe;
+  pieces: Point[][];
+}
+
 /**
- * All junctions between the given ways. Places shared by pairs of ways that
- * overlap make one junction: where a third way crosses the junction of two.
- * Places are compared by their exact convex parts, not by a hull around
- * them, which would reach beyond the place where a curve meets a way.
+ * All junctions between the given roads and quays. A quay meets no water,
+ * nor another fringe. Places shared by pairs of ways that overlap make one
+ * junction: where a third way crosses the junction of two. Places are
+ * compared by their exact convex parts, not by a hull around them, which
+ * would reach beyond the place where a curve meets a way.
  */
-export function findJunctions(roads: Road[]): Junction[] {
-  const boxes = roads.map((r) => boundingBox(roadOutline(r)));
-  const pieces = roads.map(roadPieces);
-  const places: { a: Road; b: Road; parts: { part: Point[]; box: Box }[]; box: Box }[] = [];
-  roads.forEach((a, i) => {
-    roads.forEach((b, j) => {
-      if (j <= i || !boxesOverlap(boxes[i], boxes[j])) return;
+export function findJunctions(roads: Road[], quays: QuayPieces[] = []): Junction[] {
+  const ways: Way[] = [...roads, ...quays.map((q) => q.quay)];
+  const pieces = [...roads.map(roadPieces), ...quays.map((q) => q.pieces)];
+  const boxes = pieces.map((p) => boundingBox(p.flat()));
+  const meet = (a: Way, b: Way) => (roadKind(a) !== "fringe" && roadKind(b) !== "fringe")
+    || (!isWater(a) && !isWater(b) && roadKind(a) !== roadKind(b));
+  const places: { a: Way; b: Way; parts: { part: Point[]; box: Box }[]; box: Box }[] = [];
+  ways.forEach((a, i) => {
+    ways.forEach((b, j) => {
+      if (j <= i || !boxesOverlap(boxes[i], boxes[j]) || !meet(a, b)) return;
       for (const g of touchingGroups(sharedParts(pieces[i], pieces[j]))) {
         const parts = g.map((part) => ({ part, box: boundingBox(part) }));
         places.push({ a, b, parts, box: boundingBox(g.flat()) });
@@ -791,7 +896,7 @@ const JOIN_DISTANCE = 1e-3;
  * (-dy, dx) of offsetPolyline, -1 against it.
  */
 function landSide(w: Road, side: number): number {
-  if ("curved" in w) return side === 0 ? 1 : -1;
+  if ("controls" in w) return side === 0 ? 1 : -1;
   // A positive area runs clockwise on screen, with the water on the normal's side.
   return signedArea(roadOutline(w)) > 0 ? -1 : 1;
 }
@@ -1100,6 +1205,27 @@ export function fringeBands(all: FringeShores[]): Map<number, Band[]> {
   return bands;
 }
 
+/**
+ * The fringes among the waters: the runs of the merged shorelines (see
+ * shoreRuns), and per id of fringe its stretches of shoreline (see
+ * fringeShores) and its bands (see fringeBands); and the quays, with the
+ * pieces of their bands, to find junctions by (see findJunctions).
+ */
+export function fringeLayout(fringes: Fringe[], waters: Road[]): {
+  runs: ShoreRun[];
+  shores: Map<number, Point[][]>;
+  bands: Map<number, Band[]>;
+  quays: QuayPieces[];
+} {
+  const runs = shoreRuns(waters);
+  const shores = new Map(fringes.map((f) => [f.id, fringeShores(f, runs, waters)]));
+  const bands = fringeBands(fringes.map((f) => ({ fringe: f, shores: shores.get(f.id)! })));
+  const quays = fringes.filter((f) => f.type === "quay")
+    .map((quay) => ({ quay, pieces: bands.get(quay.id)!.flatMap(bandPieces) }))
+    .filter((q) => q.pieces.length > 0);
+  return { runs, shores, bands, quays };
+}
+
 /** The fringe's band along a stretch of its shoreline, alone (see fringeBands). */
 export function fringeBand(f: Fringe, shore: Point[]): Band {
   return fringeBands([{ fringe: f, shores: [shore] }]).get(f.id)![0];
@@ -1166,7 +1292,7 @@ const GRID_RANK_NARROWING = 0.8;
 /** A street of a grid, or a piece of one cropped by the grid's polygon (see Street). */
 export interface GridStreet {
   points: Point[];
-  curved: boolean;
+  controls: number[];
   ring: boolean;
   width: number;
 }
@@ -1309,7 +1435,7 @@ export function gridStreets(g: Grid, minLength: number): GridStreet[] {
     for (const run of polylineInPolygon([from, to], poly)) {
       const ends = [run[0], run[run.length - 1]];
       if (dist(ends[0], ends[1]) < minLength) continue;
-      out.push({ points: ends, curved: false, ring: false, width: g.width });
+      out.push({ points: ends, controls: [], ring: false, width: g.width });
     }
   };
   const [n1, n2] = g.counts;
@@ -1345,7 +1471,7 @@ export function gridStreets(g: Grid, minLength: number): GridStreet[] {
     const runs = polylineInPolygon(circle, poly);
     const whole = runs.length === 1 && pathLength(runs[0]) > pathLength(circle) - 1e-6;
     if (whole) {
-      out.push({ points: boxCorners(o, u, r, r), curved: true, ring: true, width: g.width });
+      out.push({ points: boxCorners(o, u, r, r), controls: [], ring: true, width: g.width });
       continue;
     }
     // A run through the circle's start is cut there: join its two parts.
@@ -1360,7 +1486,8 @@ export function gridStreets(g: Grid, minLength: number): GridStreet[] {
       const a = angle(run[0]);
       const turn = 2 * Math.PI;
       const span = (((angle(run[run.length - 1]) - a) % turn) + turn) % turn;
-      out.push({ points: arcPoints(o, r, a, span), curved: true, ring: false, width: g.width });
+      const points = arcPoints(o, r, a, span);
+      out.push({ points, controls: innerIndexes(points), ring: false, width: g.width });
     }
   }
   return out;
@@ -1440,7 +1567,7 @@ function splitStreets(g: Grid, minLength: number): GridStreet[] {
     }
     for (const run of polylineInPolygon([place(a), place(b)], g.points)) {
       const points = [run[0], run[run.length - 1]];
-      if (dist(points[0], points[1]) >= minLength) out.push({ points, curved: false, ring: false, width });
+      if (dist(points[0], points[1]) >= minLength) out.push({ points, controls: [], ring: false, width });
     }
   }
   return out;
@@ -1460,12 +1587,12 @@ export function labelAngle(s: Street): number {
 
 /** A street's (or fringe's) label goes inside it if it is wide enough. */
 export function labelInside(s: { width: number }, fontSize: number): boolean {
-  return s.width >= fontSize + 2 * LABEL_PADDING;
+  return s.width >= fontSize * (1 + 2 * LABEL_PADDING);
 }
 
 /** How far beside the centre line a label outside the street goes. */
 function labelOffset(s: { width: number }, fontSize: number): number {
-  return s.width / 2 + LABEL_GAP + fontSize / 2;
+  return s.width / 2 + fontSize * (LABEL_GAP + 1 / 2);
 }
 
 export interface LabelPlacement {

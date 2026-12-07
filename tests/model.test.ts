@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CityMap, LANDMARK_LABEL_OFFSET, possibleLayers, RAILWAY_WIDTH, type Road, setUpperStreet,
-  upperIn, upperStreet, validLayers, wayLevels,
+  upperIn, upperStreet, validLayers, type Way, wayLevels,
 } from "../src/model";
 import { DEFAULT_STYLE, DISTRICT_COLORS } from "../src/style";
 describe("Water", () => {
@@ -9,9 +9,9 @@ describe("Water", () => {
     const m = new CityMap();
     const canal = m.addWaterway("canal", [[0, 0], [100, 0]]);
     const river = m.addWaterway("river", [[0, 50], [50, 80], [100, 50]]);
-    expect(canal).toMatchObject({ type: "canal", curved: false, name: "Canal #1",
+    expect(canal).toMatchObject({ type: "canal", controls: [], name: "Canal #1",
       width: DEFAULT_STYLE.streetWidth });
-    expect(river).toMatchObject({ type: "river", curved: true, name: "River #1",
+    expect(river).toMatchObject({ type: "river", controls: [1], name: "River #1",
       width: 2 * DEFAULT_STYLE.streetWidth });
   });
 
@@ -81,7 +81,7 @@ describe("Layers of a junction", () => {
   it("are found from how each pair meets, unless they contradict", () => {
     expect(wayLevels(ways, pairs, upperStreet)).toEqual(new Map([[1, 0], [2, 0], [3, 1]]));
     // Down over Up, Up over the river, the river over Down: a cycle.
-    const cycle = (a: Road, b: Road) =>
+    const cycle = (a: Way, b: Way) =>
       (a === down && b === up ? down.id : a === down && b === river ? river.id : up.id);
     expect(wayLevels(ways, pairs, cycle)).toBeNull();
   });
@@ -209,7 +209,7 @@ describe("CityMap", () => {
     const street = m.addStreet([[0, 0], [100, 0]]);
     const r1 = m.addRailway([[50, -50], [50, 50]]);
     const r2 = m.addRailway([[0, -10], [100, 10]]);
-    expect(r1).toMatchObject({ type: "railway", name: "", curved: true, width: RAILWAY_WIDTH });
+    expect(r1).toMatchObject({ type: "railway", name: "", width: RAILWAY_WIDTH });
     expect(upperStreet(street, r1)).toBe(street.id); // street above by default
     expect(upperStreet(r1, r2)).toBe(r2.id); // the later railway above by default
     setUpperStreet(r1, r2, r1.id);

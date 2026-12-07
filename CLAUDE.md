@@ -10,6 +10,8 @@ This is a graphic editor for drawing urban maps. This app works as a WYSIWYG GUI
 
 The project is developed on a Windows machine. For OS command-line operations (git, pytest etc.), use PowerShell. 
 
+Read docs/ARCHITECTURE.md to orient yourself; then open only the code files the session's tasks need. Keep the note up to date when a change alters what it says.
+
 Start with reading TODO.md where I document changes made manually since the latest session, and set agenda for the upcoming session.
 
 If the code was changed manually, run tests, identify and fix bugs. When doing manual updates, I don't bother about tests. The existing tests will most likely fail. First, identify failures caused by incompatibility of older tests with the new functionality - these tests should be edited or removed. Then, identify failures caused by bugs in the new functionality itself. These should be fixed by editing the main code. Distinguish these 2 categories.

@@ -1,0 +1,69 @@
+# CityPlanner architecture
+
+A browser app (TypeScript, Vite, no framework) for drawing city maps, saved as
+SVG files. This note says where things live and which ideas hold the code
+together. Each module's own doc comments give the details.
+
+## Modules
+
+| File | Role |
+|---|---|
+| `src/main.ts` | Entry point: creates the `App`. |
+| `src/app.ts` | Application shell: menu bar (File, Edit, Draw, View), hotkeys, dialogs, status line, open/save. |
+| `src/editor.ts` | The drawing area: tools, mouse handling, selection, control points, context menus, undo/redo, copy/paste, zoom, merging. All changes to the map go through it. |
+| `src/model.ts` | Data model (`CityMap` and its object types) and the rules of junctions: how two ways meet (`upperStreet`) and which layerings are possible (`validLayers`, `possibleLayers`). No geometry, no DOM. |
+| `src/geometry.ts` | Pure geometry: curves, street outlines and pieces, junctions, shorelines and fringes, street grids, label placement, joining lines. No DOM. |
+| `src/render.ts` | Builds the SVG picture of a map. The same element tree is shown in the editor and written to the file. |
+| `src/svgio.ts` | File format: `serializeMap` (via `renderMap`) and `parseMap`, including reading files of older versions. |
+| `src/style.ts` | `MapStyle` (colors, font size, default street width: kept per map, in the file) and fixed drawing constants. |
+| `src/contextMenu.ts` | The popup menu used for right-click menus and the menu bar. |
+| `src/files.ts` | Open/save through the File System Access API, with an upload/download fallback. |
+| `src/ui.css` | Editor page layout and editor-only marks (selection, handles, previews). Map styling is not here: it is in the SVG itself. |
+
+Dependencies run one way: `app` → `editor` → `render`/`svgio` → `geometry` → `model` (and `style`).
+
+## Data flow
+
+- `CityMap` holds plain objects in lists per kind (`streets`, `squares`, `basins`, `seas`, `fringes`, `grids`, `parks`, `districts`, `buildings`, `landmarks`), plus `width`, `height` and `style`. Objects are plain data: no methods, no cached geometry. Everything drawn is recomputed from them.
+- After every change the editor calls `redraw()`. It renders the whole map anew (`renderMap`), adds editor-only shapes (junction hit areas, selection marks, handles, previews), and replaces the SVG in the page. There is no incremental update.
+- Undo keeps whole copies of the map (`CityMap.clone`): `saveUndo()` before a change. A drag is one undo step.
+- The file is the rendered SVG. Each object's main shape carries its model values in `data-*` attributes, and `parseMap` reads only those; the visible geometry is never parsed back. Every shape and label of an object carries `data-<kind>="<id>"`, which is how clicks find objects (`Editor.objectAt`).
+
+## Core ideas
+
+**Ways and roads.** A `Road` is anything that meets others by crossings, bridges and tunnels: streets (including railways and waterways, which are streets of their own `type`), squares, basins and seas. A `Way` is a road or a quay. Streets, squares, water and fringes share **one id numbering** (`nextStreetId`), so `over` lists can refer to any of them.
+
+**Street geometry.** A street has `points` and `controls`, the indexes of the inner points that are curve controls. The line passes through every other point, bending sharply there. A run of controls between two such points is a chain of quadratic Beziers joined at the midpoints between controls (`curvePoints`, `streetLine`). The drawing tool only decides the roles of the points:
+
+- Straight: 2 points.
+- Polyline: no controls.
+- Curved: all inner points are controls.
+- Merged: a mix (`joinLines`).
+
+A ring is different: its points are the corners of a box, and its line is the ellipse inscribed in it. A street's band is cut into convex pieces, one per segment of its centre line. Overlaps, hidden side lines and junctions are all found by convex polygon clipping of these pieces.
+
+**Junctions and layers.** `findJunctions` groups the places where pairs of ways overlap into junctions. How a pair meets is stored as `over` lists: `a.over` holds `b.id` if `a` passes over `b`; neither means a crossing, or the default. `upperStreet` gives the defaults:
+
+- Water meets water by a crossing, and passes under squares. These pairs are fixed.
+- A street passes over water by a bridge.
+- Railways always meet by bridges.
+- Ways that meet in water cannot cross there.
+
+A junction's ways are arranged in layers (`Layers`), and `validLayers` rejects impossible arrangements. A pair meets the same way everywhere it meets.
+
+**Shorelines and fringes.** Water outlines merge where waters meet (`shoreRuns`). A fringe (quay or beach) follows the merged shoreline between two `ShoreEnd`s, but only along the water shorelines listed in its `via`. It runs with land on its right on screen. Side 0 of a waterway is offset along the normal (−dy, dx), so for a waterway drawn left to right it is the lower bank, on screen. `fringeLayout` computes the shoreline stretches and bands of all fringes; `render` and `editor` share it. A quay meets streets, railways and squares as a street does, independent of its water (default: a crossing). A quay counts as auto: a pedestrian way crossing it gets an auto-filled patch. A quay passes over other water than its own by a bridge.
+
+**Rendering layers**, bottom to top: land, districts, parks, water, fringes, street and square fills (pedestrian under auto), side lines, shorelines, railways, tunnel sides, buildings, landmarks, labels. Side lines are hidden where another way covers them (`hiders`). A way under water or under a quay has its fill cut out by an SVG mask (`cutMask`).
+
+**Street grids.** A grid is a polygon plus parameters. Its streets are real streets of the map, listed in `grid.streets`, and rebuilt by `Editor.fitGrid` whenever the grid changes. They keep their ids in order, so their junction settings survive. A click on a grid street selects the grid.
+
+**The editor's view vs. the file.** `Editor.viewMap()` is a shallow copy of the map used only for drawing. It has the font size divided by the zoom (labels keep their size on screen), and it leaves out shapes that zooming out shrinks below 5 px, so they meet nothing either. `applyZoom` then scales the SVG and counter-scales icons. The saved file is always rendered from the map itself, at its own style.
+
+## Conventions
+
+- **File compatibility.** `parseMap` must keep reading files of all older versions. New fields get defaults when missing; older encodings are converted on load. For example, `data-curved` becomes `controls`, and fringe ids that clash with street ids are renumbered. Add such conversions there, with a test in `tests/svgio.test.ts`.
+- **Units.** Coordinates are map px, y grows downwards, angles are clockwise on screen. Sizes meant to stay constant on screen (label gap and padding) are fractions of the font size.
+- **Doc comments** describe behaviour in plain words, as the user sees it. Constants carry their meaning and unit.
+- **Tests** (Vitest with jsdom) live in `tests/`, one file per module: `editor`, `geometry`, `model`, `svgio`. Editor tests drive the editor through its public methods and synthetic DOM events. jsdom gives elements no size, so zoom tests stub `clientWidth`/`clientHeight`.
+- **Commands**: `npm test`, `npm run typecheck` (also try `npx tsc --noEmit --noUnusedLocals`), `npm run build`, `npm run dev`.
+- **Files** use LF line endings, with no BOM.

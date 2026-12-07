@@ -17,10 +17,11 @@
  * water, it is not filled (a mask cuts the water out of its fill) and its
  * sides are drawn dashed.
  *
- * A fringe lies in its water's layer: a street passing over the water passes
- * over its quays and beaches too, a street under it goes under them. A street
- * that meets a quay but not the water it runs along crosses it: the street's sides are
- * hidden on the quay, and the street's fill covers the quay's border.
+ * A quay meets streets, railways and squares as a street does, whatever its
+ * water does. At a crossing, the street's sides are hidden on the quay, and
+ * the street's fill covers the quay's border; under the quay, the street's
+ * fill is cut out there too; over it, the street is drawn whole. A quay passes
+ * over other water than its own by a bridge.
  *
  * Each object's main shape holds its model values in data-* attributes (read
  * back by svgio.parseMap): <g class="street"> (railways and waterways too),
@@ -35,16 +36,16 @@
 import {
   areaCenter, type Band, bandOutline, bandPieces, boundingBox, boxesOverlap,
   type CurvedLabelPlacement,
-  curvedLabelPlacement, findJunctions, fringeBands, fringeLabelLine, fringeShores, shoreRuns,
-  junctionAreas, wetPairs,
+  curvedLabelPlacement, findJunctions, fringeLabelLine, fringeLayout, isStraight, junctionAreas,
+  type QuayPieces, wetPairs,
   labelPlacement, pathLabelPlacement, type Point, polygonCenter, polylineOutside, roadOutline,
-  roadPieces, roadSides, seaOutline, shapeOutline, sharedParts, streetOutline, streetPath,
+  roadPieces, roadSides, seaOutline, shapeOutline, sharedAreas, sharedParts, streetOutline, streetPath,
 } from "./geometry";
 import {
   type Basin, type BasinShape, type Building, type CityMap, type District, type Fringe, type Grid,
   isSquare,
   isWater, type Landmark, type LandmarkKind, pairKey, type Park, type Road, roadKind, type Sea,
-  type ShoreEnd, type Square, type Street, type UpperOf, upperStreet,
+  type ShoreEnd, type Square, type SquareType, type Street, type UpperOf, upperStreet,
 } from "./model";
 import {
   DISTRICT_COLORS, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING, DISTRICT_STROKE_WIDTH,
@@ -124,18 +125,9 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
   const waters = map.roads().filter(isWater);
   // Streets and squares, not railways nor water.
   const roads = map.roads().filter((r) => r.type !== "railway" && !isWater(r));
-  const runs = shoreRuns(waters);
-  const shores = new Map(map.fringes.map((f) => [f.id, fringeShores(f, runs, waters)]));
-  const bands = fringeBands(map.fringes.map((f) => ({ fringe: f, shores: shores.get(f.id)! })));
-  hideUnderQuays(map, bands, roads, hiders, upper);
+  const { shores, bands, quays } = fringeLayout(map.fringes, waters);
+  const underQuays = meetQuays(quays, bands, map.roads(), hiders, patches, upper);
   const bridges = quayBridges(map, bands, waters, hiders);
-  // Per id of water, the outlines of the quays along it: over a street in a tunnel under it.
-  const quays = new Map<number, Point[][]>();
-  for (const f of map.fringes.filter((q) => q.type === "quay")) {
-    for (const [w] of f.via) {
-      quays.set(w, [...(quays.get(w) ?? []), ...bands.get(f.id)!.map(bandOutline)]);
-    }
-  }
 
   const defs = svgEl(doc, "defs");
   const districts = svgEl(doc, "g", { class: "districts" });
@@ -175,7 +167,7 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
   for (const w of waters) {
     water.append(renderWater(doc, w, st));
     shorelines.append(...renderRoadSides(doc, w, hiders.get(w.id)!, st));
-    if (!("curved" in w) && w.name) {
+    if (!("controls" in w) && w.name) {
       labels.append(renderAreaLabel(doc, roadKind(w), w, st.fontSize, st.waterStroke));
     }
   }
@@ -185,22 +177,18 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
   // Pedestrian fills first, under the auto ones.
   for (const r of [...roads.filter((r) => r.type === "pedestrian"),
     ...roads.filter((r) => r.type === "auto")]) {
-    if (isSquare(r)) {
-      fills.append(renderSquareFill(doc, r, st));
-    } else {
-      const fill = renderStreetFill(doc, r as Street, st);
-      // A street in a tunnel is not filled under the water over it.
-      const tunnel = tunnels.get(r.id);
-      if (tunnel) {
-        fill.lastElementChild!.setAttribute("mask", tunnelMask(doc, defs, r, tunnel, quays));
-      }
-      fills.append(fill);
+    // Not filled under the water over its tunnel, nor under quays over it.
+    const cut = [...(tunnels.get(r.id)?.waters.map(roadOutline) ?? []), ...(underQuays.get(r.id) ?? [])];
+    const fill = isSquare(r) ? renderSquareFill(doc, r, st) : renderStreetFill(doc, r as Street, st);
+    if (cut.length > 0) {
+      (isSquare(r) ? fill : fill.lastElementChild!).setAttribute("mask", cutMask(doc, defs, r, cut));
     }
+    fills.append(fill);
   }
-  for (const { road, area } of patches) {
+  for (const patch of patches) {
     fills.append(svgEl(doc, "polygon", {
-      [roadAttr(road)]: String(road.id), points: pointsAttr(area),
-      fill: st.pedestrianFill, stroke: "none",
+      [roadAttr(patch.road)]: String(patch.road.id), points: pointsAttr(patch.area),
+      fill: streetFill(patch, st), stroke: "none",
     }));
   }
   for (const r of roads) {
@@ -277,24 +265,36 @@ function quayBridges(
 }
 
 /**
- * Hide the sides of streets and squares where they meet a quay, unless they
- * pass over water the quay runs along: then they pass over the quay too.
+ * Where quays meet streets, railways and squares (see findJunctions): unless
+ * the way passes over the quay, its side lines (a railway's line) are hidden
+ * on the quay. Under a quay, its fill is cut out there too, so that the quay
+ * shows: returned, per id of way, as the outlines of the quays over it. A
+ * quay is auto: where a pedestrian way crosses it, the crossing is filled auto
+ * (patches).
  */
-function hideUnderQuays(
-  map: CityMap, bands: Map<number, Band[]>, roads: Road[], hiders: Map<number, Point[][]>,
-  upper: UpperOf,
-): void {
-  for (const f of map.fringes.filter((q) => q.type === "quay")) {
-    const pieces = bands.get(f.id)!.flatMap(bandPieces);
-    if (pieces.length === 0) continue;
-    const waters = f.via.map(([w]) => map.getRoad(w)).filter((w): w is Road => w !== undefined);
+function meetQuays(
+  quays: QuayPieces[], bands: Map<number, Band[]>, ways: Road[], hiders: Map<number, Point[][]>,
+  patches: Patch[], upper: UpperOf,
+): Map<number, Point[][]> {
+  const under = new Map<number, Point[][]>();
+  for (const { quay, pieces } of quays) {
     const box = boundingBox(pieces.flat());
-    for (const r of roads) {
-      if (!boxesOverlap(box, boundingBox(roadOutline(r)))) continue;
-      const over = waters.some((w) => upper(r, w) === r.id && junctionAreas(r, w).length > 0);
-      if (!over) hiders.get(r.id)!.push(...pieces);
+    for (const r of ways) {
+      if (isWater(r) || !boxesOverlap(box, boundingBox(roadOutline(r)))) continue;
+      const areas = sharedAreas(roadPieces(r), pieces);
+      if (areas.length === 0) continue;
+      const top = upper(r, quay);
+      if (top === r.id) continue;
+      hiders.get(r.id)!.push(...pieces);
+      if (top === null && r.type === "pedestrian") {
+        for (const area of areas) patches.push({ road: r, area, type: "auto" });
+      }
+      if (top === quay.id) {
+        under.set(r.id, [...(under.get(r.id) ?? []), ...bands.get(quay.id)!.map(bandOutline)]);
+      }
     }
   }
+  return under;
 }
 
 /** Attribute every shape of a street, square or water carries its id in. */
@@ -308,16 +308,16 @@ function roadAttr(r: Road): string {
  * shorelines: all it meets, except those it passes over. A railway hides no
  * street's sides nor shorelines: under it they go on, over it they cut it.
  * patches: junction areas where a pedestrian street passes over an auto one,
- * so filled pedestrian. tunnels: per id of a street or railway in a tunnel,
+ * so filled pedestrian (see Patch). tunnels: per id of a street or railway in a tunnel,
  * the water over it, and the streets and squares over it there.
  */
 function streetOverlaps(streets: Road[], upperOf: UpperOf): {
   hiders: Map<number, Point[][]>;
-  patches: { road: Road; area: Point[] }[];
+  patches: Patch[];
   tunnels: Map<number, Tunnel>;
 } {
   const hiders = new Map<number, Point[][]>(streets.map((s) => [s.id, []]));
-  const patches: { road: Road; area: Point[] }[] = [];
+  const patches: Patch[] = [];
   const tunnels = new Map<number, Tunnel>();
   // Per id, pieces of the streets and squares passing over it.
   const covers = new Map<number, Point[][]>(streets.map((s) => [s.id, []]));
@@ -335,7 +335,7 @@ function streetOverlaps(streets: Road[], upperOf: UpperOf): {
       }
       const [top, bottom] = upper === a.id ? [a, b] : [b, a];
       if (upper !== null && top.type === "pedestrian" && bottom.type === "auto") {
-        for (const area of junctionAreas(a, b)) patches.push({ road: top, area });
+        for (const area of junctionAreas(a, b)) patches.push({ road: top, area, type: "pedestrian" });
       }
       if (upper === null) return;
       const [topPieces, bottomPieces] = upper === a.id
@@ -363,27 +363,32 @@ interface Tunnel {
   covers: Point[][];
 }
 
-function streetFill(s: Road, st: MapStyle): string {
+/**
+ * A junction area of a street or square filled other than it, over all
+ * fills: as the type given, auto or pedestrian.
+ */
+interface Patch {
+  road: Road;
+  area: Point[];
+  type: SquareType;
+}
+
+function streetFill(s: { type: string }, st: MapStyle): string {
   return s.type === "pedestrian" ? st.pedestrianFill : st.streetFill;
 }
 
 /**
- * A mask that hides a street's fill under the water of its tunnel and that
- * water's quays (quays: outlines per id of water), so that the water, and
- * anything over the water, shows there.
+ * A mask that hides a street's or square's fill under the outlines (of the
+ * water over its tunnel, of quays over it), so that what lies there shows.
  */
-function tunnelMask(
-  doc: Document, defs: SVGDefsElement, r: Road, tunnel: Tunnel, quays: Map<number, Point[][]>,
-): string {
-  const id = `tunnel-mask-${r.id}`;
+function cutMask(doc: Document, defs: SVGDefsElement, r: Road, outlines: Point[][]): string {
+  const id = `cut-mask-${r.id}`;
   const [x1, y1, x2, y2] = boundingBox(roadOutline(r));
   const box = { x: x1 - 1, y: y1 - 1, width: x2 - x1 + 2, height: y2 - y1 + 2 };
   const mask = svgEl(doc, "mask", { id, maskUnits: "userSpaceOnUse", ...box });
   mask.append(svgEl(doc, "rect", { ...box, fill: "white" }));
-  for (const w of tunnel.waters) {
-    for (const outline of [roadOutline(w), ...(quays.get(w.id) ?? [])]) {
-      mask.append(svgEl(doc, "polygon", { points: pointsAttr(outline), fill: "black" }));
-    }
+  for (const outline of outlines) {
+    mask.append(svgEl(doc, "polygon", { points: pointsAttr(outline), fill: "black" }));
   }
   defs.append(mask);
   return `url(#${id})`;
@@ -410,7 +415,7 @@ function renderTunnel(doc: Document, r: Road, tunnel: Tunnel, st: MapStyle): SVG
  */
 function renderWater(doc: Document, w: Road, st: MapStyle): SVGElement {
   const paint = { fill: st.waterFill, stroke: "none" };
-  if ("curved" in w) {
+  if ("controls" in w) {
     const g = streetGroup(doc, w);
     g.append(svgEl(doc, "polygon", {
       "data-street": String(w.id), points: pointsAttr(streetOutline(w)), ...paint,
@@ -460,6 +465,7 @@ function renderFringe(
     "data-width": f.width,
     "data-label-pos": f.labelPos,
   });
+  if (f.over.length > 0) g.setAttribute("data-over", f.over.join(" "));
   const id = String(f.id);
   g.append(svgEl(doc, "path", {
     class: "hit", "data-fringe": id,
@@ -495,11 +501,11 @@ function streetGroup(doc: Document, s: Street): SVGGElement {
     "data-id": String(s.id),
     "data-name": s.name,
     "data-type": s.type,
-    "data-curved": String(s.curved),
     "data-points": pointsAttr(s.points),
     "data-width": s.width,
     "data-label-pos": s.labelPos,
   };
+  if (s.controls.length > 0) attrs["data-controls"] = s.controls.join(" ");
   if (s.ring) attrs["data-ring"] = "true";
   if (s.over.length > 0) attrs["data-over"] = s.over.join(" ");
   return svgEl(doc, "g", attrs);
@@ -584,14 +590,14 @@ function pathData(points: Point[]): string {
 }
 
 /**
- * A straight street's label is rotated along it; a curved one's bends along
- * it. A ring has 2 labels alike, on opposite sides: at labelPos and half the
- * ring further.
+ * A straight street's label is rotated along it; another's bends along it. A
+ * ring has 2 labels alike, on opposite sides: at labelPos and half the ring
+ * further.
  */
 function renderStreetLabel(
   doc: Document, defs: SVGDefsElement, s: Street, color: string, st: MapStyle,
 ): SVGTextElement[] {
-  if (!s.curved) {
+  if (isStraight(s)) {
     const lp = labelPlacement(s, st.fontSize);
     const text = renderLabel(doc, "street", s.id, s.name, lp.x, lp.y, st.fontSize, color);
     text.setAttribute("transform", `rotate(${fmt(lp.angle)} ${fmt(lp.x)} ${fmt(lp.y)})`);

@@ -4,17 +4,28 @@
 
 # TODOs
 
-## Irregular street grid
+## Quay/street junction
 
-Add a third street grid type, Irregular, next to Rectangular and Radial (Draw > Street grid, hotkey G). It imitates the irregular lanes of a medieval city by recursive splitting:
+Quay may cross a normal street as a normal street, idedependent of its water body: crossing and both bridge options should be available. For a beach, the existing logic remains.
 
-* The polygon is cut by a straight street near its middle, roughly across its longest side; the position and direction of the cut are shifted randomly.
-* With some random chance (=Dead end fraction), the cut is cropped at one of its ends, making it a dead end.
-* Each of the 2 resulting parts is cut the same way, and so on, until every part is smaller than the block size.
-* The cuts are the grid's streets, each cropped by the part it cuts (giving T-junctions), as with the other grid types.
+## Zoom
 
-Context menu options: Block size (instead of the numbers of streets), Street width, Randomness, Dead end fraction, Separate. The anchor moves and rotates the streets as in the other grid types: it shifts the first cut, and turns the direction of all cuts.
+In toolbar/View, add a Zoom option opening a submenu: Full canvas, Zoom in (hotkey "+"), Zoom out (hotkey "-"). The maximal zoom is the full canvas and the minimal one is normal size * 10. Objects behavior on zoom:
 
-## More landmarks
+* All shapes (streets, districts, buildings, shorelines, ...) scale. If their minimal size drops below 5px, they disapear with their attached labels and icons.
 
-Science/Educational, rendered as a book
+* Icons and labels themselves don't scale.
+
+## Polyline streets
+
+* Add a new type of the street, Polyline (hotkey "P"). Place it above Curved in the street type menu. It is drawn in the same way as Curved, but all segments are straight and angles are not curved.
+
+## Merger
+
+* Add a possibility to select multiple streets on Ctrl+click. Multiple selection does not highlight control points and doesn't allow to move/rotate/reshape. Context menu options are: "Set width" (for all selected streets at once) and "Merge". Only streets with equal width can be merged. On "Merge" selected, the closest endpoints of selected streets are connected by curved lines (quadratic Bezier). A menu pops up, offering to choose a name for the merged street; options are names or constituent streets and "Other" (freeform text).
+
+* Railways and waterways can be multiselected and merged the same way.
+
+* A quay cannot be merged with a street or a quay of another shoreline. But quays of the same shoreline can be multiselected and merged the same way.
+
+* Beaches of the same shoreline can be multiselected and merged the same way.

@@ -19,7 +19,8 @@ const APP_NAME = "CityPlanner";
  * waterway types, F a menu of shoreline fringe types, G a menu of street grid types.
  */
 const TOOL_KEYS: Record<string, Tool> = {
-  Space: "select", KeyS: "street", KeyC: "curve", KeyR: "railway", KeyP: "park", KeyD: "district",
+  Space: "select", KeyS: "street", KeyP: "polyline", KeyC: "curve", KeyR: "railway", KeyK: "park",
+  KeyD: "district",
 };
 
 /** Map colors set in Edit > Colors, in dialog order. */
@@ -185,16 +186,29 @@ export class App {
     }
     if (name === "View") {
       const hidden = this.districtsHidden;
-      return [{
-        label: hidden ? "Show districts" : "Hide districts",
-        action: () => this.workspace.classList.toggle("hide-districts", !hidden),
-      }];
+      return [
+        {
+          label: "Zoom",
+          submenu: [
+            { label: "Full canvas", action: () => ed.zoomFull() },
+            { label: "Zoom in", shortcut: "+", action: () => ed.zoomBy(1) },
+            { label: "Zoom out", shortcut: "-", action: () => ed.zoomBy(-1) },
+          ],
+        },
+        {
+          label: hidden ? "Show districts" : "Hide districts",
+          action: () => this.workspace.classList.toggle("hide-districts", !hidden),
+        },
+      ];
     }
     return [
       {
-        label: "Street", checked: ed.tool === "street" || ed.tool === "curve" || ed.tool === "ring",
+        label: "Street",
+        checked: ed.tool === "street" || ed.tool === "polyline" || ed.tool === "curve"
+          || ed.tool === "ring",
         submenu: [
           { label: "Straight", shortcut: "S", ...tool("street") },
+          { label: "Polyline", shortcut: "P", ...tool("polyline") },
           { label: "Curved", shortcut: "C", ...tool("curve") },
           { label: "Ring", ...tool("ring") },
         ],
@@ -208,7 +222,7 @@ export class App {
         label: "Landmark", shortcut: "L", checked: ed.tool === "landmark",
         submenu: this.landmarkItems(),
       },
-      { label: "Park", shortcut: "P", ...tool("park") },
+      { label: "Park", shortcut: "K", ...tool("park") },
       { label: "District", shortcut: "D", ...tool("district") },
       {
         label: "Building", shortcut: "B", checked: ed.tool === "building",
@@ -312,7 +326,8 @@ export class App {
   private refresh(): void {
     const name = this.fileName ?? "Untitled";
     document.title = `${this.editor.dirty ? "*" : ""}${name} - ${APP_NAME}`;
-    this.status.textContent = `${this.hint()}    |    Right-click an object to edit it`;
+    const zoom = `Zoom ${Math.round(this.editor.zoom * 100)}%`;
+    this.status.textContent = `${this.hint()}    |    Right-click an object to edit it    |    ${zoom}`;
   }
 
   /** What the current tool expects next. */
@@ -323,18 +338,21 @@ export class App {
       case "select":
         return "Select: click an object (Del deletes it), drag its control points to move "
           + "or reshape it, right-drag to rotate; drag a name to move it, click it to rename; "
-          + "a grid's anchor moves and rotates its streets";
+          + "a grid's anchor moves and rotates its streets; Ctrl+click picks several ways "
+          + "to merge";
       case "street":
         return drawing ? "Street: click the end point (Esc to cancel)"
           : "Street: click the start point";
       case "ring":
         return drawing ? "Ring: click the opposite corner of its box (Esc to cancel)"
           : "Ring: click a corner of its box";
+      case "polyline":
       case "curve":
       case "railway":
       case "waterway": {
-        const what = ed.tool === "curve" ? "Curved street" : ed.tool === "railway" ? "Railway"
-          : ed.waterwayType === "river" ? "River" : "Canal";
+        const what = ed.tool === "polyline" ? "Polyline street"
+          : ed.tool === "curve" ? "Curved street" : ed.tool === "railway" ? "Railway"
+            : ed.waterwayType === "river" ? "River" : "Canal";
         if (what === "Canal") {
           return drawing ? "Canal: click the end point (Esc to cancel)"
             : "Canal: click the start point";
@@ -396,6 +414,8 @@ export class App {
       this.editor.deleteSelected();
     } else if (e.key === "Enter") {
       this.editor.finishDrawing();
+    } else if (plain && (e.key === "+" || e.key === "=" || e.key === "-")) {
+      this.editor.zoomBy(e.key === "-" ? -1 : 1); // "=" is "+" without Shift
     } else if (plain && !e.shiftKey && e.code in TOOL_KEYS) {
       e.preventDefault(); // Space would scroll the page or press a focused button
       this.editor.tool = TOOL_KEYS[e.code];

@@ -71,6 +71,13 @@ body {
   stroke-dasharray: 6 3;
 }
 
+/* Editor marks keep their line width on screen at any zoom. */
+.workspace .handle,
+.workspace .preview,
+.workspace .selected {
+  vector-effect: non-scaling-stroke;
+}
+
 /* Control points of the selected object. */
 .workspace .handle {
   fill: #fff;

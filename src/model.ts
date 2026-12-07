@@ -7,9 +7,9 @@ export const DEFAULT_MAP_WIDTH = 1200;
 export const DEFAULT_MAP_HEIGHT = 800;
 
 /**
- * A railway is a street of its own type: unnamed, of fixed width, always
- * curved. A waterway is a street of type canal (always straight) or river
- * (always curved).
+ * A railway is a street of its own type: unnamed, of fixed width, drawn
+ * curved. A waterway is a street of type canal (drawn straight) or river
+ * (drawn curved).
  */
 export const STREET_TYPES = ["auto", "pedestrian", "railway", "canal", "river"] as const;
 export type StreetType = (typeof STREET_TYPES)[number];
@@ -23,15 +23,17 @@ export interface Street {
   name: string;
   type: StreetType;
   /**
-   * Control points: a straight street has its two ends; a ring the corners of
-   * its box, as a box shape (see SHAPE_KINDS).
+   * Control points: the street runs from the first to the last; a ring has
+   * the corners of its box instead, as a box shape (see SHAPE_KINDS).
    */
   points: Point[];
   /**
-   * A curved street runs from the first to the last point, pulled toward those
-   * between. A ring is curved too.
+   * Indexes of the inner points that are curve controls: the street is pulled
+   * toward them. It passes through the others, bending sharply there. Drawn
+   * straight, a street has none; drawn curved, all of its inner points; merged
+   * of others, some (see geometry.streetLine). A ring has none.
    */
-  curved: boolean;
+  controls: number[];
   /** A ring street: a closed ellipse inscribed in the box of its points. */
   ring: boolean;
   width: number;
@@ -169,7 +171,9 @@ export interface ShoreEnd {
  * merged shoreline from one end to the other, wherever the waters move, but
  * only along the water shorelines it was drawn along: water added across it
  * later breaks it. Its outer border moves with its width; its inner border
- * is the shoreline. It lies in the water's layer.
+ * is the shoreline. A quay meets streets, railways and squares as a street
+ * does, whatever its water does; a beach meets none. Fringes share the id
+ * numbering of streets.
  */
 export interface Fringe {
   id: number;
@@ -183,6 +187,8 @@ export interface Fringe {
   width: number;
   /** Position of the label centre along the fringe: 0 = start, 1 = end. */
   labelPos: number;
+  /** Ids of the ways a quay passes over by a bridge. */
+  over: number[];
 }
 
 export const GRID_TYPES = ["rectangular", "radial", "irregular"] as const;
@@ -229,19 +235,22 @@ export const GRID_COUNTS: Record<GridType, [number, number]> = {
  * tunnels.
  */
 export type Road = Street | Square | Basin | Sea;
-export type RoadKind = "street" | "square" | "basin" | "sea";
+/** Roads, and quays, which meet them too: what junctions are made of. */
+export type Way = Road | Fringe;
+export type RoadKind = "street" | "square" | "basin" | "sea" | "fringe";
 
-export function roadKind(r: Road): RoadKind {
-  if ("curved" in r) return "street";
+export function roadKind(r: Way): RoadKind {
+  if ("controls" in r) return "street";
+  if ("via" in r) return "fringe";
   return r.type === "basin" || r.type === "sea" ? r.type : "square";
 }
 
-export function isSquare(r: Road): r is Square {
+export function isSquare(r: Way): r is Square {
   return roadKind(r) === "square";
 }
 
 /** Waterways, basins and seas. */
-export function isWater(r: Road): boolean {
+export function isWater(r: Way): boolean {
   return r.type === "canal" || r.type === "river" || r.type === "basin" || r.type === "sea";
 }
 
@@ -249,7 +258,7 @@ export function isWater(r: Road): boolean {
  * Water meets water by a crossing, and passes under a square: always, with no
  * choice of bridge or tunnel.
  */
-export function fixedJunction(a: Road, b: Road): boolean {
+export function fixedJunction(a: Way, b: Way): boolean {
   return (isWater(a) && (isWater(b) || isSquare(b))) || (isWater(b) && isSquare(a));
 }
 
@@ -287,7 +296,7 @@ export interface ObjectRef {
  * bridges cannot cross over water, nor two tunnels under it; unless set
  * otherwise the later of them passes over the earlier one, as railways do.
  */
-export function upperStreet(a: Road, b: Road, wet = false): number | null {
+export function upperStreet(a: Way, b: Way, wet = false): number | null {
   if (fixedJunction(a, b)) return fixedUpper(a, b);
   const waterA = isWater(a);
   const waterB = isWater(b);
@@ -304,23 +313,23 @@ export function upperStreet(a: Road, b: Road, wet = false): number | null {
 }
 
 /** A pair of ways as one string, the same either way round: "3-7". */
-export function pairKey(a: Road, b: Road): string {
+export function pairKey(a: Way, b: Way): string {
   return a.id < b.id ? `${a.id}-${b.id}` : `${b.id}-${a.id}`;
 }
 
 /** A way's name, as shown in menus: an unnamed railway's by its id. */
-export function wayName(r: Road): string {
+export function wayName(r: Way): string {
   return r.name || `${r.type === "railway" ? "Railway" : "Way"} #${r.id}`;
 }
 
 /** How a fixed junction (see fixedJunction) meets: water by a crossing, a square on top. */
-function fixedUpper(a: Road, b: Road): number | null {
+function fixedUpper(a: Way, b: Way): number | null {
   if (isWater(a) && isWater(b)) return null;
   return isWater(a) ? b.id : a.id;
 }
 
 /** Make the junction of a and b a crossing (upperId null) or a bridge of upperId. */
-export function setUpperStreet(a: Road, b: Road, upperId: number | null): void {
+export function setUpperStreet(a: Way, b: Way, upperId: number | null): void {
   a.over = a.over.filter((id) => id !== b.id);
   b.over = b.over.filter((id) => id !== a.id);
   if (upperId === a.id) a.over.push(b.id);
@@ -337,10 +346,10 @@ export function setUpperStreet(a: Road, b: Road, upperId: number | null): void {
 export type Layers = number[][];
 
 /** How a pair of ways meets: the id of the upper way, or null for a crossing. */
-export type UpperOf = (a: Road, b: Road) => number | null;
+export type UpperOf = (a: Way, b: Way) => number | null;
 
 /** How a and b meet in the layers. */
-export function upperIn(layers: Layers, a: Road, b: Road): number | null {
+export function upperIn(layers: Layers, a: Way, b: Way): number | null {
   const la = layers.findIndex((level) => level.includes(a.id));
   const lb = layers.findIndex((level) => level.includes(b.id));
   if (la === lb) return null;
@@ -352,7 +361,7 @@ export function upperIn(layers: Layers, a: Road, b: Road): number | null {
  * junction meet; null if they contradict each other (a way above another and
  * level with it, or above itself through others).
  */
-export function wayLevels(ways: Road[], pairs: [Road, Road][], upper: UpperOf):
+export function wayLevels(ways: Way[], pairs: [Way, Way][], upper: UpperOf):
   Map<number, number> | null {
   const parent = new Map(ways.map((w): [number, number] => [w.id, w.id]));
   const find = (id: number): number => (parent.get(id) === id ? id : find(parent.get(id)!));
@@ -400,7 +409,7 @@ export function wayLevels(ways: Road[], pairs: [Road, Road][], upper: UpperOf):
  * junction with water: two bridges cannot cross over water; and at most one
  * way goes under water: there is one tunnel at most.
  */
-export function validLayers(ways: Road[], pairs: [Road, Road][], upper: UpperOf): boolean {
+export function validLayers(ways: Way[], pairs: [Way, Way][], upper: UpperOf): boolean {
   const withWater = ways.some(isWater);
   const rels = pairs.map(([a, b]) => ({ a, b, u: upper(a, b) }));
   for (const { a, b, u } of rels) {
@@ -443,7 +452,7 @@ function orderedPartitions(ids: number[]): Layers[] {
  * its pairs may meet: the fewest levels first. All on one level, a crossing,
  * is first if possible.
  */
-export function possibleLayers(ways: Road[], pairs: [Road, Road][]): Layers[] {
+export function possibleLayers(ways: Way[], pairs: [Way, Way][]): Layers[] {
   const seen = new Set<string>();
   const out: Layers[] = [];
   for (const layers of orderedPartitions(ways.map((w) => w.id))) {
@@ -454,6 +463,11 @@ export function possibleLayers(ways: Road[], pairs: [Road, Road][]): Layers[] {
     if (validLayers(ways, pairs, upper)) out.push(layers);
   }
   return out.sort((p, q) => p.length - q.length);
+}
+
+/** Indexes of the inner points: all curve controls, for a street drawn curved. */
+export function innerIndexes(points: Point[]): number[] {
+  return points.slice(1, -1).map((_, i) => i + 1);
 }
 
 function nextId(items: { id: number }[]): number {
@@ -524,23 +538,32 @@ export class CityMap {
     return this.roads().find((r) => r.id === id);
   }
 
-  /** Next id of a street or square: they share one numbering. */
-  nextStreetId(): number {
-    return nextId(this.roads());
+  /** The road or fringe of the id. */
+  getWay(id: number): Way | undefined {
+    return this.getRoad(id) ?? this.get("fringe", id);
   }
 
-  /** A straight street has 2 points; a curved one may have more. */
-  addStreet(points: Point[], curved = false, width = this.style.streetWidth): Street {
-    if (points.length < 2 || (!curved && points.length > 2)) {
-      throw new Error("A straight street needs 2 points, a curved one at least 2");
+  /** Next id of a street, square, water or fringe: they share one numbering. */
+  nextStreetId(): number {
+    return nextId([...this.roads(), ...this.fringes]);
+  }
+
+  /**
+   * A street through the points: at least 2; `controls` are the indexes of
+   * the inner ones that are curve controls (see Street).
+   */
+  addStreet(points: Point[], controls: number[] = [], width = this.style.streetWidth): Street {
+    if (points.length < 2) throw new Error("A street needs at least 2 points");
+    if (controls.some((i) => !Number.isInteger(i) || i < 1 || i > points.length - 2)) {
+      throw new Error("Only inner points of a street can be curve controls");
     }
     if (points.slice(1).every(([x, y]) => x === points[0][0] && y === points[0][1])) {
       throw new Error("A street needs distinct points");
     }
     const id = this.nextStreetId();
     const street: Street = {
-      id, name: `Street #${id}`, type: "auto", points, curved, ring: false, width, labelPos: 0.5,
-      over: [],
+      id, name: `Street #${id}`, type: "auto", points, controls, ring: false, width,
+      labelPos: 0.5, over: [],
     };
     this.streets.push(street);
     return street;
@@ -549,13 +572,13 @@ export class CityMap {
   /** A ring street of the box of the corners TL, TR, BR, BL (see Street). */
   addRing(corners: Point[]): Street {
     if (corners.length !== 4) throw new Error("A ring needs the 4 corners of its box");
-    const ring = this.addStreet(corners, true);
+    const ring = this.addStreet(corners);
     ring.ring = true;
     return ring;
   }
 
   addRailway(points: Point[]): Street {
-    const railway = this.addStreet(points, true, RAILWAY_WIDTH);
+    const railway = this.addStreet(points, innerIndexes(points), RAILWAY_WIDTH);
     railway.type = "railway";
     railway.name = "";
     return railway;
@@ -568,7 +591,8 @@ export class CityMap {
   addWaterway(type: WaterwayType, points: Point[]): Street {
     const river = type === "river";
     const number = this.streets.filter((s) => s.type === type).length + 1;
-    const waterway = this.addStreet(points, river, (river ? 2 : 1) * this.style.streetWidth);
+    const waterway = this.addStreet(points, river ? innerIndexes(points) : [],
+      (river ? 2 : 1) * this.style.streetWidth);
     waterway.type = type;
     waterway.name = `${river ? "River" : "Canal"} #${number}`;
     return waterway;
@@ -667,9 +691,9 @@ export class CityMap {
   addFringe(type: FringeType, course: Pick<Fringe, "from" | "to" | "via">): Fringe {
     const number = this.fringes.filter((f) => f.type === type).length + 1;
     const fringe: Fringe = {
-      id: nextId(this.fringes), name: `${type === "quay" ? "Quay" : "Beach"} #${number}`,
+      id: this.nextStreetId(), name: `${type === "quay" ? "Quay" : "Beach"} #${number}`,
       type, from: course.from, to: course.to, via: course.via,
-      width: this.style.streetWidth, labelPos: 0.5,
+      width: this.style.streetWidth, labelPos: 0.5, over: [],
     };
     this.fringes.push(fringe);
     return fringe;
@@ -699,11 +723,11 @@ export class CityMap {
 
   delete(ref: ObjectRef): void {
     const { kind, id } = ref;
-    if (kind === "street" || kind === "square" || kind === "basin" || kind === "sea") {
+    if (kind === "street" || kind === "square" || kind === "basin" || kind === "sea"
+      || kind === "fringe") {
       this.deleteStreet(id);
     }
     else if (kind === "grid") this.deleteGrid(id);
-    else if (kind === "fringe") this.fringes = this.fringes.filter((f) => f.id !== id);
     else if (kind === "landmark") this.landmarks = this.landmarks.filter((l) => l.id !== id);
     else if (kind === "park") this.parks = this.parks.filter((p) => p.id !== id);
     else if (kind === "building") this.buildings = this.buildings.filter((b) => b.id !== id);
@@ -711,18 +735,21 @@ export class CityMap {
   }
 
   /**
-   * Remove the street, square or water, the bridges and tunnels others have
-   * over it, and the fringes with an end on water; fringes running along it
-   * between their ends lose that stretch.
+   * Remove the street, square, water or fringe, and the bridges and tunnels
+   * others have over it. Removing water removes the fringes with an end on
+   * it; fringes running along it between their ends lose that stretch.
    */
   deleteStreet(id: number): void {
     this.streets = this.streets.filter((s) => s.id !== id);
     this.squares = this.squares.filter((s) => s.id !== id);
     this.basins = this.basins.filter((s) => s.id !== id);
     this.seas = this.seas.filter((s) => s.id !== id);
-    this.fringes = this.fringes.filter((f) => f.from.water !== id && f.to.water !== id);
+    this.fringes = this.fringes.filter((f) => f.id !== id && f.from.water !== id
+      && f.to.water !== id);
     for (const f of this.fringes) f.via = f.via.filter(([w]) => w !== id);
-    for (const r of this.roads()) r.over = r.over.filter((other) => other !== id);
+    for (const r of [...this.roads(), ...this.fringes]) {
+      r.over = r.over.filter((other) => other !== id);
+    }
     for (const g of this.grids) g.streets = g.streets.filter((s) => s !== id);
   }
 }

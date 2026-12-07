@@ -7,11 +7,11 @@ import {
   labelPlacement, nearestEdgePoint, offsetPolyline, type Point, pointInPolygon, polygonCenter,
   polylineOutside, projectOnStreet, resizeBox, roadSides, rotatePoint, seaOutline,
   segmentOutside, shapeBox, shapeFits, shapeOutline, shoreRuns, streetOutline, streetPieces,
-  streetPath, streetSides, gridAnchor, gridStreets,
+  streetLine, streetPath, streetSides, gridAnchor, gridStreets, joinLines,
 } from "../src/geometry";
 import {
-  CityMap, type Fringe, type Grid, type GridType, isWater, type Sea, type ShoreEnd, type Square,
-  type Street,
+  CityMap, type Fringe, type Grid, type GridType, innerIndexes, isWater, type Sea, type ShoreEnd,
+  type Square, type Street,
 } from "../src/model";
 
 describe("street grid", () => {
@@ -24,7 +24,7 @@ describe("street grid", () => {
   it("rectangular: crosses its streets at the centre, ends on the polygon", () => {
     const streets = gridStreets(grid("rectangular"), 10);
     expect(streets.map((s) => s.points)).toEqual([[[0, 100], [200, 100]], [[100, 200], [100, 0]]]);
-    expect(streets.every((s) => !s.curved && !s.ring)).toBe(true);
+    expect(streets.every((s) => s.controls.length === 0 && !s.ring)).toBe(true);
   });
 
   it("rectangular: spaces streets evenly, the middle one around the origin", () => {
@@ -49,14 +49,14 @@ describe("street grid", () => {
     expect(up.points[0][0]).toBeCloseTo(100);
     expect(up.points[0][1]).toBeCloseTo(100 + 10 / 2); // half a street width behind the origin
     expect(up.points[1][1]).toBeCloseTo(0);
-    expect(streets[3]).toMatchObject({ ring: true, curved: true });
+    expect(streets[3]).toMatchObject({ ring: true, controls: [] });
     expect(streets[3].points).toEqual([[0, 0], [200, 0], [200, 200], [0, 200]]);
   });
 
   it("radial: a ring the polygon crops becomes a curved street along its arc", () => {
     const streets = gridStreets(grid("radial", SQUARE, { counts: [0, 1], dx: 50 }), 10);
     expect(streets).toHaveLength(1);
-    expect(streets[0]).toMatchObject({ ring: false, curved: true });
+    expect(streets[0]).toMatchObject({ ring: false, controls: innerIndexes(streets[0].points) });
     for (const [x, y] of curvePoints(streets[0].points)) {
       expect(Math.hypot(x - 150, y - 100)).toBeCloseTo(100, 0);
       expect(x).toBeLessThanOrEqual(200 + 1e-6);
@@ -149,7 +149,7 @@ const FONT = 12;
 
 function street(x1: number, y1: number, x2: number, y2: number, width = 20, id = 1): Street {
   return {
-    id, name: "S", type: "auto", points: [[x1, y1], [x2, y2]], curved: false, ring: false, width,
+    id, name: "S", type: "auto", points: [[x1, y1], [x2, y2]], controls: [], ring: false, width,
     labelPos: 0.5, over: [],
   };
 }
@@ -157,8 +157,7 @@ function street(x1: number, y1: number, x2: number, y2: number, width = 20, id =
 /** A ring in the box (x1, y1)-(x2, y2). */
 function ring(x1: number, y1: number, x2: number, y2: number, width = 10): Street {
   return {
-    ...street(0, 0, 1, 0, width), points: boxFromDiagonal([x1, y1], [x2, y2]), curved: true,
-    ring: true,
+    ...street(0, 0, 1, 0, width), points: boxFromDiagonal([x1, y1], [x2, y2]), ring: true,
   };
 }
 
@@ -191,7 +190,7 @@ describe("ring street", () => {
 });
 
 function curve(points: Point[], width = 20, id = 1): Street {
-  return { ...street(0, 0, 1, 0, width, id), points, curved: true };
+  return { ...street(0, 0, 1, 0, width, id), points, controls: innerIndexes(points) };
 }
 
 function expectPoints(actual: Point[], expected: Point[]): void {
@@ -241,6 +240,39 @@ describe("curve", () => {
     expect(curvePoints([[0, 0], [10, 0]])).toEqual([[0, 0], [10, 0]]);
   });
 
+  it("of a street passes through its points other than curve controls, sharply", () => {
+    const pts: Point[] = [[0, 0], [100, 0], [100, 100], [200, 100], [300, 0]];
+    expect(streetLine(pts, [])).toEqual(pts); // a polyline
+    const mixed = streetLine(pts, [3]); // a corner at (100,100), a curve to the end
+    expect(mixed.slice(0, 3)).toEqual(pts.slice(0, 3));
+    expectPoints([mixed[mixed.length - 1]], [[300, 0]]);
+    // Pulled toward the control (200,100), not through it: a Bezier reaches half way to it.
+    const [, y200] = mixed.reduce((p, q) => (Math.abs(q[0] - 200) < Math.abs(p[0] - 200) ? q : p));
+    expect(Math.abs(y200 - 75)).toBeLessThan(2); // sampled every few px
+    expect(streetLine(pts, [1, 2, 3])).toEqual(curvePoints(pts));
+  });
+
+  it("of streets joined: a Bezier between the nearest ends, going on smoothly from both", () => {
+    const line = (...points: Point[]) => ({ points, controls: [] });
+    // An L: the Bezier's control is where the two directions meet.
+    expect(joinLines([line([0, 0], [100, 0]), line([200, 100], [200, 200])], 10)).toEqual({
+      points: [[0, 0], [100, 0], [200, 0], [200, 100], [200, 200]], controls: [2],
+    });
+    // In line, the directions do not meet: a straight join.
+    expect(joinLines([line([0, 0], [100, 0]), line([150, 0], [250, 0])], 10).controls).toEqual([]);
+    // Ends nearer than minLength become one point.
+    expect(joinLines([line([0, 0], [100, 0]), line([105, 0], [200, 0])], 10).points)
+      .toEqual([[0, 0], [100, 0], [200, 0]]);
+    // The next line is the one nearest either end of the line so far, turned as needed.
+    const joined = joinLines([
+      { points: [[100, 0], [150, 50], [200, 0]], controls: [1] },
+      line([500, 0], [300, 0]),
+      line([0, 0], [80, 0]),
+    ], 10);
+    expect(joined.points).toEqual([[0, 0], [80, 0], [100, 0], [150, 50], [200, 0], [300, 0], [500, 0]]);
+    expect(joined.controls).toEqual([3]);
+  });
+
   it("meets a straight street once per crossing", () => {
     // An arch from (0,0) up to y = -50 and down to (200,0), crossed by a horizontal street.
     const arch = curve([[0, 0], [100, -100], [200, 0]], 10, 1);
@@ -268,7 +300,7 @@ describe("curve", () => {
   it("has its label above a narrow street", () => {
     const lp = curvedLabelPlacement(curve([[0, 0], [100, 0], [200, 0]], 6), FONT);
     expect(lp.inside).toBe(false);
-    expect(lp.path[0][1]).toBeCloseTo(-(3 + LABEL_GAP + FONT / 2));
+    expect(lp.path[0][1]).toBeCloseTo(-(3 + LABEL_GAP * FONT + FONT / 2));
   });
 });
 
@@ -302,14 +334,14 @@ describe("label", () => {
     const lp = labelPlacement(street(0, 0, 100, 0, 6), FONT);
     expect(lp.inside).toBe(false);
     expect(lp.x).toBeCloseTo(50);
-    expect(lp.y).toBeCloseTo(-(3 + LABEL_GAP + FONT / 2));
+    expect(lp.y).toBeCloseTo(-(3 + LABEL_GAP * FONT + FONT / 2));
   });
 
   it("goes left of a narrow vertical street", () => {
     const lp = labelPlacement(street(40, 0, 40, 100, 6), FONT);
     expect(lp.inside).toBe(false);
     expect(lp.angle).toBeCloseTo(-90);
-    expect(lp.x).toBeCloseTo(40 - (3 + LABEL_GAP + FONT / 2));
+    expect(lp.x).toBeCloseTo(40 - (3 + LABEL_GAP * FONT + FONT / 2));
     expect(lp.y).toBeCloseTo(50);
   });
 

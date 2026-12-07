@@ -3,20 +3,22 @@
 import { type MenuItem, showContextMenu } from "./contextMenu";
 import {
   areaCenter, boundingBox, boxesOverlap, closedCurvePoints, convexPieces, curvePoints,
-  edgeCorners, edgeDistance, findJunctions, fitSea, fringeCourse, fringeLabelLine, fringeShores,
+  edgeCorners, edgeDistance, findJunctions, fitSea, fringeCourse, fringeLabelLine, fringeLayout,
+  fringeShores,
   gridAnchor, gridFrame, gridStreets,
   type Junction, junctionKey, nearestEdgePoint, pathLength, type Point, pointInPolygon,
   polygonCenter,
   pointOnPath, projectOnPath, projectOnStreet, resizeBox, roadSides, rotatePoint, seaOutline,
-  shapeBox, shapeFits, shapeOutline, sharedAreas, type ShoreRun, shorePoint, shoreRuns,
-  streetCenter, wetPairs,
+  shapeBox, shapeFits, shapeOutline, sharedAreas, type ShoreRun, shorePoint, streetCenter,
+  wetPairs, joinLines,
 } from "./geometry";
 import {
-  type BasinShape, type Building, CityMap, type District, fixedJunction, type FringeType,
-  type Grid, type GridType, isBoxShape, isWater,
+  type Basin, type BasinShape, type Building, CityMap, type District, fixedJunction, type Fringe,
+  type FringeType,
+  type Grid, type GridType, innerIndexes, isBoxShape, isWater,
   LANDMARK_KINDS, LANDMARK_LABEL_OFFSET, LANDMARK_LABEL_RANGE, type LandmarkKind, type Layers,
   type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, pairKey, possibleLayers,
-  type Road, type ShoreEnd,
+  type Park, type Road, type Sea, type ShoreEnd,
   setUpperStreet, type ShapeKind, type Square, type SquareType, type Street, upperIn,
   type UpperOf, upperStreet, validLayers, wayLevels, wayName, type WaterwayType,
 } from "./model";
@@ -24,11 +26,13 @@ import { pointsAttr, renderMap, svgEl } from "./render";
 import { DISTRICT_COLORS, type MapStyle } from "./style";
 
 /**
- * street: a straight street; curve: a curved street; ring: a ring street;
- * waterway: a canal or river; fringe: a quay or beach; grid: a street grid.
+ * street: a straight street; polyline: a street of straight segments; curve:
+ * a curved street; ring: a ring street; waterway: a canal or river; fringe: a
+ * quay or beach; grid: a street grid.
  */
 export type Tool =
-  | "select" | "street" | "curve" | "ring" | "railway" | "landmark" | "park" | "district"
+  | "select" | "street" | "polyline" | "curve" | "ring" | "railway" | "landmark" | "park"
+  | "district"
   | "building" | "square" | "waterway" | "basin" | "sea" | "fringe" | "grid";
 
 /** A point of a shoreline, as a shoreline end and on the map. */
@@ -50,7 +54,12 @@ export type Selection =
   | { kind: "label"; of: ObjectKind; id: number }
   /** A junction, by the ids of its ways, ascending. */
   | { kind: "junction"; ids: number[] }
+  /** Streets, railways, waterways and fringes picked by Ctrl+click, in that order. */
+  | { kind: "multi"; refs: ObjectRef[] }
   | null;
+
+/** What can be merged with what: streets, railways, waterways, quays, beaches. */
+type Family = "street" | "railway" | "waterway" | "quay" | "beach";
 
 /**
  * Shorter streets and polygon edges are taken for a double click or a shaky
@@ -77,8 +86,20 @@ const MAX_LISTED_WAYS = 5;
 const MAX_GRID_STREETS = 50;
 /** Largest block size of an irregular grid. */
 const MAX_GRID_BLOCK = 2000;
+/** Most the view zooms in: times the normal size. */
+export const MAX_ZOOM = 10;
+/** Each zoom in or out step scales the view by this. */
+export const ZOOM_STEP = 1.25;
+/** Shapes smaller than this on screen (px) are hidden, with their labels and icons. */
+export const MIN_SHOWN_SIZE = 5;
+/** Padding of the workspace around the canvas, screen px (see ui.css). */
+const WORKSPACE_PADDING = 16;
 
 const OBJECT_SELECTOR = OBJECT_KINDS.map((kind) => `[data-${kind}]`).join(",");
+
+function sameRef(a: ObjectRef, b: ObjectRef): boolean {
+  return a.kind === b.kind && a.id === b.id;
+}
 
 interface Drag {
   /** Window point where the mouse was pressed. */
@@ -111,6 +132,8 @@ export class Editor {
   /** Type of street grid the grid tool draws. */
   gridType: GridType = "rectangular";
   selection: Selection = null;
+  /** Scale of the view: screen px per map px. Shapes scale; labels and icons do not. */
+  zoom = 1;
   /** Called after every change of the map, the tool or the drawing state. */
   onChange: () => void = () => {};
   /**
@@ -183,10 +206,12 @@ export class Editor {
   }
 
   redraw(): void {
-    this.svg = renderMap(document, this.map);
-    this.addJunctionAreas();
+    const view = this.viewMap();
+    this.svg = renderMap(document, view);
+    this.addJunctionAreas(view);
     this.markSelection();
     this.addHandles();
+    this.applyZoom();
     this.preview = null;
     this.previewCurve = null;
     if (this.pending.length > 0) {
@@ -202,11 +227,110 @@ export class Editor {
     this.onChange();
   }
 
+  // ---------- zoom ----------
+
+  /** The zoom at which the whole canvas fits the workspace; 1 if the workspace has no size. */
+  private get fitZoom(): number {
+    const width = this.host.clientWidth - 2 * WORKSPACE_PADDING;
+    const height = this.host.clientHeight - 2 * WORKSPACE_PADDING;
+    if (width <= 0 || height <= 0) return 1;
+    return Math.min(width / this.map.width, height / this.map.height);
+  }
+
+  /** View > Zoom > Full canvas: the whole canvas fills the workspace. */
+  zoomFull(): void {
+    this.setZoom(this.fitZoom);
+  }
+
+  /**
+   * Zoom in or out by `steps` steps of ZOOM_STEP, keeping the middle of the
+   * view in place: in up to MAX_ZOOM, out down to the full canvas or the
+   * normal size, whichever is smaller.
+   */
+  zoomBy(steps: number): void {
+    this.setZoom(this.zoom * ZOOM_STEP ** steps);
+  }
+
+  private setZoom(zoom: number): void {
+    const z = Math.min(MAX_ZOOM, Math.max(Math.min(this.fitZoom, 1), zoom));
+    if (Math.abs(z - this.zoom) < 1e-9) return;
+    const host = this.host;
+    const middle = (scroll: number, size: number) =>
+      (scroll + size / 2 - WORKSPACE_PADDING) / this.zoom;
+    const [mx, my] = [middle(host.scrollLeft, host.clientWidth), middle(host.scrollTop, host.clientHeight)];
+    this.zoom = z;
+    this.redraw();
+    host.scrollLeft = mx * z + WORKSPACE_PADDING - host.clientWidth / 2;
+    host.scrollTop = my * z + WORKSPACE_PADDING - host.clientHeight / 2;
+  }
+
+  /**
+   * The map as the view shows it, at the zoom: its labels laid out in the
+   * font size the screen shows, so they keep their size; its shapes shrunk
+   * by zooming out below MIN_SHOWN_SIZE on screen left out, with their labels
+   * and icons, so that they meet nothing either; and fringes along water left
+   * out. Its
+   * objects are the map's, not copies: it is only drawn, never changed.
+   */
+  private viewMap(): CityMap {
+    const { map, zoom } = this;
+    // Zooming out, a shape is hidden once it shrinks below MIN_SHOWN_SIZE; one that small
+    // at normal size shows until then.
+    const shown = (size: number) => size * zoom >= Math.min(MIN_SHOWN_SIZE, size);
+    const areaShown = (a: Park | Sea | Building | Square | Basin) => {
+      const outline = "corners" in a ? seaOutline(a)
+        : "shape" in a ? shapeOutline(a.shape, a.points) : a.points;
+      const [x1, y1, x2, y2] = boundingBox(outline);
+      return shown(Math.min(x2 - x1, y2 - y1));
+    };
+    const view = new CityMap(map.width, map.height);
+    view.style = { ...map.style, fontSize: map.style.fontSize / zoom };
+    view.streets = map.streets.filter((s) => shown(s.width));
+    view.landmarks = map.landmarks;
+    view.parks = map.parks.filter(areaShown);
+    view.districts = map.districts.filter(areaShown);
+    view.buildings = map.buildings.filter(areaShown);
+    view.squares = map.squares.filter(areaShown);
+    view.basins = map.basins.filter(areaShown);
+    view.seas = map.seas.filter(areaShown);
+    const waters = new Set(view.roads().filter(isWater).map((w) => w.id));
+    view.fringes = map.fringes.filter((f) => shown(f.width)
+      && [f.from.water, f.to.water, ...f.via.map(([w]) => w)].every((w) => waters.has(w)));
+    view.grids = map.grids;
+    return view;
+  }
+
+  /**
+   * Show the view at the zoom (see viewMap): shapes scale, icons keep their
+   * size, a landmark's label keeps its distance from it on screen. Only the
+   * view changes, not the map or its file.
+   */
+  private applyZoom(): void {
+    const z = this.zoom;
+    const svg = this.svg;
+    svg.setAttribute("width", String(this.map.width * z));
+    svg.setAttribute("height", String(this.map.height * z));
+    if (z === 1) return;
+    for (const l of this.map.landmarks) {
+      const label = svg.querySelector(`text.label[data-landmark="${l.id}"]`);
+      label?.setAttribute("x", String(l.x + l.labelDx / z));
+      label?.setAttribute("y", String(l.y + l.labelDy / z));
+    }
+    for (const icon of svg.querySelectorAll("g.landmark, path[data-building]")) {
+      icon.setAttribute("transform", `${icon.getAttribute("transform")} scale(${1 / z})`);
+    }
+  }
+
   /** The tool draws an open curve: a curved street, a railway or a river. */
   private get drawsCurve(): boolean {
     const tool = this.currentTool;
     return tool === "curve" || tool === "railway"
       || (tool === "waterway" && this.waterwayType === "river");
+  }
+
+  /** The tool draws an open line of many points: a curve or a polyline street. */
+  private get drawsOpenLine(): boolean {
+    return this.drawsCurve || this.currentTool === "polyline";
   }
 
   /** The tool draws a straight line by 2 clicks: a straight street or a canal. */
@@ -290,9 +414,10 @@ export class Editor {
    * ways; under the labels, so these stay clickable. A junction of only
    * fixed pairs (see fixedJunction) has no choice of layers: not clickable.
    */
-  private addJunctionAreas(): void {
-    this.junctions = findJunctions(this.map.roads());
-    this.runs = shoreRuns(this.map.roads().filter(isWater));
+  private addJunctionAreas(view: CityMap): void {
+    const { runs, quays } = fringeLayout(view.fringes, view.roads().filter(isWater));
+    this.junctions = findJunctions(view.roads(), quays);
+    this.runs = runs;
     this.wet = wetPairs(this.junctions);
     const areas = this.junctions
       .filter((j) => j.pairs.some(([a, b]) => !fixedJunction(a, b)))
@@ -313,17 +438,26 @@ export class Editor {
       // A curve may meet a street more than once: all these junctions are one.
       this.svg.querySelectorAll(`.junction[data-ways="${sel.ids.join(" ")}"]`)
         .forEach((j) => j.classList.add("selected"));
+    } else if (sel?.kind === "multi") {
+      for (const ref of sel.refs) {
+        this.svg.querySelector(this.mainShapeSelector(ref))?.classList.add("selected");
+      }
     } else if (sel) {
-      // The object's main shape comes first (see render.ts).
-      el = this.svg.querySelector(`[data-${sel.kind}="${sel.id}"]`);
+      el = this.svg.querySelector(this.mainShapeSelector(sel));
     }
     el?.classList.add("selected");
+  }
+
+  /** The object's main shape comes first of its shapes (see render.ts). */
+  private mainShapeSelector(ref: ObjectRef): string {
+    return `[data-${ref.kind}="${ref.id}"]`;
   }
 
   /** Editor-only circles at the control points of a selected object other than a landmark. */
   private addHandles(): void {
     const sel = this.selection;
-    if (!sel || sel.kind === "label" || sel.kind === "junction" || sel.kind === "landmark") {
+    if (!sel || sel.kind === "label" || sel.kind === "junction" || sel.kind === "multi"
+      || sel.kind === "landmark") {
       return;
     }
     const points = this.controlPoints(sel);
@@ -332,7 +466,7 @@ export class Editor {
     const anchor = sel.kind === "grid" ? points.length - 2 : -1;
     points.forEach(([x, y], i) => this.svg.append(svgEl(document, "circle", {
       class: i === center ? "handle center" : i === anchor ? "handle anchor" : "handle",
-      "data-handle": String(i), cx: x, cy: y, r: HANDLE_RADIUS,
+      "data-handle": String(i), cx: x, cy: y, r: HANDLE_RADIUS / this.zoom,
     })));
   }
 
@@ -393,7 +527,7 @@ export class Editor {
     this.curveClick(...p);
   }
 
-  /** Handle a click of the curve, railway or river tool: add a control point. */
+  /** Handle a click of the curve, polyline, railway or river tool: add a control point. */
   curveClick(x: number, y: number): void {
     const last = this.pending.at(-1);
     if (last && Math.hypot(x - last[0], y - last[1]) < MIN_STREET_LENGTH) return;
@@ -556,18 +690,19 @@ export class Editor {
   }
 
   /**
-   * Enter or double-click: make a curved street, railway or river of the
-   * control points placed (at least 2), or a park, district, street grid, or
-   * polygon or curved polygon building, square or basin of the vertices (at
-   * least 3).
+   * Enter or double-click: make a curved or polyline street, railway or river
+   * of the control points placed (at least 2), or a park, district, street
+   * grid, or polygon or curved polygon building, square or basin of the
+   * vertices (at least 3).
    */
   finishDrawing(): void {
     const tool = this.currentTool;
     const pts = this.pending;
-    if (this.drawsCurve) {
+    if (this.drawsOpenLine) {
       if (pts.length < 2) return;
       this.saveUndo();
-      if (tool === "curve") this.map.addStreet(pts, true);
+      if (tool === "curve") this.map.addStreet(pts, innerIndexes(pts));
+      else if (tool === "polyline") this.map.addStreet(pts);
       else if (tool === "railway") this.map.addRailway(pts);
       else this.map.addWaterway("river", pts);
     } else if (this.drawsShape && !this.drawsBox) {
@@ -601,7 +736,7 @@ export class Editor {
     else if (this.currentTool === "landmark") this.placeLandmark(...p);
     else if (this.currentTool === "sea") this.seaClick(...p);
     else if (this.currentTool === "fringe") this.fringeClick(...p);
-    else if (this.drawsCurve) this.curveClick(...p);
+    else if (this.drawsOpenLine) this.curveClick(...p);
     else if (this.drawsBox) this.boxClick(...p);
     else this.polygonClick(...p);
   }
@@ -642,7 +777,9 @@ export class Editor {
   private handleAt(target: EventTarget | null): { ref: ObjectRef; index: number } | undefined {
     const handle = target instanceof Element ? target.closest("circle.handle") : null;
     const sel = this.selection;
-    if (!handle || !sel || sel.kind === "label" || sel.kind === "junction") return undefined;
+    if (!handle || !sel || sel.kind === "label" || sel.kind === "junction" || sel.kind === "multi") {
+      return undefined;
+    }
     return { ref: sel, index: Number(handle.getAttribute("data-handle")) };
   }
 
@@ -668,7 +805,10 @@ export class Editor {
     const junction = this.junctionAt(target);
     const obj = this.objectAt(target);
     const label = target?.closest("text.label");
-    if (obj && label) {
+    if (e.ctrlKey && obj && this.family(obj)) {
+      e.preventDefault();
+      this.toggleInSelection(obj);
+    } else if (obj && label) {
       // Of a ring's 2 labels, the one clicked is edited.
       const rect = label.getBoundingClientRect();
       const at: Point = [rect.left + rect.width / 2, rect.top + rect.height / 2];
@@ -900,8 +1040,9 @@ export class Editor {
    * Move the object's label to (x, y): a street's or fringe's label to the
    * nearest point of it (either label of a ring: they are alike, the other
    * follows on the opposite side), a landmark label no farther than
-   * LANDMARK_LABEL_RANGE from it. One step of a drag: the drag saves the
-   * undo state once, at its start.
+   * LANDMARK_LABEL_RANGE from it on screen at normal size (the label keeps
+   * its distance on screen at any zoom). One step of a drag: the drag saves
+   * the undo state once, at its start.
    */
   moveLabel(ref: ObjectRef, x: number, y: number): void {
     if (ref.kind === "grid") return; // nameless
@@ -915,9 +1056,10 @@ export class Editor {
       f.labelPos = projectOnPath(line, x, y);
     } else if (ref.kind === "landmark") {
       const l = this.map.get("landmark", ref.id)!;
-      const scale = Math.min(1, LANDMARK_LABEL_RANGE / (Math.hypot(x - l.x, y - l.y) || 1));
-      l.labelDx = (x - l.x) * scale;
-      l.labelDy = (y - l.y) * scale;
+      const [dx, dy] = [(x - l.x) * this.zoom, (y - l.y) * this.zoom];
+      const scale = Math.min(1, LANDMARK_LABEL_RANGE / (Math.hypot(dx, dy) || 1));
+      l.labelDx = dx * scale;
+      l.labelDy = dy * scale;
     } else {
       const area = this.map.get(ref.kind, ref.id)!;
       const [cx, cy] = areaCenter(area);
@@ -976,7 +1118,10 @@ export class Editor {
     this.pending = [];
     const junction = this.junctionAt(e.target);
     const obj = this.objectAt(e.target);
-    if (junction) {
+    const sel = this.selection;
+    if (obj && sel?.kind === "multi" && sel.refs.some((r) => sameRef(r, obj))) {
+      showContextMenu(e.clientX, e.clientY, this.multiMenu(sel.refs, [e.clientX, e.clientY]));
+    } else if (junction) {
       this.select({ kind: "junction", ids: junction.ways.map((w) => w.id) });
       // The redraw made new junction objects: take the selected one's.
       const j = this.junctions.find((o) => junctionKey(o) === junctionKey(junction))!;
@@ -1061,7 +1206,7 @@ export class Editor {
       .filter((s): s is Street => s !== undefined);
     old.slice(places.length).forEach((s) => this.map.deleteStreet(s.id));
     g.streets = places.map((place, i) => {
-      const s = old[i] ?? this.map.addStreet(place.points, true);
+      const s = old[i] ?? this.map.addStreet(place.points, place.controls);
       Object.assign(s, place, { name: "" });
       return s.id;
     });
@@ -1073,6 +1218,136 @@ export class Editor {
     this.map.deleteGrid(g.id, true);
     this.selection = null;
     this.changed();
+  }
+
+  // ---------- multiple selection and merging ----------
+
+  /** What the object can be merged with, if it can be picked by Ctrl+click: not a ring. */
+  private family(ref: ObjectRef): Family | null {
+    if (ref.kind === "fringe") return this.map.get("fringe", ref.id)!.type;
+    if (ref.kind !== "street") return null;
+    const s = this.map.getStreet(ref.id)!;
+    if (s.ring) return null;
+    return s.type === "railway" ? "railway" : isWater(s) ? "waterway" : "street";
+  }
+
+  /**
+   * Ctrl+click: add the object to the selection, or take it out if it is in.
+   * A street, railway, waterway or fringe selected alone is taken in first.
+   */
+  private toggleInSelection(ref: ObjectRef): void {
+    const sel = this.selection;
+    const refs = sel?.kind === "multi" ? sel.refs.slice()
+      : sel && sel.kind !== "label" && sel.kind !== "junction" && this.family(sel) ? [sel] : [];
+    const i = refs.findIndex((r) => sameRef(r, ref));
+    if (i >= 0) refs.splice(i, 1);
+    else refs.push(ref);
+    this.select(refs.length > 1 ? { kind: "multi", refs } : refs[0] ?? null);
+  }
+
+  /** The menu of several objects selected; `at`: the window point it opens at. */
+  private multiMenu(refs: ObjectRef[], at: Point): MenuItem[] {
+    const objs = refs.map((r) => this.map.get(r.kind as "street" | "fringe", r.id)!);
+    return [
+      { label: "Set width…", action: () => this.askStreetWidth(objs) },
+      { label: "Merge", action: () => this.merge(refs, at) },
+    ];
+  }
+
+  /**
+   * Why the objects cannot be merged, or null if they can: they must be of
+   * one family, of equal width, and fringes along one shoreline.
+   */
+  mergeRefusal(refs: ObjectRef[]): string | null {
+    const family = this.family(refs[0]);
+    if (refs.length < 2 || refs.some((r) => this.family(r) !== family)) {
+      return "Only streets, railways, waterways, quays or beaches of one kind can be merged.";
+    }
+    const widths = refs.map((r) => this.map.get(r.kind as "street" | "fringe", r.id)!.width);
+    if (widths.some((w) => w !== widths[0])) return "Only ways of equal width can be merged.";
+    if ((family === "quay" || family === "beach") && !this.mergedCourse(refs)) {
+      return `Only ${family === "quay" ? "quays" : "beaches"} of the same shoreline can be merged.`;
+    }
+    return null;
+  }
+
+  /**
+   * Merge the objects into the first one picked (see mergeRefusal), then offer
+   * their names for it, in a menu at window point `at`. Streets, railways and
+   * waterways are joined end to end (see geometry.joinLines); fringes run on
+   * along their shoreline from end to end, over the gaps between them. The
+   * merged way passes over all those its parts passed over, and under all
+   * those that passed over its parts.
+   */
+  merge(refs: ObjectRef[], at: Point = [0, 0]): void {
+    const refusal = this.mergeRefusal(refs);
+    if (refusal) {
+      window.alert(refusal);
+      return;
+    }
+    const ways = refs.map((r) => this.map.getWay(r.id)!);
+    const [kept, ...others] = ways;
+    const course = "via" in kept ? this.mergedCourse(refs)! : null;
+    this.saveUndo();
+    if (course) Object.assign(kept, { from: course.from, to: course.to, via: course.via });
+    else Object.assign(kept, joinLines(ways as Street[], MIN_STREET_LENGTH));
+    (kept as Street | Fringe).labelPos = 0.5;
+    const gone = new Set(others.map((o) => o.id));
+    for (const w of [...this.map.roads(), ...this.map.fringes]) {
+      if (w === kept || !w.over.some((id) => gone.has(id))) continue;
+      w.over = [...new Set([...w.over.filter((id) => !gone.has(id)), kept.id])];
+    }
+    kept.over = [...new Set([...kept.over, ...others.flatMap((o) => o.over)])]
+      .filter((id) => id !== kept.id && !gone.has(id) && !this.map.getWay(id)?.over.includes(kept.id));
+    others.forEach((o) => this.map.deleteStreet(o.id));
+    this.selection = { kind: refs[0].kind, id: kept.id };
+    this.changed();
+    const names = [...new Set(ways.map((w) => w.name).filter((n) => n !== ""))];
+    if (names.length > 0) showContextMenu(...at, this.mergedNameItems(kept, names));
+  }
+
+  /**
+   * The course of fringes merged: from the start of one to the end of
+   * another, along the shorelines of all of them, passing all their ends;
+   * the shortest such. Null if there is none.
+   */
+  private mergedCourse(refs: ObjectRef[]): ReturnType<Editor["fringeCourse"]> {
+    const fringes = refs.map((r) => this.map.get("fringe", r.id)!);
+    const via = fringes.flatMap((f) => f.via);
+    const waters = this.map.roads().filter(isWater);
+    const ends = fringes.flatMap((f) => [f.from, f.to]).map((e) => shorePoint(e, waters));
+    let best: ReturnType<Editor["fringeCourse"]> = null;
+    for (const a of fringes) {
+      for (const b of fringes) {
+        const course = a !== b ? this.fringeCourse(a.from, b.to, true, via) : null;
+        if (!course) continue;
+        const line = course.line;
+        const passes = ends.every((p) => {
+          const [x, y] = pointOnPath(line, projectOnPath(line, ...p));
+          return Math.hypot(x - p[0], y - p[1]) < 1e-3;
+        });
+        if (passes && (!best || pathLength(line) < pathLength(best.line))) best = course;
+      }
+    }
+    return best;
+  }
+
+  /** The menu naming a merged way: the names of its parts, or another typed. */
+  private mergedNameItems(way: { name: string }, names: string[]): MenuItem[] {
+    const name = (n: string) => {
+      way.name = n; // part of the merge's undo step
+      this.changed();
+    };
+    return [
+      ...names.map((n): MenuItem => ({ label: n, checked: n === way.name, action: () => name(n) })),
+      {
+        label: "Other…",
+        action: () => {
+          const answer = window.prompt("Name:", way.name);
+          if (answer !== null) name(answer.trim());
+        },
+      },
+    ];
   }
 
   private objectItems(ref: ObjectRef): MenuItem[] {
@@ -1154,7 +1429,7 @@ export class Editor {
 
   /** The layers top to bottom: "Up Street / Down Street + High Street / Mid River". */
   private layersLabel(layers: Layers): string {
-    return layers.map((level) => level.map((id) => wayName(this.map.getRoad(id)!)).join(" + "))
+    return layers.map((level) => level.map((id) => wayName(this.map.getWay(id)!)).join(" + "))
       .join(" / ");
   }
 
@@ -1208,9 +1483,12 @@ export class Editor {
     this.changed();
   }
 
-  /** Ask the width of a street, railway, waterway, fringe, or the streets of a grid. */
-  private askStreetWidth(street: { width: number }): void {
-    const answer = window.prompt("Width (px):", String(street.width));
+  /**
+   * Ask the width of a street, railway, waterway, fringe, or the streets of a
+   * grid; or of several of them at once.
+   */
+  private askStreetWidth(street: { width: number } | { width: number }[]): void {
+    const answer = window.prompt("Width (px):", String([street].flat()[0].width));
     if (answer === null) return;
     const width = Number(answer);
     if (!Number.isFinite(width) || width < 1 || width > 1000) {
@@ -1226,12 +1504,17 @@ export class Editor {
     this.changed();
   }
 
-  /** Set the width of a street, railway, waterway, fringe, or the streets of a grid. */
-  setStreetWidth(street: { width: number }, width: number): void {
+  /**
+   * Set the width of a street, railway, waterway, fringe, or the streets of a
+   * grid; or of several of them at once: one undo step.
+   */
+  setStreetWidth(street: { width: number } | { width: number }[], width: number): void {
     this.saveUndo();
-    street.width = width;
-    const grid = this.map.grids.find((g) => g === street);
-    if (grid) this.fitGrid(grid);
+    for (const s of [street].flat()) {
+      s.width = width;
+      const grid = this.map.grids.find((g) => g === s);
+      if (grid) this.fitGrid(grid);
+    }
     this.changed();
   }
 
@@ -1279,12 +1562,15 @@ export class Editor {
     this.changed();
   }
 
-  /** Delete the selected object. Names and junctions belong to streets: not deletable. */
+  /**
+   * Delete the selected object, or objects. Names and junctions belong to
+   * streets: not deletable.
+   */
   deleteSelected(): void {
     const sel = this.selection;
     if (!sel || sel.kind === "label" || sel.kind === "junction") return;
     this.saveUndo();
-    this.map.delete(sel);
+    for (const ref of sel.kind === "multi" ? sel.refs : [sel]) this.map.delete(ref);
     this.selection = null;
     this.changed();
   }
@@ -1294,7 +1580,7 @@ export class Editor {
   /** The object selected, or the object of the label selected. */
   private selectedObject(): ObjectRef | null {
     const sel = this.selection;
-    if (!sel || sel.kind === "junction") return null;
+    if (!sel || sel.kind === "junction" || sel.kind === "multi") return null;
     return sel.kind === "label" ? { kind: sel.of, id: sel.id } : sel;
   }
 
