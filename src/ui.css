@@ -148,6 +148,16 @@ body {
   pointer-events: none;
 }
 
+/* The box dragged over empty canvas to select a group. */
+.workspace .box-selection {
+  fill: rgba(26, 95, 180, 0.1);
+  stroke: #1a5fb4;
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
 .workspace .preview.curve {
   stroke-width: 2;
   stroke-dasharray: none;

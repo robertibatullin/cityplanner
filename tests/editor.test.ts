@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeContextMenu } from "../src/contextMenu";
 import { Editor, PASTE_OFFSET } from "../src/editor";
 import { findJunctions, fringeShores, shoreRuns } from "../src/geometry";
-import { CityMap, isWater, LANDMARK_LABEL_RANGE, type ShoreEnd, upperStreet } from "../src/model";
+import { CityMap, isWater, LANDMARK_LABEL_RANGE, type ObjectRef, type ShoreEnd, upperStreet } from "../src/model";
 import { DEFAULT_STYLE, DISTRICT_COLORS } from "../src/style";
 import { serializeMap } from "../src/svgio";
 
@@ -165,19 +165,15 @@ describe("Zoom", () => {
     expect(host.querySelectorAll(".junction")).toHaveLength(0);
   });
 
-  it("keeps a label beside a narrow street next to it on screen", () => {
+  it("shows a narrow street's label once zooming in makes it readable inside the street", () => {
     drawStreet(); // along y = 50
-    editor.setStreetWidth(editor.map.streets[0], 8); // the label goes above it
-    const gap = () => (50 - Number(host.querySelector("text.label")!.getAttribute("y"))) * editor.zoom;
-    const normal = gap();
-    editor.zoomBy(10); // 8 * 9.3 px wide: the label now fits inside
-    expect(gap()).toBeCloseTo(0);
-    editor.zoomBy(-10);
-    editor.setStreetWidth(editor.map.streets[0], 2);
-    const thin = gap();
-    editor.zoomBy(2); // still too narrow: beside it, the street's half width further on screen
-    expect(gap()).toBeCloseTo(thin + 1 * (editor.zoom - 1), 5);
-    expect(normal).toBeGreaterThan(0);
+    editor.setStreetWidth(editor.map.streets[0], 8); // its label would be 6 px high on screen
+    const label = () => host.querySelector("text.label");
+    expect(label()).toBeNull();
+    editor.zoomBy(2);
+    expect(label()).not.toBeNull();
+    expect(Number(label()!.getAttribute("y"))).toBeCloseTo(50);
+    expect(Number(label()!.getAttribute("font-size")) * editor.zoom).toBeGreaterThanOrEqual(8);
   });
 
   it("full canvas fills a workspace larger than the canvas", () => {
@@ -1020,12 +1016,103 @@ describe("Lawn", () => {
   });
 });
 
+describe("Groups", () => {
+  function drawGrid(): void {
+    editor.tool = "grid";
+    for (const [x, y] of [[400, 300], [600, 300], [600, 500]]) editor.polygonClick(x, y);
+    editor.finishDrawing();
+  }
+
+  it("Select all selects every object but a grid's streets, in select mode, to move only", () => {
+    drawStreet(); // id 1
+    drawGrid();
+    const m = editor.map;
+    m.addLandmark("Church", 100, 100);
+    m.addBuilding("rectangle", [[300, 0], [350, 0], [350, 40], [300, 40]]);
+    editor.selectAll();
+
+    expect(editor.tool).toBe("select");
+    expect(editor.selection).toEqual({
+      kind: "group",
+      refs: [{ kind: "street", id: 1 }, { kind: "landmark", id: m.landmarks[0].id },
+        { kind: "building", id: m.buildings[0].id }, { kind: "grid", id: m.grids[0].id }],
+    });
+    expect(host.querySelectorAll("circle.handle")).toHaveLength(0);
+    expect(host.querySelector('[data-street="1"]')!.classList.contains("selected")).toBe(true);
+    expect(editor.canCopy).toBe(false);
+    editor.deleteSelected();
+    expect(m.streets.length).toBeGreaterThan(1);
+    rightClick(host.querySelector('g.fills polygon[data-street="1"]')!);
+    expect(menuButtons()).toHaveLength(0);
+  });
+
+  it("a box selects the objects wholly inside it; an empty box nothing", () => {
+    drawStreet(); // (0,50)-(200,50)
+    editor.map.addLandmark("Church", 100, 100);
+    editor.map.addLandmark("Museum", 300, 100);
+    editor.tool = "select";
+    editor.selectInBox([250, 0], [-10, 120]);
+    expect(editor.selection).toEqual({
+      kind: "group", refs: [{ kind: "street", id: 1 }, { kind: "landmark", id: 1 }],
+    });
+    editor.selectInBox([150, 0], [-10, 120]); // the street sticks out
+    expect(editor.selection).toEqual({ kind: "group", refs: [{ kind: "landmark", id: 1 }] });
+    editor.selectInBox([500, 500], [600, 600]);
+    expect(editor.selection).toBeNull();
+  });
+
+  it("moves all its objects together, a grid with its streets", () => {
+    drawStreet();
+    drawGrid();
+    const m = editor.map;
+    m.addLandmark("Church", 100, 100);
+    m.addPark([[0, 200], [50, 200], [0, 250]]);
+    const gridStreet = m.getStreet(m.grids[0].streets[0])!.points[0];
+    editor.selectAll();
+    const refs = (editor.selection as { refs: ObjectRef[] }).refs;
+
+    expect(editor.moveGroup(refs, [0, 0], [10, 100])).toBe(true);
+    expect(m.streets[0].points).toEqual([[10, 150], [210, 150]]);
+    expect([m.landmarks[0].x, m.landmarks[0].y]).toEqual([110, 200]);
+    expect(m.parks[0].points[0]).toEqual([10, 300]);
+    expect(m.grids[0].points[0]).toEqual([410, 400]);
+    const moved = m.getStreet(m.grids[0].streets[0])!.points[0];
+    expect(moved[0]).toBeCloseTo(gridStreet[0] + 10);
+    expect(moved[1]).toBeCloseTo(gridStreet[1] + 100);
+  });
+
+  it("is not moved onto a building left in place; its own buildings do not clash", () => {
+    const m = editor.map;
+    const box = (x: number): [number, number][] => [[x, 0], [x + 40, 0], [x + 40, 40], [x, 40]];
+    m.addBuilding("rectangle", box(0));
+    m.addBuilding("rectangle", box(50));
+    m.addBuilding("rectangle", box(200));
+    editor.tool = "select";
+    editor.selectInBox([-10, -10], [100, 50]);
+    const refs = (editor.selection as { refs: ObjectRef[] }).refs;
+    expect(refs).toHaveLength(2);
+    expect(editor.moveGroup(refs, [0, 0], [30, 0])).toBe(true); // the first onto the second's old place
+    expect(editor.moveGroup(refs, [0, 0], [100, 0])).toBe(false); // onto the third
+    expect(m.buildings[0].points[0]).toEqual([30, 0]);
+  });
+
+  it("a click on an object of the group selects that object alone", () => {
+    drawStreet();
+    editor.map.addLandmark("Church", 100, 100);
+    editor.selectAll();
+    host.querySelector('g.fills polygon[data-street="1"]')!
+      .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    expect(editor.selection).toEqual({ kind: "street", id: 1 });
+  });
+});
+
 describe("Map style", () => {
   it("is changed and undone like any other change", () => {
     drawStreet();
-    editor.setStyle({ ...editor.map.style, landColor: "#000000", fontSize: 20 });
+    editor.setStyle({ ...editor.map.style, landColor: "#000000", fontSize: 10 }); // fits the street
     expect(host.querySelector("rect.land")!.getAttribute("fill")).toBe("#000000");
-    expect(host.querySelector("text.label")!.getAttribute("font-size")).toBe("20");
+    expect(host.querySelector("text.label")!.getAttribute("font-size")).toBe("10");
     editor.setCanvasSize(500, 400);
     expect(host.querySelector("svg")!.getAttribute("width")).toBe("500");
 

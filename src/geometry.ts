@@ -19,11 +19,9 @@ export type Point = [number, number];
 
 /**
  * Min free space between label and street side, per side, as a share of the
- * font size: so that it keeps its size on screen with the labels at any zoom.
+ * label's font size.
  */
 export const LABEL_PADDING = 1 / 6;
-/** Gap between street side and a label placed outside the street, as a share of the font size. */
-export const LABEL_GAP = 1 / 4;
 /** Length (map px) of the segments a curve is drawn with. */
 const CURVE_STEP = 6;
 /** A side of a street is moved out at most this many half-widths at a sharp bend. */
@@ -1746,14 +1744,12 @@ export function labelAngle(s: Street): number {
   return angle;
 }
 
-/** A street's (or fringe's) label goes inside it if it is wide enough. */
-export function labelInside(s: { width: number }, fontSize: number): boolean {
-  return s.width >= fontSize * (1 + 2 * LABEL_PADDING);
-}
-
-/** How far beside the centre line a label outside the street goes. */
-function labelOffset(s: { width: number }, fontSize: number): number {
-  return s.width / 2 + fontSize * (LABEL_GAP + 1 / 2);
+/**
+ * Font size of a label inside a street, waterway or fringe of the width: the
+ * map's, or smaller, to fit with LABEL_PADDING above and below.
+ */
+export function labelFontSize(width: number, fontSize: number): number {
+  return Math.min(fontSize, width / (1 + 2 * LABEL_PADDING));
 }
 
 export interface LabelPlacement {
@@ -1761,26 +1757,18 @@ export interface LabelPlacement {
   x: number;
   y: number;
   angle: number;
-  inside: boolean;
+  fontSize: number;
 }
 
-/**
- * Label at s.labelPos along a straight street: inside the street if wide enough, otherwise beside it: on the side
- * above the text baseline, i.e. above a non-vertical street, left of a vertical one.
- */
+/** Label at s.labelPos along a straight street, inside it, in the font size that fits (labelFontSize). */
 export function labelPlacement(s: Street, fontSize: number): LabelPlacement {
-  const angle = labelAngle(s);
   const [[x1, y1], [x2, y2]] = s.points;
-  const cx = x1 + s.labelPos * (x2 - x1);
-  const cy = y1 + s.labelPos * (y2 - y1);
-  if (labelInside(s, fontSize)) {
-    return { x: cx, y: cy, angle, inside: true };
-  }
-  const rad = (angle * Math.PI) / 180;
-  const nx = Math.sin(rad); // text "up" direction
-  const ny = -Math.cos(rad);
-  const offset = labelOffset(s, fontSize);
-  return { x: cx + nx * offset, y: cy + ny * offset, angle, inside: false };
+  return {
+    x: x1 + s.labelPos * (x2 - x1),
+    y: y1 + s.labelPos * (y2 - y1),
+    angle: labelAngle(s),
+    fontSize: labelFontSize(s.width, fontSize),
+  };
 }
 
 export interface CurvedLabelPlacement {
@@ -1788,12 +1776,12 @@ export interface CurvedLabelPlacement {
   path: Point[];
   /** Position of the text centre along the path: 0 = start, 1 = end. */
   pos: number;
-  inside: boolean;
+  fontSize: number;
 }
 
 /**
- * Label at s.labelPos along a curved street, bent along it: inside the street
- * if wide enough, otherwise beside it, above the text baseline.
+ * Label at s.labelPos along a curved street, bent along it, inside it, in
+ * the font size that fits.
  */
 export function curvedLabelPlacement(s: Street, fontSize: number): CurvedLabelPlacement {
   if (!s.ring) return pathLabelPlacement(streetPath(s), s, fontSize);
@@ -1808,8 +1796,7 @@ export function curvedLabelPlacement(s: Street, fontSize: number): CurvedLabelPl
 
 /**
  * Label at b.labelPos along a band of b.width around the centre line `path`,
- * bent along it: inside the band if wide enough, otherwise beside it, above
- * the text baseline.
+ * bent along it, inside the band, in the font size that fits.
  */
 export function pathLabelPlacement(
   path: Point[], b: { width: number; labelPos: number }, fontSize: number,
@@ -1819,8 +1806,5 @@ export function pathLabelPlacement(
     path = path.slice().reverse();
     pos = 1 - pos;
   }
-  const inside = labelInside(b, fontSize);
-  // Text "up" is against the normal (-dy, dx) of a left-to-right line.
-  if (!inside) path = offsetPolyline(path, -labelOffset(b, fontSize));
-  return { path, pos, inside };
+  return { path, pos, fontSize: labelFontSize(b.width, fontSize) };
 }

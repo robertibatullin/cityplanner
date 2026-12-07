@@ -40,9 +40,12 @@ import {
   castleWalls, convexPieces, type CurvedLabelPlacement,
   curvedLabelPlacement, findJunctions, fringeLabelLine, fringeLayout, isStraight, junctionAreas,
   lawnOutline, type QuayPieces, wetPairs,
-  labelPlacement, pathLabelPlacement, type Point, polygonCenter, polylineOutside, roadOutline,
+  labelPlacement, pathLabelPlacement, pathLength, type Point, polygonCenter, polylineOutside, roadOutline,
   roadPieces, roadSides, seaOutline, shapeOutline, sharedAreas, sharedParts, streetOutline, streetPath,
 } from "./geometry";
+import {
+  declutterLabels, type LabelArea, labelBox, labelLength, MIN_LABEL_SIZE, pathLabelBoxes,
+} from "./labels";
 import {
   type Basin, type BasinShape, type Building, type Castle, type CityMap, type District, type Fringe, type Grid,
   isSquare,
@@ -106,7 +109,22 @@ export function styleAttr(key: keyof MapStyle): string {
   return `data-${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
 }
 
-export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
+/**
+ * Label ranks for decluttering: districts matter most, then water, parks,
+ * streets (and railways, quays, beaches), squares and castles, buildings and
+ * landmarks.
+ */
+const LABEL_RANKS = {
+  district: 5, water: 4, park: 3, street: 2, square: 1, castle: 1, building: 0, landmark: 0,
+};
+
+/**
+ * The picture of the map. Given the zoom, as the editor shows it at that
+ * zoom: labels are left out that would overlap more important ones, or that
+ * are longer than their streets, or whose text fitted into a street is
+ * smaller than MIN_LABEL_SIZE on screen (see labels.ts).
+ */
+export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGElement {
   const st = map.style;
   const svg = svgEl(doc, "svg", {
     width: map.width,
@@ -144,33 +162,49 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
   const railways = svgEl(doc, "g", { class: "railways" });
   const tunnelSides = svgEl(doc, "g", { class: "tunnels" });
   const landmarks = svgEl(doc, "g", { class: "landmarks" });
-  const labels = svgEl(doc, "g", { class: "labels" });
+  // Labels, each with the area it covers, appended at the end: only those shown.
+  const labelled: { texts: SVGTextElement[]; area: LabelArea }[] = [];
+  const addLabel = (texts: SVGTextElement[], rank: number, boxes: Point[][], weight = 0) => {
+    labelled.push({ texts, area: { boxes, rank, weight } });
+  };
+  /** A label in one straight line, centred at the point. */
+  const addPointLabel = (
+    kind: keyof typeof LABEL_RANKS | "basin" | "sea", id: number, name: string, [x, y]: Point,
+    color: string, fontSize = st.fontSize, letterSpacing = 0,
+  ) => {
+    const text = renderLabel(doc, kind, id, name, x, y, fontSize, color);
+    if (letterSpacing) text.setAttribute("letter-spacing", fmt(letterSpacing));
+    const rank = kind === "basin" || kind === "sea" ? LABEL_RANKS.water : LABEL_RANKS[kind];
+    addLabel([text], rank, [labelBox([x, y], labelLength(name, fontSize, letterSpacing), fontSize)]);
+  };
+  const addAreaLabel = (kind: Parameters<typeof addPointLabel>[0], a: Park, color: string) => {
+    addPointLabel(kind, a.id, a.name, areaLabelCenter(a), color);
+  };
   // A nameless object has no label.
   for (const d of map.districts) {
     districts.append(renderDistrict(doc, d));
-    if (d.name) labels.append(renderDistrictLabel(doc, d, st));
+    if (!d.name) continue;
+    const fontSize = st.fontSize * DISTRICT_FONT_SCALE;
+    addPointLabel("district", d.id, d.name, areaLabelCenter(d), DISTRICT_COLORS[d.color].dark,
+      fontSize, fontSize * DISTRICT_LETTER_SPACING);
   }
   for (const p of map.parks) {
     parks.append(renderPark(doc, p, st));
-    if (p.name) labels.append(renderAreaLabel(doc, "park", p, st.fontSize, st.parkLabelColor));
+    if (p.name) addAreaLabel("park", p, st.parkLabelColor);
   }
   for (const l of map.landmarks) {
     landmarks.append(renderLandmark(doc, l, st));
-    if (!l.name) continue;
-    labels.append(renderLabel(doc, "landmark", l.id, l.name, l.x + l.labelDx, l.y + l.labelDy,
-      st.fontSize, st.labelColor));
+    if (l.name) addPointLabel("landmark", l.id, l.name, [l.x + l.labelDx, l.y + l.labelDy], st.labelColor);
   }
   for (const b of map.buildings) {
     buildings.append(...renderBuilding(doc, b, st));
-    if (b.name) labels.append(renderAreaLabel(doc, "building", b, st.fontSize, st.labelColor));
+    if (b.name) addAreaLabel("building", b, st.labelColor);
   }
-  for (const q of map.squares.filter((o) => o.name)) {
-    labels.append(renderAreaLabel(doc, "square", q, st.fontSize, st.labelColor));
-  }
+  for (const q of map.squares.filter((o) => o.name)) addAreaLabel("square", q, st.labelColor);
   for (const c of map.castles) {
     const parts = castleParts(c);
     castles.append(...renderCastle(doc, c, parts, st));
-    if (c.name) labels.append(renderAreaLabel(doc, "castle", c, st.fontSize, st.labelColor));
+    if (c.name) addAreaLabel("castle", c, st.labelColor);
     // Shorelines are hidden under castles.
     const pieces = parts.flatMap(convexPieces);
     const box = boundingBox(parts.flat());
@@ -181,9 +215,7 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
   for (const w of waters) {
     water.append(renderWater(doc, w, st));
     shorelines.append(...renderRoadSides(doc, w, hiders.get(w.id)!, st));
-    if (!("controls" in w) && w.name) {
-      labels.append(renderAreaLabel(doc, roadKind(w), w, st.fontSize, st.waterStroke));
-    }
+    if (!("controls" in w) && w.name) addAreaLabel(roadKind(w) as "basin" | "sea", w, st.waterStroke);
   }
   for (const f of map.fringes) {
     fringes.append(renderFringe(doc, f, bands.get(f.id)!, bridges.get(f.id) ?? [], st));
@@ -221,17 +253,29 @@ export function renderMap(doc: Document, map: CityMap): SVGSVGElement {
   for (const [id, tunnel] of tunnels) {
     tunnelSides.append(...renderTunnel(doc, map.getRoad(id)!, tunnel, st));
   }
+  // A label fitted into a street, waterway or fringe too narrow to read on screen is left out.
+  const readable = (fontSize: number) => zoom === undefined || fontSize * zoom >= MIN_LABEL_SIZE;
   // Street and waterway labels last.
   for (const s of map.streets.filter((r) => r.name)) {
-    labels.append(...renderStreetLabel(doc, defs, s,
-      isWater(s) ? st.waterStroke : st.labelColor, st));
+    const { texts, boxes, length, fontSize } = renderStreetLabel(doc, defs, s,
+      isWater(s) ? st.waterStroke : st.labelColor, st);
+    addLabel(texts, isWater(s) ? LABEL_RANKS.water : LABEL_RANKS.street,
+      readable(fontSize) ? boxes : [], s.width * length);
   }
   for (const f of map.fringes.filter((o) => o.name)) {
     const line = fringeLabelLine(f, shores.get(f.id)!, waters);
     const lp = pathLabelPlacement(line, f, st.fontSize);
     const color = f.type === "beach" ? st.beachStroke : st.labelColor;
-    labels.append(renderPathLabel(doc, defs, "fringe", f.id, f.name, lp, color, st));
+    const boxes = readable(lp.fontSize) ? pathLabelBoxes(lp, labelLength(f.name, lp.fontSize)) : null;
+    addLabel([renderPathLabel(doc, defs, "fringe", f.id, f.name, lp, color)], LABEL_RANKS.street,
+      boxes ?? [], f.width * pathLength(line));
   }
+  const shown = zoom !== undefined ? declutterLabels(labelled.map((l) => l.area))
+    : labelled.map(() => true);
+  const labels = svgEl(doc, "g", { class: "labels" });
+  labelled.forEach((l, i) => {
+    if (shown[i]) labels.append(...l.texts);
+  });
   const grids = svgEl(doc, "g", { class: "grids" });
   grids.append(...map.grids.map((g) => renderGrid(doc, g)));
   if (defs.childElementCount > 0) svg.append(defs);
@@ -637,23 +681,39 @@ function pathData(points: Point[]): string {
 }
 
 /**
- * A straight street's label is rotated along it; another's bends along it. A
- * ring has 2 labels alike, on opposite sides: at labelPos and half the ring
- * further.
+ * A street's label, inside it, in the font size that fits it: a straight
+ * street's is rotated along it; another's bends along it. A ring has 2 labels
+ * alike, on opposite sides: at labelPos and half the ring further. With the
+ * boxes the text covers (none if longer than the street) and the street's length.
  */
 function renderStreetLabel(
   doc: Document, defs: SVGDefsElement, s: Street, color: string, st: MapStyle,
-): SVGTextElement[] {
+): { texts: SVGTextElement[]; boxes: Point[][]; length: number; fontSize: number } {
   if (isStraight(s)) {
     const lp = labelPlacement(s, st.fontSize);
-    const text = renderLabel(doc, "street", s.id, s.name, lp.x, lp.y, st.fontSize, color);
+    const text = renderLabel(doc, "street", s.id, s.name, lp.x, lp.y, lp.fontSize, color);
     text.setAttribute("transform", `rotate(${fmt(lp.angle)} ${fmt(lp.x)} ${fmt(lp.y)})`);
-    return [text];
+    const [[x1, y1], [x2, y2]] = s.points;
+    const streetLength = Math.hypot(x2 - x1, y2 - y1);
+    const length = labelLength(s.name, lp.fontSize);
+    return {
+      texts: [text],
+      boxes: length <= streetLength ? [labelBox([lp.x, lp.y], length, lp.fontSize, lp.angle)] : [],
+      length: streetLength,
+      fontSize: lp.fontSize,
+    };
   }
-  const label = (labelPos: number, part: string) => renderPathLabel(doc, defs, "street", s.id,
-    s.name, curvedLabelPlacement({ ...s, labelPos }, st.fontSize), color, st, part);
-  if (!s.ring) return [label(s.labelPos, "")];
-  return [label(s.labelPos, ""), label((s.labelPos + 0.5) % 1, "-2")];
+  // A ring's 2 labels are shown or left out together.
+  const placements = (s.ring ? [s.labelPos, (s.labelPos + 0.5) % 1] : [s.labelPos])
+    .map((labelPos) => curvedLabelPlacement({ ...s, labelPos }, st.fontSize));
+  const boxes = placements.map((lp) => pathLabelBoxes(lp, labelLength(s.name, lp.fontSize)));
+  return {
+    texts: placements.map((lp, i) => renderPathLabel(doc, defs, "street", s.id, s.name, lp, color,
+      i === 0 ? "" : "-2")),
+    boxes: boxes.every((b) => b !== null) ? boxes.flat() as Point[][] : [],
+    length: placements.reduce((sum, lp) => sum + pathLength(lp.path), 0),
+    fontSize: placements[0].fontSize,
+  };
 }
 
 /**
@@ -662,11 +722,11 @@ function renderStreetLabel(
  */
 function renderPathLabel(
   doc: Document, defs: SVGDefsElement, kind: string, id: number, name: string,
-  lp: CurvedLabelPlacement, color: string, st: MapStyle, part = "",
+  lp: CurvedLabelPlacement, color: string, part = "",
 ): SVGTextElement {
   const pathId = `${kind}-label-path-${id}${part}`;
   defs.append(svgEl(doc, "path", { id: pathId, d: pathData(lp.path) }));
-  const text = renderLabel(doc, kind, id, "", 0, 0, st.fontSize, color);
+  const text = renderLabel(doc, kind, id, "", 0, 0, lp.fontSize, color);
   text.removeAttribute("x");
   text.removeAttribute("y");
   const textPath = svgEl(doc, "textPath", { href: `#${pathId}`, startOffset: `${fmt(lp.pos * 100)}%` });
@@ -743,16 +803,8 @@ function renderDistrict(doc: Document, d: District): SVGPolygonElement {
   });
 }
 
-function renderAreaLabel(
-  doc: Document, kind: string, a: Park, fontSize: number, color: string,
-): SVGTextElement {
+/** Centre of an area's label: its centre moved by its label offset. */
+function areaLabelCenter(a: Park | Sea): Point {
   const [cx, cy] = areaCenter(a);
-  return renderLabel(doc, kind, a.id, a.name, cx + a.labelDx, cy + a.labelDy, fontSize, color);
-}
-
-function renderDistrictLabel(doc: Document, d: District, st: MapStyle): SVGTextElement {
-  const fontSize = st.fontSize * DISTRICT_FONT_SCALE;
-  const text = renderAreaLabel(doc, "district", d, fontSize, DISTRICT_COLORS[d.color].dark);
-  text.setAttribute("letter-spacing", fmt(fontSize * DISTRICT_LETTER_SPACING));
-  return text;
+  return [cx + a.labelDx, cy + a.labelDy];
 }

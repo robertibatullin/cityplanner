@@ -66,6 +66,8 @@ export type Selection =
   | { kind: "junction"; ids: number[] }
   /** Streets, railways, waterways and fringes picked by Ctrl+click, in that order. */
   | { kind: "multi"; refs: ObjectRef[] }
+  /** Objects selected by Select all or a box, to be moved together; nothing else (see movableRefs). */
+  | { kind: "group"; refs: ObjectRef[] }
   | null;
 
 /** What can be merged with what: streets, railways, waterways, quays, beaches. */
@@ -120,6 +122,11 @@ interface Drag {
   move: (from: Point, to: Point) => boolean;
   /** Runs if the mouse is released without dragging. */
   click?: () => void;
+  /**
+   * Runs when the mouse is released after dragging. A drag that has it only
+   * selects (a box): it changes nothing, so it saves no undo state.
+   */
+  end?: () => void;
 }
 
 export class Editor {
@@ -218,7 +225,7 @@ export class Editor {
 
   redraw(): void {
     const view = this.viewMap();
-    this.svg = renderMap(document, view);
+    this.svg = renderMap(document, view, this.zoom);
     this.addJunctionAreas(view);
     this.markSelection();
     this.addHandles();
@@ -280,8 +287,8 @@ export class Editor {
    * font size the screen shows, so they keep their size; its shapes shrunk
    * by zooming out below MIN_SHOWN_SIZE on screen left out, with their labels
    * and icons, so that they meet nothing either; and fringes along water left
-   * out. Its
-   * objects are the map's, not copies: it is only drawn, never changed.
+   * out. A landmark's label keeps its distance from the icon on screen. Its
+   * objects are the map's, not copies (but landmarks): it is only drawn, never changed.
    */
   private viewMap(): CityMap {
     const { map, zoom } = this;
@@ -297,7 +304,7 @@ export class Editor {
     const view = new CityMap(map.width, map.height);
     view.style = { ...map.style, fontSize: map.style.fontSize / zoom };
     view.streets = map.streets.filter((s) => shown(s.width));
-    view.landmarks = map.landmarks;
+    view.landmarks = map.landmarks.map((l) => ({ ...l, labelDx: l.labelDx / zoom, labelDy: l.labelDy / zoom }));
     view.parks = map.parks.filter(areaShown);
     view.districts = map.districts.filter(areaShown);
     view.buildings = map.buildings.filter(areaShown);
@@ -314,8 +321,7 @@ export class Editor {
 
   /**
    * Show the view at the zoom (see viewMap): shapes scale, icons keep their
-   * size, a landmark's label keeps its distance from it on screen. Only the
-   * view changes, not the map or its file.
+   * size. Only the view changes, not the map or its file.
    */
   private applyZoom(): void {
     const z = this.zoom;
@@ -323,11 +329,6 @@ export class Editor {
     svg.setAttribute("width", String(this.map.width * z));
     svg.setAttribute("height", String(this.map.height * z));
     if (z === 1) return;
-    for (const l of this.map.landmarks) {
-      const label = svg.querySelector(`text.label[data-landmark="${l.id}"]`);
-      label?.setAttribute("x", String(l.x + l.labelDx / z));
-      label?.setAttribute("y", String(l.y + l.labelDy / z));
-    }
     for (const icon of svg.querySelectorAll("g.landmark, path[data-building]")) {
       icon.setAttribute("transform", `${icon.getAttribute("transform")} scale(${1 / z})`);
     }
@@ -450,7 +451,7 @@ export class Editor {
       // A curve may meet a street more than once: all these junctions are one.
       this.svg.querySelectorAll(`.junction[data-ways="${sel.ids.join(" ")}"]`)
         .forEach((j) => j.classList.add("selected"));
-    } else if (sel?.kind === "multi") {
+    } else if (sel?.kind === "multi" || sel?.kind === "group") {
       for (const ref of sel.refs) {
         this.svg.querySelector(this.mainShapeSelector(ref))?.classList.add("selected");
       }
@@ -469,7 +470,7 @@ export class Editor {
   private addHandles(): void {
     const sel = this.selection;
     if (!sel || sel.kind === "label" || sel.kind === "junction" || sel.kind === "multi"
-      || sel.kind === "landmark") {
+      || sel.kind === "group" || sel.kind === "landmark") {
       return;
     }
     const points = this.controlPoints(sel);
@@ -665,14 +666,14 @@ export class Editor {
 
   /**
    * A test whether a building, castle or square would overlap one of its
-   * kind other than `id`. Prepared once, for many tests.
+   * kind other than those of ids `except`. Prepared once, for many tests.
    */
-  private overlapTest(kind: Shaped, id?: number): (obj: ShapedLike) => boolean {
+  private overlapTest(kind: Shaped, except: number[] = []): (obj: ShapedLike) => boolean {
     const measure = (o: ShapedLike) => {
       const parts = shapedParts(o);
       return { box: boundingBox(parts.flat()), pieces: parts.flatMap(convexPieces) };
     };
-    const others = this.map.items(kind).filter((o) => o.id !== id).map(measure);
+    const others = this.map.items(kind).filter((o) => !except.includes(o.id)).map(measure);
     return (obj) => {
       const { box, pieces } = measure(obj);
       return others.some((o) => boxesOverlap(o.box, box)
@@ -798,7 +799,8 @@ export class Editor {
   private handleAt(target: EventTarget | null): { ref: ObjectRef; index: number } | undefined {
     const handle = target instanceof Element ? target.closest("circle.handle") : null;
     const sel = this.selection;
-    if (!handle || !sel || sel.kind === "label" || sel.kind === "junction" || sel.kind === "multi") {
+    if (!handle || !sel || sel.kind === "label" || sel.kind === "junction" || sel.kind === "multi"
+      || sel.kind === "group") {
       return undefined;
     }
     return { ref: sel, index: Number(handle.getAttribute("data-handle")) };
@@ -806,7 +808,9 @@ export class Editor {
 
   /**
    * Select mode: the left button selects, drags a control point to move it,
-   * drags a name to move it; the right button drags a control point to rotate.
+   * drags a name to move it, drags an object of a group to move the group,
+   * drags over empty canvas to select a group by a box; the right button drags
+   * a control point to rotate.
    */
   private onMouseDown(e: MouseEvent): void {
     if (this.currentTool !== "select") return;
@@ -826,7 +830,10 @@ export class Editor {
     const junction = this.junctionAt(target);
     const obj = this.objectAt(target);
     const label = target?.closest("text.label");
-    if (e.ctrlKey && obj && this.family(obj)) {
+    const sel = this.selection;
+    if (obj && sel?.kind === "group" && sel.refs.some((r) => sameRef(r, obj))) {
+      this.startDrag(e, (from, to) => this.moveGroup(sel.refs, from, to), () => this.select(obj));
+    } else if (e.ctrlKey && obj && this.family(obj)) {
       e.preventDefault();
       this.toggleInSelection(obj);
     } else if (obj && label) {
@@ -846,14 +853,33 @@ export class Editor {
       }
     } else {
       this.select(null);
+      this.startBoxSelection(e);
     }
   }
 
-  private startDrag(e: MouseEvent, move: Drag["move"], click?: () => void): void {
+  private startDrag(e: MouseEvent, move: Drag["move"], click?: () => void, end?: () => void): void {
     e.preventDefault(); // no text selection or focus change while dragging
     this.endNameEdit?.(true); // the open name editor keeps focus, so close it here
-    this.drag = { x: e.clientX, y: e.clientY, last: null, move, click };
+    this.drag = { x: e.clientX, y: e.clientY, last: null, move, click, end };
     this.clashed = null;
+  }
+
+  /** A drag over empty canvas draws a box; the objects inside it are selected as a group. */
+  private startBoxSelection(e: MouseEvent): void {
+    const box = svgEl(document, "rect", { class: "box-selection" });
+    let corners: [Point, Point] | null = null;
+    this.startDrag(e, (from, to) => {
+      corners = [corners?.[0] ?? from, to];
+      const [x1, y1, x2, y2] = boundingBox(corners);
+      for (const [key, value] of Object.entries({ x: x1, y: y1, width: x2 - x1, height: y2 - y1 })) {
+        box.setAttribute(key, String(value));
+      }
+      if (!box.isConnected) this.svg.append(box);
+      return true;
+    }, undefined, () => {
+      box.remove();
+      if (corners) this.selectInBox(...corners);
+    });
   }
 
   private onDragMove(e: MouseEvent): void {
@@ -863,7 +889,7 @@ export class Editor {
       if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < DRAG_THRESHOLD) return;
       drag.last = this.toMapPoint(drag.x, drag.y);
       if (!drag.last) return;
-      this.saveUndo(); // the whole drag is one undo step
+      if (!drag.end) this.saveUndo(); // the whole drag is one undo step
     }
     const p = this.toMapPoint(e.clientX, e.clientY);
     if (p && drag.move(drag.last, p)) drag.last = p;
@@ -874,6 +900,7 @@ export class Editor {
     if (!drag) return;
     this.drag = null;
     if (!drag.last) drag.click?.();
+    else drag.end?.();
     if (this.clashed) {
       window.alert(CLASH_MESSAGES[this.clashed]);
       this.clashed = null;
@@ -1008,7 +1035,7 @@ export class Editor {
     if (ref.kind !== "building" && ref.kind !== "castle" && ref.kind !== "square") return true;
     const obj = this.map.get(ref.kind, ref.id)!;
     if (!shapeFits(obj.shape, points)) return false;
-    if (!this.overlapTest(ref.kind, ref.id)({ ...obj, points })) return true;
+    if (!this.overlapTest(ref.kind, [ref.id])({ ...obj, points })) return true;
     this.clashed = ref.kind;
     return false;
   }
@@ -1141,6 +1168,8 @@ export class Editor {
     const junction = this.junctionAt(e.target);
     const obj = this.objectAt(e.target);
     const sel = this.selection;
+    // A group can only be moved: it has no menu.
+    if (obj && sel?.kind === "group" && sel.refs.some((r) => sameRef(r, obj))) return;
     if (obj && sel?.kind === "multi" && sel.refs.some((r) => sameRef(r, obj))) {
       showContextMenu(e.clientX, e.clientY, this.multiMenu(sel.refs, [e.clientX, e.clientY]));
     } else if (junction) {
@@ -1256,6 +1285,72 @@ export class Editor {
     this.changed();
   }
 
+  // ---------- groups ----------
+
+  /**
+   * The objects a group may hold: all but seas, bound to the canvas edge, and
+   * quays and beaches, which move with their water; a grid's streets are its
+   * grid's. Those whose control points all pass the test.
+   */
+  private movableRefs(test: (p: Point) => boolean): ObjectRef[] {
+    const gridStreets = new Set(this.map.grids.flatMap((g) => g.streets));
+    return OBJECT_KINDS.filter((kind) => kind !== "sea" && kind !== "fringe")
+      .flatMap((kind) => this.map.items(kind)
+        .filter((o) => kind !== "street" || !gridStreets.has(o.id))
+        .map((o): ObjectRef => ({ kind, id: o.id })))
+      .filter((ref) => this.controlPoints(ref).every(test));
+  }
+
+  private selectGroup(refs: ObjectRef[]): void {
+    this.select(refs.length > 0 ? { kind: "group", refs } : null);
+  }
+
+  /** Ctrl+A: select all objects as a group (see movableRefs), in select mode. */
+  selectAll(): void {
+    if (this.currentTool !== "select") this.tool = "select";
+    this.selectGroup(this.movableRefs(() => true));
+  }
+
+  /** Select as a group the objects wholly inside the box of corners a and b. */
+  selectInBox(a: Point, b: Point): void {
+    const [x1, y1, x2, y2] = boundingBox([a, b]);
+    this.selectGroup(this.movableRefs(([x, y]) => x >= x1 && x <= x2 && y >= y1 && y <= y2));
+  }
+
+  /**
+   * Move the objects of a group together by the mouse travel from-to. One
+   * step of a drag. Refused if a building, castle or square would overlap
+   * one of its kind left in place.
+   */
+  moveGroup(refs: ObjectRef[], from: Point, to: Point): boolean {
+    const [dx, dy] = [to[0] - from[0], to[1] - from[1]];
+    const shift = (points: Point[]) => points.map(([x, y]): Point => [x + dx, y + dy]);
+    for (const kind of ["building", "castle", "square"] as const) {
+      const moved = refs.filter((r) => r.kind === kind).map((r) => r.id);
+      if (moved.length === 0) continue;
+      const overlaps = this.overlapTest(kind, moved);
+      if (moved.some((id) => {
+        const o = this.map.get(kind, id)!;
+        return overlaps({ ...o, points: shift(o.points) });
+      })) {
+        this.clashed = kind;
+        return false;
+      }
+    }
+    for (const ref of refs) {
+      const obj = this.map.get(ref.kind, ref.id)!;
+      if ("x" in obj) {
+        obj.x += dx;
+        obj.y += dy;
+      } else if ("points" in obj) {
+        obj.points = shift(obj.points);
+      }
+      if (ref.kind === "grid") this.fitGrid(obj as Grid);
+    }
+    this.changed();
+    return true;
+  }
+
   // ---------- multiple selection and merging ----------
 
   /** What the object can be merged with, if it can be picked by Ctrl+click: not a ring. */
@@ -1274,7 +1369,8 @@ export class Editor {
   private toggleInSelection(ref: ObjectRef): void {
     const sel = this.selection;
     const refs = sel?.kind === "multi" ? sel.refs.slice()
-      : sel && sel.kind !== "label" && sel.kind !== "junction" && this.family(sel) ? [sel] : [];
+      : sel && sel.kind !== "label" && sel.kind !== "junction" && sel.kind !== "group"
+        && this.family(sel) ? [sel] : [];
     const i = refs.findIndex((r) => sameRef(r, ref));
     if (i >= 0) refs.splice(i, 1);
     else refs.push(ref);
@@ -1620,11 +1716,11 @@ export class Editor {
 
   /**
    * Delete the selected object, or objects. Names and junctions belong to
-   * streets: not deletable.
+   * streets: not deletable. A group can only be moved.
    */
   deleteSelected(): void {
     const sel = this.selection;
-    if (!sel || sel.kind === "label" || sel.kind === "junction") return;
+    if (!sel || sel.kind === "label" || sel.kind === "junction" || sel.kind === "group") return;
     this.saveUndo();
     for (const ref of sel.kind === "multi" ? sel.refs : [sel]) this.map.delete(ref);
     this.selection = null;
@@ -1636,7 +1732,7 @@ export class Editor {
   /** The object selected, or the object of the label selected. */
   private selectedObject(): ObjectRef | null {
     const sel = this.selection;
-    if (!sel || sel.kind === "junction" || sel.kind === "multi") return null;
+    if (!sel || sel.kind === "junction" || sel.kind === "multi" || sel.kind === "group") return null;
     return sel.kind === "label" ? { kind: sel.of, id: sel.id } : sel;
   }
 

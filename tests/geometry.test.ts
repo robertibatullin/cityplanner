@@ -4,7 +4,7 @@ import {
   pathLength, convexPieces, curvedLabelPlacement,
   curvePoints, edgeCorners, findJunctions, fitSea, type Band, fringeBand, fringeBands, fringeCourse, fringeShores,
   junctionAreas,
-  LABEL_GAP, labelAngle,
+  LABEL_PADDING, labelAngle,
   labelPlacement, nearestEdgePoint, offsetPolyline, type Point, pointInPolygon, polygonCenter,
   polylineOutside, projectOnStreet, resizeBox, roadSides, rotatePoint, seaOutline,
   segmentOutside, shapeBox, shapeFits, shapeOutline, shoreRuns, streetOutline, streetPieces,
@@ -295,13 +295,13 @@ describe("curve", () => {
     const lp = curvedLabelPlacement(c, FONT);
     expect(lp.path[0][0]).toBeLessThan(lp.path[lp.path.length - 1][0]);
     expect(lp.pos).toBeCloseTo(0.75);
-    expect(lp.inside).toBe(true);
+    expect(lp.fontSize).toBe(FONT);
   });
 
-  it("has its label above a narrow street", () => {
+  it("has its label inside a narrow street, in a font scaled down to fit", () => {
     const lp = curvedLabelPlacement(curve([[0, 0], [100, 0], [200, 0]], 6), FONT);
-    expect(lp.inside).toBe(false);
-    expect(lp.path[0][1]).toBeCloseTo(-(3 + LABEL_GAP * FONT + FONT / 2));
+    expect(lp.fontSize).toBeCloseTo(6 / (1 + 2 * LABEL_PADDING));
+    expect(lp.path[0][1]).toBeCloseTo(0);
   });
 });
 
@@ -324,32 +324,19 @@ describe("label", () => {
     expect(labelAngle(street(x1, y1, x2, y2))).toBeCloseTo(expected);
   });
 
-  it("goes inside a wide street", () => {
+  it("goes inside a wide street, in the map's font size", () => {
     const lp = labelPlacement(street(0, 0, 100, 0, 20), FONT);
-    expect(lp.inside).toBe(true);
+    expect(lp.fontSize).toBe(FONT);
     expect(lp.x).toBeCloseTo(50);
     expect(lp.y).toBeCloseTo(0);
   });
 
-  it("goes above a narrow street", () => {
-    const lp = labelPlacement(street(0, 0, 100, 0, 6), FONT);
-    expect(lp.inside).toBe(false);
-    expect(lp.x).toBeCloseTo(50);
-    expect(lp.y).toBeCloseTo(-(3 + LABEL_GAP * FONT + FONT / 2));
-  });
-
-  it("goes left of a narrow vertical street", () => {
+  it("goes inside a narrow street, in a font scaled down to fit", () => {
     const lp = labelPlacement(street(40, 0, 40, 100, 6), FONT);
-    expect(lp.inside).toBe(false);
+    expect(lp.fontSize).toBeCloseTo(6 / (1 + 2 * LABEL_PADDING));
     expect(lp.angle).toBeCloseTo(-90);
-    expect(lp.x).toBeCloseTo(40 - (3 + LABEL_GAP * FONT + FONT / 2));
+    expect(lp.x).toBeCloseTo(40);
     expect(lp.y).toBeCloseTo(50);
-  });
-
-  it("goes above-left of a narrow street rising to the right", () => {
-    const lp = labelPlacement(street(0, 100, 100, 0, 6), FONT);
-    expect(lp.x).toBeLessThan(50);
-    expect(lp.y).toBeLessThan(50);
   });
 
   it("sits at labelPos along the street", () => {

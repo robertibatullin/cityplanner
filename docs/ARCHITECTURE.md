@@ -10,17 +10,18 @@ together. Each module's own doc comments give the details.
 |---|---|
 | `src/main.ts` | Entry point: creates the `App`. |
 | `src/app.ts` | Application shell: menu bar (File, Edit, Draw, View), hotkeys, dialogs, status line, open/save. |
-| `src/editor.ts` | The drawing area: tools, mouse handling, selection, control points, context menus, undo/redo, copy/paste, zoom, merging. All changes to the map go through it. |
+| `src/editor.ts` | The drawing area: tools, mouse handling, selection, control points, context menus, undo/redo, copy/paste, zoom, merging. All changes to the map go through it. Selections: one object, a label, a junction, `multi` (ways picked by Ctrl+click, to merge) and `group` (Select all or a box dragged over empty canvas; can only be moved, together; seas and fringes are never in it, fringes follow their water). |
 | `src/model.ts` | Data model (`CityMap` and its object types) and the rules of junctions: how two ways meet (`upperStreet`) and which layerings are possible (`validLayers`, `possibleLayers`). No geometry, no DOM. |
 | `src/geometry.ts` | Pure geometry: curves, street outlines and pieces, junctions, shorelines and fringes, street grids, label placement, joining lines. No DOM. |
 | `src/render.ts` | Builds the SVG picture of a map. The same element tree is shown in the editor and written to the file. |
+| `src/labels.ts` | Label visibility in the editor: the boxes a label's text covers, and which labels to show so that none overlaps another (`declutterLabels`). No DOM. |
 | `src/svgio.ts` | File format: `serializeMap` (via `renderMap`) and `parseMap`, including reading files of older versions. |
 | `src/style.ts` | `MapStyle` (colors, font size, default street width: kept per map, in the file) and fixed drawing constants. |
 | `src/contextMenu.ts` | The popup menu used for right-click menus and the menu bar. |
 | `src/files.ts` | Open/save through the File System Access API, with an upload/download fallback. |
 | `src/ui.css` | Editor page layout and editor-only marks (selection, handles, previews). Map styling is not here: it is in the SVG itself. |
 
-Dependencies run one way: `app` → `editor` → `render`/`svgio` → `geometry` → `model` (and `style`).
+Dependencies run one way: `app` → `editor` → `render`/`svgio` → `labels` → `geometry` → `model` (and `style`).
 
 ## Data flow
 
@@ -59,13 +60,15 @@ A junction's ways are arranged in layers (`Layers`), and `validLayers` rejects i
 
 **Street grids.** A grid is a polygon plus parameters. Its streets are real streets of the map, listed in `grid.streets`, and rebuilt by `Editor.fitGrid` whenever the grid changes. They keep their ids in order, so their junction settings survive. A click on a grid street selects the grid.
 
-**The editor's view vs. the file.** `Editor.viewMap()` is a shallow copy of the map used only for drawing. It has the font size divided by the zoom (labels keep their size on screen), and it leaves out shapes that zooming out shrinks below 5 px, so they meet nothing either. `applyZoom` then scales the SVG and counter-scales icons. The saved file is always rendered from the map itself, at its own style.
+**The editor's view vs. the file.** `Editor.viewMap()` is a shallow copy of the map used only for drawing. It has the font size and landmark label offsets divided by the zoom (labels keep their size and distance on screen), and it leaves out shapes that zooming out shrinks below 5 px, so they meet nothing either. The editor renders it with `renderMap(…, zoom)`: labels are ranked (districts, water, parks, streets and fringes, squares and castles, buildings and landmarks; streets by width × length), and a label that would overlap a more important one is left out, as is a street label longer than its street or smaller than `MIN_LABEL_SIZE` (8 px) on screen.
+
+**Labels of streets, waterways and fringes** always lie inside them, on the centre line, in the map's font size or smaller so as to fit the width (`labelFontSize`). `applyZoom` then scales the SVG and counter-scales icons. The saved file is always rendered from the map itself, at its own style, with all labels.
 
 ## Conventions
 
 - **File compatibility.** `parseMap` must keep reading files of all older versions. New fields get defaults when missing; older encodings are converted on load. For example, `data-curved` becomes `controls`, and fringe ids that clash with street ids are renumbered. Add such conversions there, with a test in `tests/svgio.test.ts`.
-- **Units.** Coordinates are map px, y grows downwards, angles are clockwise on screen. Sizes meant to stay constant on screen (label gap and padding) are fractions of the font size.
+- **Units.** Coordinates are map px, y grows downwards, angles are clockwise on screen. Sizes meant to stay in proportion to a label (its padding inside a street) are fractions of its font size.
 - **Doc comments** describe behaviour in plain words, as the user sees it. Constants carry their meaning and unit.
-- **Tests** (Vitest with jsdom) live in `tests/`, one file per module: `editor`, `geometry`, `model`, `svgio`. Editor tests drive the editor through its public methods and synthetic DOM events. jsdom gives elements no size, so zoom tests stub `clientWidth`/`clientHeight`.
+- **Tests** (Vitest with jsdom) live in `tests/`, one file per module: `editor`, `geometry`, `labels`, `model`, `svgio`. Editor tests drive the editor through its public methods and synthetic DOM events. jsdom gives elements no size, so zoom tests stub `clientWidth`/`clientHeight`.
 - **Commands**: `npm test`, `npm run typecheck` (also try `npx tsc --noEmit --noUnusedLocals`), `npm run build`, `npm run dev`.
 - **Files** use LF line endings, with no BOM.

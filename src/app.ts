@@ -177,6 +177,7 @@ export class App {
     if (name === "Edit") {
       return [
         { label: "Select", shortcut: "Space", ...tool("select") },
+        { label: "Select all", shortcut: "Ctrl+A", action: () => ed.selectAll() },
         { label: "Undo", shortcut: "Ctrl+Z", disabled: !ed.canUndo, action: () => ed.undo() },
         { label: "Redo", shortcut: "Ctrl+Y", disabled: !ed.canRedo, action: () => ed.redo() },
         { label: "Copy", shortcut: "Ctrl+C", disabled: !ed.canCopy, action: () => ed.copy() },
@@ -347,25 +348,26 @@ export class App {
     const name = this.fileName ?? "Untitled";
     document.title = `${this.editor.dirty ? "*" : ""}${name} - ${APP_NAME}`;
     const zoom = `Zoom ${Math.round(this.editor.zoom * 100)}%`;
-    this.status.textContent = `${this.hint()}    |    Right-click an object to edit it    |    ${zoom}`;
+    this.status.textContent = `${this.hint()}  |  Right-click: edit  |  ${zoom}`;
   }
 
-  /** What the current tool expects next. */
+  /** What the current tool expects next, in a few words. */
   private hint(): string {
     const ed = this.editor;
     const drawing = ed.pending.length > 0;
+    const cancel = " · Esc: cancel";
+    const finish = " · Enter/double-click: finish" + cancel;
     switch (ed.tool) {
       case "select":
-        return "Select: click an object (Del deletes it), drag its control points to move "
-          + "or reshape it, right-drag to rotate; drag a name to move it, click it to rename; "
-          + "a grid's anchor moves and rotates its streets; Ctrl+click picks several ways "
-          + "to merge";
+        if (ed.selection?.kind === "group") {
+          return `${ed.selection.refs.length} selected: drag to move` + cancel;
+        }
+        return "Click: select/rename · drag: move/reshape · right-drag: rotate · "
+          + "Ctrl+click: merge · drag on empty/Ctrl+A: group · Del: delete";
       case "street":
-        return drawing ? "Street: click the end point (Esc to cancel)"
-          : "Street: click the start point";
+        return drawing ? "Street: click end" + cancel : "Street: click start";
       case "ring":
-        return drawing ? "Ring: click the opposite corner of its box (Esc to cancel)"
-          : "Ring: click a corner of its box";
+        return drawing ? "Ring: click opposite corner" + cancel : "Ring: click a corner";
       case "polyline":
       case "curve":
       case "railway":
@@ -373,26 +375,17 @@ export class App {
         const what = ed.tool === "polyline" ? "Polyline street"
           : ed.tool === "curve" ? "Curved street" : ed.tool === "railway" ? "Railway"
             : ed.waterwayType === "river" ? "River" : "Canal";
-        if (what === "Canal") {
-          return drawing ? "Canal: click the end point (Esc to cancel)"
-            : "Canal: click the start point";
-        }
-        return drawing
-          ? `${what}: click more control points; finish by double-click or Enter (Esc to cancel)`
-          : `${what}: click the start point`;
+        if (what === "Canal") return drawing ? "Canal: click end" + cancel : "Canal: click start";
+        return drawing ? `${what}: click points` + finish : `${what}: click start`;
       }
       case "sea":
-        if (!drawing) return "Sea: click at the canvas edge to start the shoreline";
-        return ed.seaShoreDone
-          ? "Sea: click on the sea side of the shoreline (Esc to cancel)"
-          : "Sea: click more control points; click at the canvas edge to end the shoreline "
-            + "(Esc to cancel)";
+        if (!drawing) return "Sea: click the canvas edge";
+        return ed.seaShoreDone ? "Sea: click the sea side" + cancel
+          : "Sea: click points, end at the canvas edge" + cancel;
       case "fringe": {
         const what = ed.fringeType === "quay" ? "Quay" : "Beach";
-        return drawing
-          ? `${what}: click the other end on the same shoreline; around a basin it runs `
-            + "clockwise from the first end (Esc to cancel)"
-          : `${what}: click a shoreline at one end`;
+        return drawing ? `${what}: click the other end (clockwise round a basin)` + cancel
+          : `${what}: click a shoreline`;
       }
       case "landmark":
         return `Landmark (${ed.landmarkKind}): click to place`;
@@ -405,22 +398,15 @@ export class App {
         const towers = ed.tool === "castle" ? `, ${TOWER_NAMES[ed.castleTowers]}` : "";
         const what = `${name} (${SHAPE_NAMES[ed.shapeKind]}${towers})`;
         if (ed.shapeKind !== "polygon" && ed.shapeKind !== "curved") {
-          return drawing ? `${what}: click the opposite corner (Esc to cancel)`
-            : `${what}: click a corner`;
+          return drawing ? `${what}: click opposite corner` + cancel : `${what}: click a corner`;
         }
-        return drawing
-          ? `${what}: click more vertices; finish at the first vertex, by double-click `
-            + "or Enter (Esc to cancel)"
-          : `${what}: click the first vertex`;
+        return drawing ? `${what}: click vertices` + finish : `${what}: click first vertex`;
       }
       default: {
         const what = ed.tool === "park" ? "Park" : ed.tool === "district" ? "District"
-          : ed.gridType === "rectangular" ? "Rectangular street grid"
-            : ed.gridType === "radial" ? "Radial street grid" : "Irregular street grid";
-        return drawing
-          ? `${what}: click more vertices; finish at the first vertex, by double-click `
-            + "or Enter (Esc to cancel)"
-          : `${what}: click the first vertex`;
+          : ed.gridType === "rectangular" ? "Rectangular grid"
+            : ed.gridType === "radial" ? "Radial grid" : "Irregular grid";
+        return drawing ? `${what}: click vertices` + finish : `${what}: click first vertex`;
       }
     }
   }
@@ -453,6 +439,9 @@ export class App {
     } else if (plain && !e.shiftKey && (e.code === "KeyB" || e.code === "KeyQ")) {
       const items = this.shapeItems(e.code === "KeyB" ? "building" : "square");
       showContextMenu(this.mouse.x, this.mouse.y, items);
+    } else if (e.ctrlKey && e.code === "KeyA") {
+      e.preventDefault(); // not the page's text
+      this.editor.selectAll();
     } else if (e.ctrlKey && e.code === "KeyC") {
       this.editor.copy();
     } else if (e.ctrlKey && e.code === "KeyV") {
