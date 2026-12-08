@@ -1,7 +1,7 @@
 /** Application shell: menu bar, file commands, dialogs, keyboard shortcuts, title and status. */
 
 import { type MenuItem, showContextMenu } from "./contextMenu";
-import { Editor, type Tool } from "./editor";
+import { Editor, MAX_STATION_RAILWAYS, type Tool } from "./editor";
 import { canChooseSaveTarget, chooseSaveTarget, downloadFile, openFile, writeFile } from "./files";
 import {
   BASIN_SHAPES, type BasinShape, CASTLE_SHAPES, CASTLE_TOWERS, type CastleTowers, CityMap,
@@ -22,33 +22,49 @@ const TOOL_KEYS: Record<string, Tool> = {
   KeyD: "district",
 };
 
+/** Choices of the railway network dialog: railways from the station's left side, or both sides. */
+const ONE_SIDE = "From one side";
+const BOTH_SIDES = "From both sides";
+
 /** Names of what stands at a castle's corners, in the castle tool's choices. */
 const TOWER_NAMES: Record<CastleTowers, string> = { bastion: "bastions", round: "round towers" };
 
-/** Map colors set in Edit > Colors, in dialog order. */
-const COLOR_FIELDS: [keyof MapStyle, string][] = [
-  ["landColor", "Land"],
-  ["streetFill", "Streets"],
-  ["pedestrianFill", "Pedestrian streets"],
-  ["streetStroke", "Street sides"],
-  ["railwayColor", "Railways"],
-  ["labelColor", "Labels"],
-  ["landmarkColor", "Landmarks"],
-  ["parkFill", "Parks"],
-  ["parkLabelColor", "Park labels"],
-  ["buildingFill", "Buildings"],
-  ["waterFill", "Water"],
-  ["waterStroke", "Shorelines and water labels"],
-  ["beachFill", "Beaches"],
-  ["beachStroke", "Beach sides and labels"],
+/**
+ * Map colors set in Edit > Colors, in dialog order: by group, groups and
+ * colors in each alphabetically.
+ */
+const COLOR_FIELDS: [keyof MapStyle, string, string][] = [
+  ["buildingFill", "Buildings", "Land and buildings"],
+  ["landColor", "Land", "Land and buildings"],
+  ["landmarkColor", "Landmarks", "Land and buildings"],
+  ["parkFill", "Parks", "Land and buildings"],
+  ["labelColor", "Labels", "Labels"],
+  ["parkLabelColor", "Park labels", "Labels"],
+  ["pedestrianFill", "Pedestrian streets", "Streets"],
+  ["railwayColor", "Railways", "Streets"],
+  ["streetStroke", "Street sides", "Streets"],
+  ["streetFill", "Streets", "Streets"],
+  ["beachStroke", "Beach sides and labels", "Water"],
+  ["beachFill", "Beaches", "Water"],
+  ["waterStroke", "Shorelines and water labels", "Water"],
+  ["waterFill", "Water", "Water"],
 ];
 
 interface FormField {
   label: string;
-  type: "color" | "number";
+  type: "color" | "number" | "select";
   value: string | number;
   min?: number;
   max?: number;
+  /** The choices of a select field: its value is one of them. */
+  options?: string[];
+  /** Caption of the box the field is shown in, with the fields of the same group next to it. */
+  group?: string;
+}
+
+/** The menu items in alphabetical order of their labels. */
+function byLabel(items: MenuItem[]): MenuItem[] {
+  return items.slice().sort((a, b) => a.label.localeCompare(b.label));
 }
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -57,7 +73,10 @@ function byId<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
-/** A modal form. Resolves to the values entered, or null if cancelled. */
+/**
+ * A modal form. Resolves to the values entered, or null if cancelled. Fields
+ * of a group are shown in a captioned box; the boxes side by side, 2 a row.
+ */
 function showForm(title: string, fields: FormField[]): Promise<string[] | null> {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
@@ -67,10 +86,38 @@ function showForm(title: string, fields: FormField[]): Promise<string[] | null> 
     const heading = document.createElement("h2");
     heading.textContent = title;
     form.append(heading);
+    const groups = new Map<string, HTMLFieldSetElement>();
+    /** Where the field goes: the box of its group, made when first needed, or the form. */
+    const place = (field: FormField): HTMLElement => {
+      if (field.group === undefined) return form;
+      let box = groups.get(field.group);
+      if (!box) {
+        if (groups.size === 0) {
+          const grid = document.createElement("div");
+          grid.className = "dialog-groups";
+          form.append(grid);
+        }
+        box = document.createElement("fieldset");
+        const legend = document.createElement("legend");
+        legend.textContent = field.group;
+        box.append(legend);
+        form.querySelector(".dialog-groups")!.append(box);
+        groups.set(field.group, box);
+      }
+      return box;
+    };
     const inputs = fields.map((field) => {
       const label = document.createElement("label");
       const caption = document.createElement("span");
       caption.textContent = field.label;
+      if (field.type === "select") {
+        const select = document.createElement("select");
+        for (const option of field.options ?? []) select.add(new Option(option));
+        select.value = String(field.value);
+        label.append(caption, select);
+        place(field).append(label);
+        return select;
+      }
       const input = document.createElement("input");
       input.type = field.type;
       input.value = String(field.value);
@@ -81,7 +128,7 @@ function showForm(title: string, fields: FormField[]): Promise<string[] | null> 
         if (field.max !== undefined) input.max = String(field.max);
       }
       label.append(caption, input);
-      form.append(label);
+      place(field).append(label);
       return input;
     });
     const buttons = document.createElement("div");
@@ -133,6 +180,16 @@ export class App {
         ways.map(({ name, level }) => (
           { label: name, type: "number", value: level, min: 1, max: ways.length })));
       return values && values.map(Number);
+    };
+    this.editor.askStation = async () => {
+      const values = await showForm("Railway network", [
+        { label: "Railways", type: "select", value: ONE_SIDE, options: [ONE_SIDE, BOTH_SIDES] },
+        {
+          label: "Number of railways (per side)", type: "number", value: 2,
+          min: 1, max: MAX_STATION_RAILWAYS,
+        },
+      ]);
+      return values && { sides: values[0] === BOTH_SIDES ? 2 : 1, count: Number(values[1]) };
     };
 
     const menubar = byId("menubar");
@@ -210,23 +267,44 @@ export class App {
         { label: "Coordinate grid spacing…", action: () => void this.askGridSpacing() },
       ];
     }
-    return [
+    // Water and what lies in it or along it, in one submenu.
+    const water = byLabel([
+      {
+        label: "Waterway", shortcut: "W", checked: ed.tool === "waterway",
+        submenu: this.waterwayItems(),
+      },
+      {
+        label: "Basin", checked: ed.tool === "basin",
+        submenu: this.shapeItems("basin"),
+      },
+      { label: "Sea", ...tool("sea") },
+      {
+        label: "Island", checked: ed.tool === "island",
+        submenu: this.shapeItems("island"),
+      },
+      {
+        label: "Shoreline fringe", shortcut: "F", checked: ed.tool === "fringe",
+        submenu: this.fringeItems(),
+      },
+    ]);
+    return byLabel([
       {
         label: "Street",
         checked: ed.tool === "street" || ed.tool === "polyline" || ed.tool === "curve"
           || ed.tool === "ring",
-        submenu: [
+        submenu: byLabel([
           { label: "Straight", shortcut: "S", ...tool("street") },
           { label: "Polyline", shortcut: "P", ...tool("polyline") },
           { label: "Curved", shortcut: "C", ...tool("curve") },
           { label: "Ring", ...tool("ring") },
-        ],
+        ]),
       },
       {
         label: "Street grid", shortcut: "G", checked: ed.tool === "grid",
         submenu: this.gridItems(),
       },
       { label: "Railway", shortcut: "R", ...tool("railway") },
+      { label: "Railway network", ...tool("station") },
       {
         label: "Landmark", shortcut: "L", checked: ed.tool === "landmark",
         submenu: this.landmarkItems(),
@@ -245,24 +323,8 @@ export class App {
         label: "Square", shortcut: "Q", checked: ed.tool === "square",
         submenu: this.shapeItems("square"),
       },
-      {
-        label: "Waterway", shortcut: "W", checked: ed.tool === "waterway",
-        submenu: this.waterwayItems(),
-      },
-      {
-        label: "Basin", checked: ed.tool === "basin",
-        submenu: this.shapeItems("basin"),
-      },
-      { label: "Sea", ...tool("sea") },
-      {
-        label: "Island", checked: ed.tool === "island",
-        submenu: this.shapeItems("island"),
-      },
-      {
-        label: "Shoreline fringe", shortcut: "F", checked: ed.tool === "fringe",
-        submenu: this.fringeItems(),
-      },
-    ];
+      { label: "Water", checked: water.some((item) => item.checked), submenu: water },
+    ]);
   }
 
   /** Choices of the fringe tool: quay or beach. */
@@ -276,7 +338,7 @@ export class App {
         ed.tool = "fringe";
       },
     });
-    return [item("Quay", "quay"), item("Beach", "beach")];
+    return byLabel([item("Quay", "quay"), item("Beach", "beach")]);
   }
 
   /** Choices of the street grid tool: rectangular, radial or irregular. */
@@ -290,28 +352,28 @@ export class App {
         ed.tool = "grid";
       },
     });
-    return [item("Rectangular", "rectangular"), item("Radial", "radial"),
-      item("Irregular", "irregular")];
+    return byLabel([item("Rectangular", "rectangular"), item("Radial", "radial"),
+      item("Irregular", "irregular")]);
   }
 
   /** Choices of the building, square, basin or island tool: one per shape. */
   private shapeItems(t: "building" | "square" | "basin" | "island"): MenuItem[] {
     const ed = this.editor;
     const shapes: readonly BasinShape[] = t === "basin" || t === "island" ? BASIN_SHAPES : SHAPE_KINDS;
-    return shapes.map((shape) => ({
+    return byLabel(shapes.map((shape) => ({
       label: SHAPE_NAMES[shape],
       checked: ed.tool === t && ed.shapeKind === shape,
       action: () => {
         ed.shapeKind = shape;
         ed.tool = t;
       },
-    }));
+    })));
   }
 
   /** Choices of the castle tool: a rectangle or polygon, with bastions or round towers. */
   private castleItems(): MenuItem[] {
     const ed = this.editor;
-    return CASTLE_SHAPES.flatMap((shape) => CASTLE_TOWERS.map((towers): MenuItem => ({
+    return byLabel(CASTLE_SHAPES.flatMap((shape) => CASTLE_TOWERS.map((towers): MenuItem => ({
       label: `${SHAPE_NAMES[shape]}, ${TOWER_NAMES[towers]}`,
       checked: ed.tool === "castle" && ed.shapeKind === shape && ed.castleTowers === towers,
       action: () => {
@@ -319,7 +381,7 @@ export class App {
         ed.castleTowers = towers;
         ed.tool = "castle";
       },
-    })));
+    }))));
   }
 
   /** Choices of the waterway tool: river or canal. */
@@ -333,20 +395,20 @@ export class App {
         ed.tool = "waterway";
       },
     });
-    return [item("River", "river"), item("Canal", "canal")];
+    return byLabel([item("River", "river"), item("Canal", "canal")]);
   }
 
   /** Choices of the landmark tool: one per kind. */
   private landmarkItems(): MenuItem[] {
     const ed = this.editor;
-    return LANDMARK_KINDS.map((kind) => ({
+    return byLabel(LANDMARK_KINDS.map((kind) => ({
       label: kind,
       checked: ed.tool === "landmark" && ed.landmarkKind === kind,
       action: () => {
         ed.landmarkKind = kind;
         ed.tool = "landmark";
       },
-    }));
+    })));
   }
 
   /** View > Hide districts: hidden on screen only, still saved. */
@@ -370,7 +432,8 @@ export class App {
     switch (ed.tool) {
       case "select":
         if (ed.selection?.kind === "group") {
-          return `${ed.selection.refs.length} selected: drag to move` + cancel;
+          return `${ed.selection.refs.length} selected: drag to move · Ctrl+C: copy · Del: delete`
+            + cancel;
         }
         return "Click: select/rename · drag: move/reshape · right-drag: rotate · "
           + "Ctrl+click: merge · drag on empty/Ctrl+A: group · Del: delete";
@@ -378,6 +441,9 @@ export class App {
         return drawing ? "Street: click end" + cancel : "Street: click start";
       case "ring":
         return drawing ? "Ring: click opposite corner" + cancel : "Ring: click a corner";
+      case "station":
+        return drawing ? "Railway station: click opposite corner" + cancel
+          : "Railway station: click a corner";
       case "polyline":
       case "curve":
       case "railway":
@@ -492,8 +558,8 @@ export class App {
 
   private async askColors(): Promise<void> {
     const style = this.editor.map.style;
-    const values = await showForm("Colors", COLOR_FIELDS.map(([key, label]) => (
-      { label, type: "color", value: style[key] })));
+    const values = await showForm("Colors", COLOR_FIELDS.map(([key, label, group]) => (
+      { label, type: "color", value: style[key], group })));
     if (!values) return;
     const changed = { ...style };
     COLOR_FIELDS.forEach(([key], i) => Object.assign(changed, { [key]: values[i] }));

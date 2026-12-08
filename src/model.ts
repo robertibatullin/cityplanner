@@ -276,6 +276,20 @@ export interface Grid {
   streets: number[];
 }
 
+/**
+ * A railway network: a station, a named rectangle drawn as a building by its
+ * corners TL, TR, BR, BL, with railways attached to its left side, or to
+ * both its left and right sides, the same number on each, evenly spaced
+ * (see geometry.stationEnds). The railways are real railways of the map,
+ * listed in `railways`: those of the left side from top to bottom, then
+ * those of the right side. Each starts at its station side; they are
+ * reshaped one by one, the station's sides and number of railways are fixed.
+ */
+export interface Station extends Park {
+  sides: 1 | 2;
+  railways: number[];
+}
+
 /** Numbers of streets of a new grid; for an irregular one, block size and dead end fraction. */
 export const GRID_COUNTS: Record<GridType, [number, number]> = {
   rectangular: [1, 1], radial: [3, 1], irregular: [80, 20],
@@ -326,12 +340,13 @@ export interface MapObjects {
   island: Island;
   fringe: Fringe;
   grid: Grid;
+  station: Station;
 }
 
 export type ObjectKind = keyof MapObjects;
 export const OBJECT_KINDS: ObjectKind[] = [
   "street", "landmark", "park", "district", "building", "castle", "square", "basin", "sea", "island",
-  "fringe", "grid",
+  "fringe", "grid", "station",
 ];
 
 /** Kinds sharing the id numbering of streets (see CityMap.nextStreetId). */
@@ -547,6 +562,7 @@ export class CityMap {
   islands: Island[] = [];
   fringes: Fringe[] = [];
   grids: Grid[] = [];
+  stations: Station[] = [];
 
   constructor(width = DEFAULT_MAP_WIDTH, height = DEFAULT_MAP_HEIGHT) {
     this.width = width;
@@ -569,6 +585,7 @@ export class CityMap {
     copy.islands = structuredClone(this.islands);
     copy.fringes = structuredClone(this.fringes);
     copy.grids = structuredClone(this.grids);
+    copy.stations = structuredClone(this.stations);
     return copy;
   }
 
@@ -576,7 +593,7 @@ export class CityMap {
     const lists: { [P in ObjectKind]: MapObjects[P][] } = {
       street: this.streets, landmark: this.landmarks, park: this.parks, district: this.districts,
       building: this.buildings, castle: this.castles, square: this.squares, basin: this.basins, sea: this.seas,
-      island: this.islands, fringe: this.fringes, grid: this.grids,
+      island: this.islands, fringe: this.fringes, grid: this.grids, station: this.stations,
     };
     return lists[kind];
   }
@@ -807,10 +824,33 @@ export class CityMap {
     if (!separate) grid.streets.forEach((s) => this.deleteStreet(s));
   }
 
+  /**
+   * A station of the box corners (see Station), with no railways yet:
+   * numbered by name apart from buildings.
+   */
+  addStation(points: Point[], sides: 1 | 2): Station {
+    const id = nextId(this.stations);
+    const station: Station = {
+      id, name: `Station #${id}`, points, labelDx: 0, labelDy: 0, sides, railways: [],
+    };
+    this.stations.push(station);
+    return station;
+  }
+
+  /** The station whose network the railway of the id is of, if any. */
+  stationOf(id: number): Station | undefined {
+    return this.stations.find((s) => s.railways.includes(id));
+  }
+
   delete(ref: ObjectRef): void {
     const { kind, id } = ref;
     if (STREET_NUMBERED.includes(kind)) this.deleteStreet(id);
     else if (kind === "grid") this.deleteGrid(id);
+    else if (kind === "station") {
+      const station = this.get("station", id);
+      this.stations = this.stations.filter((s) => s !== station);
+      station?.railways.forEach((r) => this.deleteStreet(r));
+    }
     else if (kind === "landmark") this.landmarks = this.landmarks.filter((l) => l.id !== id);
     else if (kind === "park") this.parks = this.parks.filter((p) => p.id !== id);
     else if (kind === "building") this.buildings = this.buildings.filter((b) => b.id !== id);

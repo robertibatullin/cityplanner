@@ -7,13 +7,33 @@ import {
   LABEL_PADDING, labelAngle,
   labelPlacement, minWidth, nearestEdgePoint, offsetPolyline, type Point, pointInPolygon, polygonCenter,
   polylineOutside, projectOnStreet, resizeBox, roadSides, rotatePoint, seaOutline,
-  segmentOutside, shapeBox, shapeFits, shapeOutline, shoreRuns, streetOutline, streetPieces,
+  segmentOutside, shapeBox, shapeFits, shapeOutline, shoreRuns, stationEnds, streetOutline, streetPieces,
   streetLine, streetPath, streetSides, gridAnchor, gridStreets, joinLines,
 } from "../src/geometry";
 import {
   CityMap, type Fringe, type Grid, type GridType, innerIndexes, isWater, type Sea, type ShoreEnd,
   type Square, type Street,
 } from "../src/model";
+
+describe("railway station", () => {
+  it("spaces its railways evenly on its left side, or both sides, going out across them", () => {
+    const box: Point[] = [[100, 100], [200, 100], [200, 160], [100, 160]];
+    const ends = (sides: 1 | 2, count: number) =>
+      JSON.parse(JSON.stringify(stationEnds(box, sides, count))); // -0 as 0
+    expect(ends(1, 2)).toEqual([
+      { at: [100, 120], out: [-1, 0] }, { at: [100, 140], out: [-1, 0] },
+    ]);
+    expect(ends(2, 1)).toEqual([
+      { at: [100, 130], out: [-1, 0] }, { at: [200, 130], out: [1, 0] },
+    ]);
+    // Turned by 90 degrees clockwise: the left side is on top.
+    const turned = box.map((p) => rotatePoint(p, [150, 130], Math.PI / 2));
+    const [end] = stationEnds(turned, 1, 1);
+    expect(end.at[0]).toBeCloseTo(150);
+    expect(end.at[1]).toBeCloseTo(80);
+    expect(end.out[1]).toBeCloseTo(-1);
+  });
+});
 
 describe("street grid", () => {
   const SQUARE: Point[] = [[0, 0], [200, 0], [200, 200], [0, 200]];

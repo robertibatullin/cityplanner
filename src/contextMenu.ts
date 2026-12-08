@@ -47,6 +47,8 @@ function buildMenu(items: MenuItem[]): HTMLElement {
       const submenu = buildMenu(item.submenu);
       submenu.classList.add("submenu");
       host.append(button, submenu);
+      // Shown on hover (see ui.css): placed then, inside the window.
+      host.addEventListener("mouseenter", () => placeSubmenu(host, submenu));
       menu.append(host);
     } else {
       button.addEventListener("click", () => {
@@ -57,6 +59,25 @@ function buildMenu(items: MenuItem[]): HTMLElement {
     }
   }
   return menu;
+}
+
+/** Gap between a submenu's top and its item's top, px: the menu's padding and border. */
+const SUBMENU_OFFSET = 4;
+
+/**
+ * Put the submenu beside its item, inside the window: to the right of it,
+ * or to the left if there is no room on the right; level with it, or moved
+ * up just enough to fit.
+ */
+function placeSubmenu(host: HTMLElement, submenu: HTMLElement): void {
+  const item = host.getBoundingClientRect();
+  submenu.style.display = "flex"; // measured shown, whether or not hover shows it yet
+  const { width, height } = submenu.getBoundingClientRect();
+  submenu.style.display = "";
+  const x = item.right + width <= window.innerWidth ? item.right : Math.max(0, item.left - width);
+  const y = Math.max(0, Math.min(item.top - SUBMENU_OFFSET, window.innerHeight - height));
+  submenu.style.left = `${x - item.left}px`;
+  submenu.style.top = `${y - item.top}px`;
 }
 
 /** Show the menu at the given window point and return it. */
@@ -70,9 +91,20 @@ export function showContextMenu(clientX: number, clientY: number, items: MenuIte
 
   // Keep the menu inside the window.
   const rect = menu.getBoundingClientRect();
-  if (rect.right > window.innerWidth) menu.style.left = `${clientX - rect.width}px`;
-  if (rect.bottom > window.innerHeight) menu.style.top = `${clientY - rect.height}px`;
+  menu.style.left = `${fitInWindow(clientX, rect.width, window.innerWidth)}px`;
+  menu.style.top = `${fitInWindow(clientY, rect.height, window.innerHeight)}px`;
   return menu;
+}
+
+/**
+ * Where a menu of this size opening at `at` starts, along one axis of a
+ * window this long: at `at` if it fits; else ending at `at` if there is room
+ * before it; else moved back just enough to fit, never before 0.
+ */
+export function fitInWindow(at: number, size: number, length: number): number {
+  if (at + size <= length) return at;
+  if (at - size >= 0) return at - size;
+  return Math.max(0, length - size);
 }
 
 document.addEventListener("mousedown", (e) => {

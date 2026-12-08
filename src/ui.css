@@ -62,6 +62,7 @@ body {
 .workspace polygon.park.selected,
 .workspace polygon.district.selected,
 .workspace polygon.building.selected,
+.workspace polygon.station.selected,
 .workspace polygon.castle.selected,
 .workspace polygon.square.selected,
 .workspace polygon.basin.selected,
@@ -230,6 +231,7 @@ body {
   border: none;
   background: none;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .context-menu button > :first-child {
@@ -257,11 +259,13 @@ body {
   position: relative;
 }
 
+/* Placed beside its item, inside the window, when shown (see contextMenu.placeSubmenu). */
 .context-menu.submenu {
   display: none;
   position: absolute;
   left: 100%;
   top: -4px;
+  width: max-content;
 }
 
 .submenu-host:hover > .submenu {
@@ -290,6 +294,8 @@ body {
   flex-direction: column;
   gap: 8px;
   min-width: 260px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   padding: 12px 16px;
   background: #fff;
   border: 1px solid #b8b8b8;
@@ -306,6 +312,27 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+}
+
+/* Boxes of grouped fields, 2 a row. */
+.dialog-groups {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.dialog fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 4px 10px 8px;
+  border: 1px solid #d0d0d0;
+}
+
+.dialog legend {
+  padding: 0 4px;
+  font-weight: bold;
 }
 
 .dialog input[type="number"] {

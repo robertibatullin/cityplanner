@@ -9,7 +9,7 @@ import {
   type Junction, junctionKey, minWidth, nearestEdgePoint, pathLength, type Point, pointInPolygon,
   polygonCenter,
   pointOnPath, projectOnPath, projectOnStreet, resizeBox, roadOutline, roadSides,
-  rotatePoint, seaOutline,
+  rotatePoint, seaOutline, stationEnds, nearestShoreEnd, shoreRuns,
   lawnOutline, shapeBox, shapeFits, shapeOutline, sharedAreas, type ShoreRun, shorePoint,
   streetCenter, wetPairs, joinLines,
 } from "./geometry";
@@ -21,7 +21,7 @@ import {
   LANDMARK_KINDS, LANDMARK_LABEL_OFFSET, LANDMARK_LABEL_RANGE, type LandmarkKind, type Layers,
   type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, pairKey, possibleLayers,
   type Park, type Road, type Sea, type ShoreEnd,
-  setUpperStreet, type ShapeKind, type Square, type SquareType, type Street, upperIn,
+  setUpperStreet, type ShapeKind, type Square, type SquareType, type Station, type Street, upperIn,
   type UpperOf, upperStreet, validLayers, wayLevels, wayName, type WaterwayType,
 } from "./model";
 import { pointsAttr, renderMap, svgEl } from "./render";
@@ -30,12 +30,13 @@ import { DISTRICT_COLORS, type MapStyle } from "./style";
 /**
  * street: a straight street; polyline: a street of straight segments; curve:
  * a curved street; ring: a ring street; waterway: a canal or river; fringe: a
- * quay or beach; grid: a street grid.
+ * quay or beach; grid: a street grid; station: a railway network.
  */
 export type Tool =
   | "select" | "street" | "polyline" | "curve" | "ring" | "railway" | "landmark" | "park"
   | "district"
-  | "building" | "castle" | "square" | "waterway" | "basin" | "sea" | "island" | "fringe" | "grid";
+  | "building" | "castle" | "square" | "waterway" | "basin" | "sea" | "island" | "fringe" | "grid"
+  | "station";
 
 /** A point of a shoreline, as a shoreline end and on the map. */
 interface ShorePoint {
@@ -46,16 +47,49 @@ interface ShorePoint {
 export const ISLAND_QUAY_MESSAGE =
   "This island is too small for a quay: it must be wider than 2 default street widths.";
 
-/** Buildings may not overlap buildings, nor castles castles, nor squares squares. */
+/**
+ * Buildings and railway stations may not overlap one another, nor castles
+ * castles, nor squares squares (see clashing).
+ */
 export const CLASH_MESSAGES = {
-  building: "Buildings cannot overlap.", castle: "Castles cannot overlap.",
+  building: "Buildings cannot overlap buildings or railway stations.",
+  station: "Railway stations cannot overlap buildings or other stations.",
+  castle: "Castles cannot overlap.",
   square: "Squares cannot overlap.",
 } as const;
 type Shaped = keyof typeof CLASH_MESSAGES;
-/** A building, castle or square, as far as its overlapping others goes. */
+
+function isShaped(kind: ObjectKind): kind is Shaped {
+  return kind in CLASH_MESSAGES;
+}
+
+/** Objects of these kinds may not overlap: of one kind, or a building and a station. */
+function clashing(a: Shaped, b: Shaped): boolean {
+  const solid = (k: Shaped) => (k === "station" ? "building" : k);
+  return solid(a) === solid(b);
+}
+
+/** A building, castle, square or station, as far as its overlapping others goes. */
 type ShapedLike = Pick<Building | Square, "shape" | "points">
   | Pick<Castle, "shape" | "points" | "towers">;
-/** Step of the search for a free place for a pasted building, castle or square, map px. */
+/** A building, castle, square or station of the map or to be added, and its kind. */
+interface ShapedItem {
+  kind: Shaped;
+  obj: ShapedLike;
+}
+/** The building, castle, square or station, as far as overlapping goes. */
+function shapedItem<K extends Shaped>(kind: K, obj: MapObjects[K]): ShapedItem {
+  return { kind, obj: "shape" in obj ? obj : { shape: "rectangle", points: obj.points } };
+}
+
+/** A copy of an object, for the clipboard; of a railway station, with copies of its railways. */
+interface Copied {
+  kind: ObjectKind;
+  obj: MapObjects[ObjectKind];
+  railways: Street[];
+}
+
+/** Step of the search for a free place for pasted buildings, castles, squares or stations, map px. */
 const PLACE_STEP = 5;
 
 /** The polygons of a building or square (its outline), or of a castle with its towers. */
@@ -101,7 +135,14 @@ const MAX_LISTED_WAYS = 5;
 /** Most streets of a grid in one direction, radii or rings. */
 const MAX_GRID_STREETS = 50;
 /** Largest block size of an irregular grid. */
-const MAX_GRID_BLOCK = 2000;/** Most the view zooms in: times the normal size. */
+const MAX_GRID_BLOCK = 2000;
+/** Length of a new railway of a railway network, map px. */
+const STATION_RAILWAY_LENGTH = 80;
+/** Most railways on one side of a railway station. */
+export const MAX_STATION_RAILWAYS = 10;
+/** A point this close (screen px) to a node of the shown coordinate grid is moved onto it. */
+const GRID_SNAP = 8;
+/** Most the view zooms in: times the normal size. */
 export const MAX_ZOOM = 10;
 /** Each zoom in or out step scales the view by this. */
 export const ZOOM_STEP = 1.25;
@@ -121,6 +162,12 @@ const SAME_POINT = 1e-6;
 
 function samePoint(p: Point, q: Point): boolean {
   return Math.hypot(p[0] - q[0], p[1] - q[1]) < SAME_POINT;
+}
+
+/** Some point of the line comes closer than MIN_STREET_LENGTH to the next one. */
+function tooShort(points: Point[]): boolean {
+  return points.slice(1).some(([x, y], i) =>
+    Math.hypot(x - points[i][0], y - points[i][1]) < MIN_STREET_LENGTH);
 }
 
 /** p and q are vertices next to each other along the closed polygon. */
@@ -182,6 +229,12 @@ export class Editor {
    */
   askLevels: (ways: { name: string; level: number }[]) => Promise<number[] | null> =
     async () => null;
+  /**
+   * Asks the railways of a new railway network: from one side or both, and
+   * how many on each side; resolves to them, or null if cancelled. Set by
+   * the application.
+   */
+  askStation: () => Promise<{ sides: 1 | 2; count: number } | null> = async () => null;
 
   private readonly host: HTMLElement;
   private currentTool: Tool = "street";
@@ -191,6 +244,8 @@ export class Editor {
   /** The curve so far, when drawing a curved street or railway. */
   private previewCurve: SVGPolylineElement | null = null;
   private drag: Drag | null = null;
+  /** Alt is held at the latest click or mouse move: no snapping to the coordinate grid. */
+  private noGridSnap = false;
   /** The junctions of the map as drawn. */
   private junctions: Junction[] = [];
   /** The runs of the merged shorelines of the map as drawn (see shoreRuns). */
@@ -201,8 +256,8 @@ export class Editor {
   private readonly upper: UpperOf = (a, b) => upperStreet(a, b, this.wet.has(pairKey(a, b)));
   /** A step of the current drag was refused because buildings or squares would overlap. */
   private clashed: Shaped | null = null;
-  /** Copy of the object copied last, and its kind. */
-  private clipboard: { kind: ObjectKind; obj: MapObjects[ObjectKind] } | null = null;
+  /** Copies of the objects copied last: one object, or a group. */
+  private clipboard: Copied[] | null = null;
   /** Closes the open name editor, saving its text if commit is true. */
   private endNameEdit: ((commit: boolean) => void) | null = null;
   /** The map as it was before each change: older first. */
@@ -342,6 +397,7 @@ export class Editor {
     view.fringes = map.fringes.filter((f) => shown(f.width)
       && [f.from.water, f.to.water, ...f.via.map(([w]) => w)].every((w) => waters.has(w)));
     view.grids = map.grids;
+    view.stations = map.stations.filter(areaShown);
     return view;
   }
 
@@ -384,14 +440,19 @@ export class Editor {
       || tool === "island";
   }
 
-  /** The tool draws a box shape by 2 corners: a ring, or a building, castle, square, basin or island. */
+  /**
+   * The tool draws a box shape by 2 corners: a ring, a railway station, or a
+   * building, castle, square, basin or island.
+   */
   private get drawsBox(): boolean {
-    return this.currentTool === "ring" || (this.drawsShape && isBoxShape(this.shapeKind));
+    return this.currentTool === "ring" || this.currentTool === "station"
+      || (this.drawsShape && isBoxShape(this.shapeKind));
   }
 
-  /** Shape of what the tool draws: a ring is an ellipse. */
+  /** Shape of what the tool draws: a ring is an ellipse, a railway station a rectangle. */
   private get drawnShape(): BasinShape {
-    return this.currentTool === "ring" ? "ellipse" : this.shapeKind;
+    const tool = this.currentTool;
+    return tool === "ring" ? "ellipse" : tool === "station" ? "rectangle" : this.shapeKind;
   }
 
   private get drawsCurvedPolygon(): boolean {
@@ -464,8 +525,9 @@ export class Editor {
 
   /**
    * Editor-only shapes to click junctions by, one per area of a pair of its
-   * ways; under the labels, so these stay clickable. A junction of only
-   * fixed pairs (see fixedJunction) has no choice of layers: not clickable.
+   * ways; right over the ways, under buildings, stations, landmarks and
+   * labels, so these stay clickable on a junction. A junction of only fixed
+   * pairs (see fixedJunction) has no choice of layers: not clickable.
    */
   private addJunctionAreas(view: CityMap): void {
     const { runs, quays } = fringeLayout(view.fringes, view.shores());
@@ -477,7 +539,7 @@ export class Editor {
       .flatMap((j) => j.areas.map((area) => svgEl(document, "polygon", {
         class: "junction", "data-ways": junctionKey(j), points: pointsAttr(area),
       })));
-    this.svg.querySelector("g.labels")!.before(...areas);
+    this.svg.querySelector("g.buildings")!.before(...areas);
   }
 
   private markSelection(): void {
@@ -672,9 +734,9 @@ export class Editor {
   }
 
   /**
-   * Handle a click of the ring tool, or the building, square or basin tool
-   * drawing a box shape: the first click places a corner, the second the
-   * opposite corner.
+   * Handle a click of the ring or railway network tool, or the building,
+   * square or basin tool drawing a box shape: the first click places a
+   * corner, the second the opposite corner.
    */
   boxClick(x: number, y: number): void {
     if (this.pending.length === 0) {
@@ -685,6 +747,10 @@ export class Editor {
     const [sx, sy] = this.pending[0];
     if (Math.abs(x - sx) < MIN_STREET_LENGTH || Math.abs(y - sy) < MIN_STREET_LENGTH) return;
     const corners = shapeBox(this.drawnShape, [sx, sy], [x, y]);
+    if (this.currentTool === "station") {
+      void this.addStation(corners);
+      return;
+    }
     if (this.currentTool !== "ring") {
       this.addShape(corners);
       return;
@@ -712,7 +778,7 @@ export class Editor {
       towers: this.castleTowers,
     };
     if (tool === "building" || tool === "castle" || tool === "square") {
-      if (this.overlapTest(tool)(tool === "castle" ? castle : { shape, points })) {
+      if (this.clashTest()([{ kind: tool, obj: tool === "castle" ? castle : { shape, points } }])) {
         window.alert(CLASH_MESSAGES[tool]);
         return;
       }
@@ -727,38 +793,51 @@ export class Editor {
     this.changed();
   }
 
+  /** The building, castle, square or station of the map, as far as overlapping goes. */
+  private shapedRef(ref: ObjectRef & { kind: Shaped }): ShapedItem {
+    return shapedItem(ref.kind, this.map.get(ref.kind, ref.id)!);
+  }
+
   /**
-   * A test whether a building, castle or square would overlap one of its
-   * kind other than those of ids `except`. Prepared once, for many tests.
+   * A test of buildings, castles, squares and stations: the kind of the first
+   * that would overlap one of the map it may not overlap (see clashing), but
+   * those of `except`; null if none does. Prepared once, for many tests.
    */
-  private overlapTest(kind: Shaped, except: number[] = []): (obj: ShapedLike) => boolean {
-    const measure = (o: ShapedLike) => {
-      const parts = shapedParts(o);
-      return { box: boundingBox(parts.flat()), pieces: parts.flatMap(convexPieces) };
+  private clashTest(except: ObjectRef[] = []): (items: ShapedItem[]) => Shaped | null {
+    const measure = ({ kind, obj }: ShapedItem) => {
+      const parts = shapedParts(obj);
+      return { kind, box: boundingBox(parts.flat()), pieces: parts.flatMap(convexPieces) };
     };
-    const others = this.map.items(kind).filter((o) => !except.includes(o.id)).map(measure);
-    return (obj) => {
-      const { box, pieces } = measure(obj);
-      return others.some((o) => boxesOverlap(o.box, box)
-        && sharedAreas(pieces, o.pieces).length > 0);
+    const others = (Object.keys(CLASH_MESSAGES) as Shaped[]).flatMap((kind) => this.map.items(kind)
+      .filter((o) => !except.some((r) => r.kind === kind && r.id === o.id))
+      .map((o) => measure(this.shapedRef({ kind, id: o.id }))));
+    return (items) => {
+      for (const item of items) {
+        const { kind, box, pieces } = measure(item);
+        if (others.some((o) => clashing(kind, o.kind) && boxesOverlap(o.box, box)
+          && sharedAreas(pieces, o.pieces).length > 0)) return kind;
+      }
+      return null;
     };
   }
 
   /**
-   * The move nearest to `want` that puts a building, castle or square where
-   * it overlaps none of its kind: searched on rings around `want`,
-   * PLACE_STEP apart.
+   * The move nearest to `want` that puts the buildings, castles, squares and
+   * stations where none overlaps one of the map it may not: searched on
+   * rings around `want`, PLACE_STEP apart.
    */
-  private freeMove(kind: Shaped, obj: ShapedLike, want: Point): Point {
-    const overlaps = this.overlapTest(kind);
+  private freeMove(items: ShapedItem[], want: Point): Point {
+    const clash = this.clashTest();
     const limit = Math.hypot(this.map.width, this.map.height);
     for (let r = 0; r <= limit; r += PLACE_STEP) {
       const n = r === 0 ? 1 : Math.ceil((2 * Math.PI * r) / PLACE_STEP);
       for (let k = 0; k < n; k++) {
         const a = (2 * Math.PI * k) / n;
         const move: Point = [want[0] + r * Math.cos(a), want[1] + r * Math.sin(a)];
-        const points = obj.points.map(([x, y]): Point => [x + move[0], y + move[1]]);
-        if (!overlaps({ ...obj, points })) return move;
+        const moved = items.map(({ kind, obj }): ShapedItem => ({
+          kind, obj: { ...obj, points: obj.points.map(([x, y]): Point => [x + move[0], y + move[1]]) },
+        }));
+        if (!clash(moved)) return move;
       }
     }
     return want;
@@ -886,6 +965,68 @@ export class Editor {
   }
 
   /**
+   * The node of the shown coordinate grid nearest to p (canvas edges
+   * included), if within GRID_SNAP screen px of it; otherwise p. Alt held
+   * turns this off.
+   */
+  gridSnap(p: Point): Point {
+    const step = this.coordinateSpacing;
+    if (!this.coordinateGrid || !(step > 0) || this.noGridSnap) return p;
+    const node = (v: number, max: number) => Math.min(Math.max(Math.round(v / step) * step, 0), max);
+    const q: Point = [node(p[0], this.map.width), node(p[1], this.map.height)];
+    return Math.hypot(q[0] - p[0], q[1] - p[1]) * this.zoom <= GRID_SNAP ? q : p;
+  }
+
+  /**
+   * Where a click of the current tool at p places a point: snapped to the
+   * coordinate grid, unless another snapping takes it: a fringe's ends
+   * (shoreline points), a sea's shoreline ends (canvas edge), a district's
+   * shared vertices, and closing a polygon at its first vertex.
+   */
+  private drawingPoint(p: Point): Point {
+    const tool = this.currentTool;
+    const near = (q: Point, d: number) => Math.hypot(q[0] - p[0], q[1] - p[1]) < d;
+    const first = this.pending[0];
+    if (tool === "fringe") return p;
+    if (tool === "sea" && (this.pending.length === 0 || this.seaShoreDone
+      || edgeDistance(p, this.map.width, this.map.height) < EDGE_SNAP)) return p;
+    if (tool === "district" && this.districtSnapVertices().some((v) => near(v, CLOSE_DISTANCE))) return p;
+    if (!this.drawsOpenLine && !this.drawsBox && !this.drawsLine && this.pending.length >= 3
+      && first && near(first, CLOSE_DISTANCE)) return p;
+    return this.gridSnap(p);
+  }
+
+  /**
+   * Control point `index` of the object snaps to the coordinate grid when
+   * dragged: not a centre (but a landmark's position), nor a fringe's ends,
+   * nor a sea's shoreline ends.
+   */
+  private snapsToGrid(ref: ObjectRef, index: number): boolean {
+    const n = this.controlPoints(ref).length;
+    if (ref.kind === "fringe" || (index === n - 1 && ref.kind !== "landmark")) return false;
+    return ref.kind !== "sea" || (index > 0 && index < n - 2);
+  }
+
+  /**
+   * A drag step of control point `index` that lands it on the coordinate
+   * grid where near a node: the point goes where the mouse travel since the
+   * drag began takes it, snapped.
+   */
+  private snappedMove(ref: ObjectRef, index: number): Drag["move"] {
+    if (!this.snapsToGrid(ref, index)) {
+      return (from, to) => this.moveControlPoint(ref, index, from, to);
+    }
+    let want = this.controlPoints(ref)[index];
+    return (from, to) => {
+      const next: Point = [want[0] + to[0] - from[0], want[1] + to[1] - from[1]];
+      const at = this.controlPoints(ref)[index];
+      if (!this.moveControlPoint(ref, index, at, this.gridSnap(next))) return false;
+      want = next;
+      return true;
+    };
+  }
+
+  /**
    * Enter or double-click: make a curved or polyline street, railway or river
    * of the control points placed (at least 2), or a park, district, street
    * grid, or polygon or curved polygon building, square or basin of the
@@ -927,8 +1068,10 @@ export class Editor {
 
   private onClick(e: MouseEvent): void {
     if (e.button !== 0 || this.currentTool === "select") return;
-    const p = this.toMapPoint(e.clientX, e.clientY);
-    if (!p) return;
+    this.noGridSnap = e.altKey;
+    const raw = this.toMapPoint(e.clientX, e.clientY);
+    if (!raw) return;
+    const p = this.drawingPoint(raw);
     if (this.drawsLine) this.streetClick(...p);
     else if (this.currentTool === "landmark") this.placeLandmark(...p);
     else if (this.currentTool === "sea") this.seaClick(...p);
@@ -940,24 +1083,47 @@ export class Editor {
 
   private onMouseMove(e: MouseEvent): void {
     if (!this.preview) return;
+    this.noGridSnap = e.altKey;
     const p = this.toMapPoint(e.clientX, e.clientY);
-    if (p) this.showPreview([...this.pending, p]);
+    if (p) this.showPreview([...this.pending, this.drawingPoint(p)]);
   }
 
   // ---------- selecting ----------
 
   /**
    * The object drawn by the given element (any of its shapes or its label), if
-   * any; a street of a grid stands for its grid.
+   * any; a street of a grid stands for its grid, a railway of a railway
+   * network for its station.
    */
   objectAt(target: EventTarget | null): ObjectRef | undefined {
+    const ref = this.partAt(target);
+    return ref && this.ownerOf(ref);
+  }
+
+  /** The object selected for this one: a street of a grid is its grid's, a network railway its station's. */
+  private ownerOf(ref: ObjectRef): ObjectRef {
+    if (ref.kind !== "street") return ref;
+    const grid = this.map.grids.find((g) => g.streets.includes(ref.id));
+    const station = this.map.stationOf(ref.id);
+    return grid ? { kind: "grid", id: grid.id } : station ? { kind: "station", id: station.id } : ref;
+  }
+
+  /**
+   * The object Ctrl+click picks by the element: as objectAt, but a railway
+   * of a railway network itself, to be merged.
+   */
+  private pickAt(target: EventTarget | null): ObjectRef | undefined {
+    const ref = this.partAt(target);
+    return ref?.kind === "street" && this.map.stationOf(ref.id) ? ref : this.objectAt(target);
+  }
+
+  /** The object of the element itself, a street of a grid or railway network too. */
+  private partAt(target: EventTarget | null): ObjectRef | undefined {
     const el = target instanceof Element ? target.closest(OBJECT_SELECTOR) : null;
     if (!el) return undefined;
     for (const kind of OBJECT_KINDS) {
       const id = Number(el.getAttribute(`data-${kind}`) ?? NaN);
-      if (Number.isNaN(id)) continue;
-      const grid = kind === "street" ? this.map.grids.find((g) => g.streets.includes(id)) : null;
-      return grid ? { kind: "grid", id: grid.id } : { kind, id };
+      if (!Number.isNaN(id)) return { kind, id };
     }
     return undefined;
   }
@@ -999,18 +1165,19 @@ export class Editor {
     if (e.button !== 0) return;
     const target = e.target instanceof Element ? e.target : null;
     if (handle) {
-      this.startDrag(e, (from, to) => this.moveControlPoint(handle.ref, handle.index, from, to));
+      this.startDrag(e, this.snappedMove(handle.ref, handle.index));
       return;
     }
     const junction = this.junctionAt(target);
     const obj = this.objectAt(target);
+    const pick = this.pickAt(target);
     const label = target?.closest("text.label");
     const sel = this.selection;
     if (obj && sel?.kind === "group" && sel.refs.some((r) => sameRef(r, obj))) {
       this.startDrag(e, (from, to) => this.moveGroup(sel.refs, from, to), () => this.select(obj));
-    } else if (e.ctrlKey && obj && this.family(obj)) {
+    } else if (e.ctrlKey && pick && this.family(pick)) {
       e.preventDefault();
-      this.toggleInSelection(obj);
+      this.toggleInSelection(pick);
     } else if (obj && label) {
       // Of a ring's 2 labels, the one clicked is edited.
       const rect = label.getBoundingClientRect();
@@ -1023,9 +1190,7 @@ export class Editor {
       this.select({ kind: "junction", ids: junction.ways.map((w) => w.id) });
     } else if (obj) {
       this.select(obj);
-      if (obj.kind === "landmark") {
-        this.startDrag(e, (from, to) => this.moveControlPoint(obj, 0, from, to));
-      }
+      if (obj.kind === "landmark") this.startDrag(e, this.snappedMove(obj, 0));
     } else {
       this.select(null);
       this.startBoxSelection(e);
@@ -1060,6 +1225,7 @@ export class Editor {
   private onDragMove(e: MouseEvent): void {
     const drag = this.drag;
     if (!drag) return;
+    this.noGridSnap = e.altKey;
     if (!drag.last) {
       if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < DRAG_THRESHOLD) return;
       drag.last = this.toMapPoint(drag.x, drag.y);
@@ -1093,9 +1259,15 @@ export class Editor {
    * last point moves the whole object; the others reshape it, or rotate it
    * around the last one. A fringe has only its ends, on its shoreline. A
    * street grid has its vertices, its anchor (see geometry.gridAnchor) and
-   * centre.
+   * centre. A railway network has its station's corners, the points of its
+   * railways but their ends attached to the station, and the station's centre.
    */
   controlPoints(ref: ObjectRef): Point[] {
+    if (ref.kind === "station") {
+      const s = this.map.get("station", ref.id)!;
+      return [...s.points, ...this.stationRailways(s).flatMap((r) => r.points.slice(1)),
+        areaCenter(s)];
+    }
     if (ref.kind === "grid") {
       const g = this.map.get("grid", ref.id)!;
       return [...g.points, gridAnchor(g), polygonCenter(g.points)];
@@ -1128,7 +1300,9 @@ export class Editor {
    * too narrow (see shapeFits), a building, castle or square may not overlap
    * another of its kind, a fringe may not get shorter than MIN_STREET_LENGTH, and a
    * sea, bound to the canvas edge, does not move whole. A grid's anchor moves
-   * its streets, not its polygon.
+   * its streets, not its polygon. A railway network moves whole by its
+   * centre; a station's corner resizes the station, its railways' attached
+   * ends following its sides (see fitStation).
    */
   moveControlPoint(ref: ObjectRef, index: number, from: Point, to: Point): boolean {
     const dx = to[0] - from[0];
@@ -1178,10 +1352,22 @@ export class Editor {
       }
       const points = s.points.map(([x, y], i): Point =>
         whole || i === index ? [x + dx, y + dy] : [x, y]);
-      const tooClose = points.slice(1).some(([x, y], i) =>
-        Math.hypot(x - points[i][0], y - points[i][1]) < MIN_STREET_LENGTH);
-      if (tooClose) return false;
+      if (tooShort(points)) return false;
       s.points = points;
+    } else if (ref.kind === "station") {
+      const s = this.map.get("station", ref.id)!;
+      if (whole) {
+        if (!this.mayMove(ref, s.points.map(([x, y]): Point => [x + dx, y + dy]))) return false;
+        this.moveStation(s, ([x, y]) => [x + dx, y + dy]);
+      } else if (index < 4) {
+        const corners = resizeBox(s.points, index, [dx, dy], MIN_STREET_LENGTH);
+        if (!corners || !this.mayMove(ref, corners) || !this.fitStation(s, corners)) return false;
+      } else {
+        const [r, k] = this.stationPoint(s, index);
+        const points = r.points.map(([x, y], i): Point => (i === k ? [x + dx, y + dy] : [x, y]));
+        if (tooShort(points)) return false;
+        r.points = points;
+      }
     } else if (ref.kind === "landmark") {
       const l = this.map.get("landmark", ref.id)!;
       l.x += dx;
@@ -1204,19 +1390,19 @@ export class Editor {
 
   /**
    * Unless the object is a building, castle, square, basin or island that
-   * would not fit its shape, or a building, castle or square that would
-   * overlap another of its kind, at these points.
+   * would not fit its shape, or a building, castle, square or railway station
+   * that would overlap one it may not (see clashing), at these points.
    */
   private mayMove(ref: ObjectRef, points: Point[]): boolean {
     if (ref.kind === "basin" || ref.kind === "island") {
       return shapeFits(this.map.get(ref.kind, ref.id)!.shape, points);
     }
-    if (ref.kind !== "building" && ref.kind !== "castle" && ref.kind !== "square") return true;
-    const obj = this.map.get(ref.kind, ref.id)!;
+    if (!isShaped(ref.kind)) return true;
+    const { kind, obj } = this.shapedRef({ kind: ref.kind, id: ref.id });
     if (!shapeFits(obj.shape, points)) return false;
-    if (!this.overlapTest(ref.kind, [ref.id])({ ...obj, points })) return true;
-    this.clashed = ref.kind;
-    return false;
+    const clash = this.clashTest([ref])([{ kind, obj: { ...obj, points } }]);
+    if (clash) this.clashed = clash;
+    return clash === null;
   }
 
   /**
@@ -1253,6 +1439,11 @@ export class Editor {
     } else if (ref.kind === "street") {
       const s = this.map.get("street", ref.id)!;
       s.points = s.points.map(turn);
+    } else if (ref.kind === "station") {
+      const s = this.map.get("station", ref.id)!;
+      if (!this.mayMove(ref, s.points.map(turn))) return false;
+      this.moveStation(s, turn);
+      [s.labelDx, s.labelDy] = rotatePoint([s.labelDx, s.labelDy], [0, 0], angle);
     } else {
       const area = this.map.get(ref.kind, ref.id)!;
       const turned = area.points.map(turn);
@@ -1348,10 +1539,11 @@ export class Editor {
     this.pending = [];
     const junction = this.junctionAt(e.target);
     const obj = this.objectAt(e.target);
+    const pick = this.pickAt(e.target);
     const sel = this.selection;
     // A group can only be moved: it has no menu.
     if (obj && sel?.kind === "group" && sel.refs.some((r) => sameRef(r, obj))) return;
-    if (obj && sel?.kind === "multi" && sel.refs.some((r) => sameRef(r, obj))) {
+    if (pick && sel?.kind === "multi" && sel.refs.some((r) => sameRef(r, pick))) {
       showContextMenu(e.clientX, e.clientY, this.multiMenu(sel.refs, [e.clientX, e.clientY]));
     } else if (junction) {
       this.select({ kind: "junction", ids: junction.ways.map((w) => w.id) });
@@ -1466,18 +1658,94 @@ export class Editor {
     this.changed();
   }
 
+  // ---------- railway networks ----------
+
+  /**
+   * Add a railway station of the box corners, after asking for its railways
+   * (see askStation): each straight, STATION_RAILWAY_LENGTH long, going out
+   * across its side, with one curve control midway. A station overlapping a
+   * building or another station is refused.
+   */
+  async addStation(corners: Point[]): Promise<void> {
+    if (this.clashTest()([{ kind: "station", obj: { shape: "rectangle", points: corners } }])) {
+      window.alert(CLASH_MESSAGES.station);
+      return;
+    }
+    this.pending = [];
+    this.redraw();
+    const answer = await this.askStation();
+    if (!answer) return;
+    const { sides, count } = answer;
+    if (!Number.isInteger(count) || count < 1 || count > MAX_STATION_RAILWAYS) {
+      window.alert(`The number of railways must be a whole number from 1 to ${MAX_STATION_RAILWAYS}.`);
+      return;
+    }
+    this.saveUndo();
+    const station = this.map.addStation(corners, sides);
+    for (const { at, out } of stationEnds(corners, sides, count)) {
+      const along = (d: number): Point => [at[0] + d * out[0], at[1] + d * out[1]];
+      const railway = this.map.addRailway(
+        [at, along(STATION_RAILWAY_LENGTH / 2), along(STATION_RAILWAY_LENGTH)]);
+      station.railways.push(railway.id);
+    }
+    this.changed();
+  }
+
+  /** The station's railways, in order (see Station). */
+  private stationRailways(s: Station): Street[] {
+    return s.railways.map((id) => this.map.getStreet(id)!);
+  }
+
+  /**
+   * The railway and index of its point that is control point `index` of the
+   * station (see controlPoints): after its 4 corners, the points of its
+   * railways but their attached ends.
+   */
+  private stationPoint(s: Station, index: number): [Street, number] {
+    let k = index - 4;
+    for (const r of this.stationRailways(s)) {
+      if (k < r.points.length - 1) return [r, k + 1];
+      k -= r.points.length - 1;
+    }
+    throw new Error(`No control point ${index} of station ${s.id}`);
+  }
+
+  /**
+   * Give the station these corners, its railways' attached ends following
+   * its sides, the rest of them staying. Refused, changing nothing, if an
+   * attached end would come closer than MIN_STREET_LENGTH to the next point.
+   */
+  private fitStation(s: Station, corners: Point[]): boolean {
+    const railways = this.stationRailways(s);
+    const ends = stationEnds(corners, s.sides, railways.length / s.sides);
+    if (railways.some((r, i) => tooShort([ends[i].at, r.points[1]]))) return false;
+    s.points = corners;
+    railways.forEach((r, i) => {
+      r.points = [ends[i].at, ...r.points.slice(1)];
+    });
+    return true;
+  }
+
+  /** Move or turn the whole railway network: its station and its railways. */
+  private moveStation(s: Station, f: (p: Point) => Point): void {
+    s.points = s.points.map(f);
+    for (const r of this.stationRailways(s)) r.points = r.points.map(f);
+  }
+
   // ---------- groups ----------
 
   /**
    * The objects a group may hold: all but seas, bound to the canvas edge, and
    * quays and beaches, which move with their water; a grid's streets are its
-   * grid's. Those whose control points all pass the test.
+   * grid's, a railway network's railways its station's. Those whose control
+   * points all pass the test.
    */
   private movableRefs(test: (p: Point) => boolean): ObjectRef[] {
-    const gridStreets = new Set(this.map.grids.flatMap((g) => g.streets));
+    const owned = new Set([...this.map.grids.flatMap((g) => g.streets),
+      ...this.map.stations.flatMap((s) => s.railways)]);
     return OBJECT_KINDS.filter((kind) => kind !== "sea" && kind !== "fringe")
       .flatMap((kind) => this.map.items(kind)
-        .filter((o) => kind !== "street" || !gridStreets.has(o.id))
+        .filter((o) => kind !== "street" || !owned.has(o.id))
         .map((o): ObjectRef => ({ kind, id: o.id })))
       .filter((ref) => this.controlPoints(ref).every(test));
   }
@@ -1500,39 +1768,51 @@ export class Editor {
 
   /**
    * Move the objects of a group together by the mouse travel from-to. One
-   * step of a drag. Refused if a building, castle or square would overlap
-   * one of its kind left in place.
+   * step of a drag. Refused if a building, castle, square or station would
+   * overlap one left in place that it may not (see clashing).
    */
   moveGroup(refs: ObjectRef[], from: Point, to: Point): boolean {
     const [dx, dy] = [to[0] - from[0], to[1] - from[1]];
-    const shift = (points: Point[]) => points.map(([x, y]): Point => [x + dx, y + dy]);
-    for (const kind of ["building", "castle", "square"] as const) {
-      const moved = refs.filter((r) => r.kind === kind).map((r) => r.id);
-      if (moved.length === 0) continue;
-      const overlaps = this.overlapTest(kind, moved);
-      if (moved.some((id) => {
-        const o = this.map.get(kind, id)!;
-        return overlaps({ ...o, points: shift(o.points) });
-      })) {
-        this.clashed = kind;
-        return false;
-      }
+    const moved = refs.filter((r): r is ObjectRef & { kind: Shaped } => isShaped(r.kind))
+      .map((r): ShapedItem => {
+        const { kind, obj } = this.shapedRef(r);
+        return { kind, obj: { ...obj, points: obj.points.map(([x, y]): Point => [x + dx, y + dy]) } };
+      });
+    const clash = this.clashTest(refs)(moved);
+    if (clash) {
+      this.clashed = clash;
+      return false;
     }
     const movedDistricts = refs.filter((r) => r.kind === "district").map((r) => r.id);
     for (const ref of refs) {
-      const obj = this.map.get(ref.kind, ref.id)!;
-      if ("x" in obj) {
-        obj.x += dx;
-        obj.y += dy;
-      } else if ("points" in obj) {
-        const old = obj.points;
-        obj.points = shift(obj.points);
-        if (ref.kind === "district") this.moveSharedVertices(obj as District, old, movedDistricts);
+      const old = this.map.get(ref.kind, ref.id)!;
+      const oldPoints = "points" in old ? old.points : [];
+      this.shiftObject(ref, dx, dy);
+      if (ref.kind === "district") {
+        this.moveSharedVertices(old as District, oldPoints, movedDistricts);
       }
-      if (ref.kind === "grid") this.fitGrid(obj as Grid);
     }
     this.changed();
     return true;
+  }
+
+  /**
+   * Move the object by (dx, dy), as it is: a grid's streets laid out anew,
+   * a station's railways with it; not the vertices other districts share.
+   */
+  private shiftObject(ref: ObjectRef, dx: number, dy: number): void {
+    const shift = (points: Point[]) => points.map(([x, y]): Point => [x + dx, y + dy]);
+    const obj = this.map.get(ref.kind, ref.id)!;
+    if ("x" in obj) {
+      obj.x += dx;
+      obj.y += dy;
+    } else if ("points" in obj) {
+      obj.points = shift(obj.points);
+    }
+    if (ref.kind === "grid") this.fitGrid(obj as Grid);
+    if (ref.kind === "station") {
+      for (const r of this.stationRailways(obj as Station)) r.points = shift(r.points);
+    }
   }
 
   // ---------- multiple selection and merging ----------
@@ -1558,7 +1838,9 @@ export class Editor {
     const i = refs.findIndex((r) => sameRef(r, ref));
     if (i >= 0) refs.splice(i, 1);
     else refs.push(ref);
-    this.select(refs.length > 1 ? { kind: "multi", refs } : refs[0] ?? null);
+    // A railway of a railway network is never selected alone: it stays picked, to be merged.
+    const single = refs.length === 1 && sameRef(this.ownerOf(refs[0]), refs[0]);
+    this.select(refs.length === 0 ? null : single ? refs[0] : { kind: "multi", refs });
   }
 
   /** The menu of several objects selected; `at`: the window point it opens at. */
@@ -1572,7 +1854,9 @@ export class Editor {
 
   /**
    * Why the objects cannot be merged, or null if they can: they must be of
-   * one family, of equal width, and fringes along one shoreline.
+   * one family, of equal width, and fringes along one shoreline. Of railways
+   * of railway networks, one at most, and its end at its station stays an
+   * end of the merged railway.
    */
   mergeRefusal(refs: ObjectRef[]): string | null {
     const family = this.family(refs[0]);
@@ -1584,6 +1868,18 @@ export class Editor {
     if ((family === "quay" || family === "beach") && !this.mergedCourse(refs)) {
       return `Only ${family === "quay" ? "quays" : "beaches"} of the same shoreline can be merged.`;
     }
+    const networked = refs.filter((r) => r.kind === "street" && this.map.stationOf(r.id));
+    if (networked.length > 1) {
+      return "A railway of a railway network can be merged only with railways of no network.";
+    }
+    if (networked.length === 1) {
+      const attached = this.map.getStreet(networked[0].id)!.points[0];
+      const { points } = joinLines(refs.map((r) => this.map.getStreet(r.id)!), MIN_STREET_LENGTH);
+      if (!samePoint(points[0], attached) && !samePoint(points.at(-1)!, attached)) {
+        return "A railway of a railway network stays attached to its station: "
+          + "merge other railways to its free end.";
+      }
+    }
     return null;
   }
 
@@ -1593,7 +1889,8 @@ export class Editor {
    * waterways are joined end to end (see geometry.joinLines); fringes run on
    * along their shoreline from end to end, over the gaps between them. The
    * merged way passes over all those its parts passed over, and under all
-   * those that passed over its parts.
+   * those that passed over its parts. Merged with a railway of a railway
+   * network, a railway takes its place in the network, starting at the station.
    */
   merge(refs: ObjectRef[], at: Point = [0, 0]): void {
     const refusal = this.mergeRefusal(refs);
@@ -1604,9 +1901,23 @@ export class Editor {
     const ways = refs.map((r) => this.map.getWay(r.id)!);
     const [kept, ...others] = ways;
     const course = "via" in kept ? this.mergedCourse(refs)! : null;
+    const station = ways.map((w) => this.map.stationOf(w.id)).find((s) => s !== undefined);
+    const networked = station && ways.find((w) => station.railways.includes(w.id)) as Street;
+    const attached = networked?.points[0];
+    const shores = this.fringesAlong(ways.filter(isWater).map((w) => w.id));
     this.saveUndo();
     if (course) Object.assign(kept, { from: course.from, to: course.to, via: course.via });
     else Object.assign(kept, joinLines(ways as Street[], MIN_STREET_LENGTH));
+    shores.moveTo(kept as Street);
+    if (station && attached) {
+      station.railways[station.railways.indexOf(networked.id)] = kept.id;
+      const s = kept as Street;
+      if (!samePoint(s.points[0], attached)) {
+        const n = s.points.length;
+        s.points.reverse();
+        s.controls = s.controls.map((i) => n - 1 - i).reverse();
+      }
+    }
     (kept as Street | Fringe).labelPos = 0.5;
     const gone = new Set(others.map((o) => o.id));
     for (const w of [...this.map.roads(), ...this.map.fringes]) {
@@ -1616,10 +1927,54 @@ export class Editor {
     kept.over = [...new Set([...kept.over, ...others.flatMap((o) => o.over)])]
       .filter((id) => id !== kept.id && !gone.has(id) && !this.map.getWay(id)?.over.includes(kept.id));
     others.forEach((o) => this.map.deleteStreet(o.id));
-    this.selection = { kind: refs[0].kind, id: kept.id };
+    shores.relay();
+    this.selection = this.ownerOf({ kind: refs[0].kind, id: kept.id });
     this.changed();
     const names = [...new Set(ways.map((w) => w.name).filter((n) => n !== ""))];
     if (names.length > 0) showContextMenu(...at, this.mergedNameItems(kept, names));
+  }
+
+  /**
+   * Keeping the quays and beaches along the waterways of these ids (ends on
+   * them, or running along them) in place while those are merged into one:
+   * their ends and shorelines are noted now as points of the map. Then
+   * `moveTo` puts them on the merged waterway, at the nearest points of its
+   * shorelines, before the others are deleted; once they are, `relay` lays
+   * out their courses anew. One that finds no course keeps its ends.
+   */
+  private fringesAlong(ids: number[]): { moveTo: (w: Street) => void; relay: () => void } {
+    const merged = new Set(ids);
+    const shores = this.map.shores();
+    const side = (w: number, s: number) => roadSides(shores.find((o) => o.id === w)!)[s];
+    const noted = this.map.fringes
+      .filter((f) => [f.from.water, f.to.water, ...f.via.map(([w]) => w)].some((w) => merged.has(w)))
+      .map((f) => ({
+        f,
+        from: shorePoint(f.from, shores),
+        to: shorePoint(f.to, shores),
+        // A point of each shoreline it runs along: the middle of it.
+        via: f.via.map(([w, s]) => (merged.has(w) ? pointOnPath(side(w, s), 0.5) : null)),
+      }));
+    return {
+      moveTo: (w) => {
+        for (const { f, from, to, via } of noted) {
+          if (merged.has(f.from.water)) f.from = nearestShoreEnd(w, from);
+          if (merged.has(f.to.water)) f.to = nearestShoreEnd(w, to);
+          const keys = new Set<string>();
+          f.via = f.via.map(([o, s], i): [number, number] =>
+            (via[i] ? [w.id, nearestShoreEnd(w, via[i]).side] : [o, s]))
+            .filter(([o, s]) => !keys.has(`${o} ${s}`) && Boolean(keys.add(`${o} ${s}`)));
+        }
+      },
+      relay: () => {
+        const all = this.map.shores();
+        const runs = shoreRuns(all);
+        for (const { f } of noted) {
+          const course = fringeCourse(f.from, f.to, runs, all, true, f.via);
+          if (course) Object.assign(f, { from: course.from, to: course.to, via: course.via });
+        }
+      },
+    };
   }
 
   /**
@@ -1670,7 +2025,8 @@ export class Editor {
     const street = ref.kind === "street" ? this.map.get("street", ref.id)! : null;
     const fringe = ref.kind === "fringe" ? this.map.get("fringe", ref.id)! : null;
     const special = street && (street.type === "railway" || isWater(street));
-    const what = special ? street.type : fringe ? fringe.type : ref.kind;
+    const what = special ? street.type : fringe ? fringe.type
+      : ref.kind === "station" ? "railway network" : ref.kind;
     const del: MenuItem = { label: `Delete ${what}`, action: () => this.deleteSelected() };
     if (street?.type === "railway") return [del];
     const banded = fringe ?? (street && isWater(street) ? street : null);
@@ -1899,67 +2255,87 @@ export class Editor {
   }
 
   /**
-   * Delete the selected object, or objects. Names and junctions belong to
-   * streets: not deletable. A group can only be moved.
+   * Delete the selected object, or objects, or group. Names and junctions
+   * belong to streets: not deletable. A railway of a railway network goes
+   * only with the whole network.
    */
   deleteSelected(): void {
     const sel = this.selection;
-    if (!sel || sel.kind === "label" || sel.kind === "junction" || sel.kind === "group") return;
+    if (!sel || sel.kind === "label" || sel.kind === "junction") return;
+    const refs = (sel.kind === "multi" || sel.kind === "group" ? sel.refs : [sel])
+      .filter((r) => r.kind !== "street" || !this.map.stationOf(r.id));
+    if (refs.length === 0) return;
     this.saveUndo();
-    for (const ref of sel.kind === "multi" ? sel.refs : [sel]) this.map.delete(ref);
+    for (const ref of refs) this.map.delete(ref);
     this.selection = null;
     this.changed();
   }
 
   // ---------- copy and paste ----------
 
-  /** The object selected, or the object of the label selected. */
-  private selectedObject(): ObjectRef | null {
+  /** The objects Copy takes: the group selected, the object selected, or the object of the label selected. */
+  private copiedRefs(): ObjectRef[] {
     const sel = this.selection;
-    if (!sel || sel.kind === "junction" || sel.kind === "multi" || sel.kind === "group") return null;
-    return sel.kind === "label" ? { kind: sel.of, id: sel.id } : sel;
+    if (!sel || sel.kind === "junction" || sel.kind === "multi") return [];
+    if (sel.kind === "group") return sel.refs;
+    return [sel.kind === "label" ? { kind: sel.of, id: sel.id } : sel];
   }
 
-  /** A sea, bound to the canvas edge, is not copied, nor a fringe, bound to its shoreline. */
+  /**
+   * A sea, bound to the canvas edge, is not copied, nor a fringe, bound to
+   * its shoreline: a group holds neither.
+   */
   get canCopy(): boolean {
-    const ref = this.selectedObject();
-    return this.currentTool === "select" && ref !== null && ref.kind !== "sea"
-      && ref.kind !== "fringe";
+    const refs = this.copiedRefs();
+    return this.currentTool === "select" && refs.length > 0
+      && refs.every((r) => r.kind !== "sea" && r.kind !== "fringe");
   }
 
   get canPaste(): boolean {
     return this.currentTool === "select" && this.clipboard !== null;
   }
 
-  /** Ctrl+C in select mode: remember a copy of the selected object. */
+  /** A copy of the object of the map; of a railway station, with copies of its railways. */
+  private copied(ref: ObjectRef): Copied {
+    const obj = this.map.get(ref.kind, ref.id)!;
+    const railways = ref.kind === "station" ? this.stationRailways(obj as Station) : [];
+    return { kind: ref.kind, obj: structuredClone(obj), railways: structuredClone(railways) };
+  }
+
+  /** Ctrl+C in select mode: remember copies of the selected object or group. */
   copy(): void {
-    const ref = this.selectedObject();
-    if (!this.canCopy || !ref) return;
-    this.clipboard = { kind: ref.kind, obj: structuredClone(this.map.get(ref.kind, ref.id)!) };
+    if (!this.canCopy) return;
+    this.clipboard = this.copiedRefs().map((ref) => this.copied(ref));
   }
 
   /**
-   * Ctrl+V in select mode: add a copy of the object copied, label and name
-   * unchanged, PASTE_OFFSET right and down of it, and select it. The next
-   * paste goes PASTE_OFFSET further. A building, castle or square copy goes to the
-   * place nearest to that where it overlaps none of its kind.
+   * Ctrl+V in select mode: add copies of the objects copied, labels and
+   * names unchanged, PASTE_OFFSET right and down of them, and select them:
+   * one object, or a group. The next paste goes PASTE_OFFSET further.
+   * Copies of buildings, castles, squares and stations go, all together, to
+   * the place nearest to that where none overlaps one it may not (see
+   * clashing). A station's copy has copies of its railways.
    */
   paste(): void {
     const clip = this.clipboard;
     if (!this.canPaste || !clip) return;
-    let move: Point = [PASTE_OFFSET, PASTE_OFFSET];
-    if (clip.kind === "building" || clip.kind === "castle" || clip.kind === "square") {
-      move = this.freeMove(clip.kind, clip.obj as Building | Castle | Square, move);
-    }
+    const solids = clip.filter((c): c is Copied & { kind: Shaped } => isShaped(c.kind))
+      .map((c) => shapedItem(c.kind, c.obj as MapObjects[Shaped]));
+    const move = this.freeMove(solids, [PASTE_OFFSET, PASTE_OFFSET]);
     this.saveUndo();
-    const copy = this.map.addCopy(clip.kind, clip.obj);
-    // A grid copy gets streets of its own when moved into place.
-    if (clip.kind === "grid") (copy as Grid).streets = [];
-    const ref: ObjectRef = { kind: clip.kind, id: copy.id };
-    this.selection = ref;
-    const center = this.controlPoints(ref).length - 1;
-    this.moveControlPoint(ref, center, [0, 0], move);
-    clip.obj = structuredClone(copy);
+    const refs = clip.map((c): ObjectRef => {
+      const copy = this.map.addCopy(c.kind, c.obj);
+      // A grid copy gets streets of its own when moved into place.
+      if (c.kind === "grid") (copy as Grid).streets = [];
+      if (c.kind === "station") {
+        (copy as Station).railways = c.railways.map((r) => this.map.addCopy("street", r).id);
+      }
+      return { kind: c.kind, id: copy.id };
+    });
+    for (const ref of refs) this.shiftObject(ref, ...move);
+    this.selection = refs.length === 1 ? refs[0] : { kind: "group", refs };
+    this.clipboard = refs.map((ref) => this.copied(ref));
+    this.changed();
   }
 
   // ---------- undo ----------

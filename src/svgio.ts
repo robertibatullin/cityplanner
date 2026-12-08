@@ -7,7 +7,7 @@ import {
   DEFAULT_MAP_HEIGHT,
   DEFAULT_MAP_WIDTH, type District, type Fringe, FRINGE_TYPES, type FringeType, type Grid,
   GRID_TYPES, type GridType, innerIndexes, isBoxShape, type Island, LANDMARK_KINDS, type Landmark, type LandmarkKind, type Park, type Sea, SHAPE_KINDS,
-  type ShapeKind, type ShoreEnd, type Square, STREET_TYPES, type Street, type StreetType,
+  type ShapeKind, type ShoreEnd, type Square, type Station, STREET_TYPES, type Street, type StreetType,
 } from "./model";
 import { renderMap, styleAttr, SVG_NS } from "./render";
 import { DEFAULT_STYLE, DISTRICT_COLORS, type MapStyle } from "./style";
@@ -88,7 +88,25 @@ export function parseMap(text: string): CityMap {
   }
   map.grids = all("polygon.grid").map(parseGrid);
   for (const g of map.grids) g.streets = g.streets.filter((id) => map.getStreet(id));
+  map.stations = all("polygon.station").map(parseStation);
+  for (const s of map.stations) {
+    if (s.railways.length % s.sides !== 0
+      || s.railways.some((id) => map.getStreet(id)?.type !== "railway")) {
+      malformed("data-railways", s.railways.join(" "));
+    }
+  }
   return map;
+}
+
+function parseStation(el: Element): Station {
+  const sides = requiredNumber(el, "data-sides");
+  if (sides !== 1 && sides !== 2) malformed("data-sides", String(sides));
+  return {
+    ...parseArea(el, "station"),
+    points: parsePoints(el, "points", 4, 4),
+    sides,
+    railways: parseIds(el, "data-railways"),
+  };
 }
 
 function parseGrid(el: Element): Grid {

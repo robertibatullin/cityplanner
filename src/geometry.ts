@@ -459,6 +459,26 @@ function boxCorners(c: Point, u: Point, hw: number, hh: number): Point[] {
   return [boxPoint(f, -hw, -hh), boxPoint(f, hw, -hh), boxPoint(f, hw, hh), boxPoint(f, -hw, hh)];
 }
 
+/**
+ * Where the railways of a station of box corners TL, TR, BR, BL start: on
+ * its left side, or on its left and right sides, `count` on each, evenly
+ * spaced, in from the corners by the spacing between them. Left side ones
+ * from top to bottom, then right side ones. Each with the outward direction,
+ * a unit vector across its side.
+ */
+export function stationEnds(corners: Point[], sides: 1 | 2, count: number): { at: Point; out: Point }[] {
+  const frame = boxFrame(corners);
+  const { u, hw, hh } = frame;
+  const ends: { at: Point; out: Point }[] = [];
+  for (const sx of sides === 1 ? [-1] : [-1, 1]) {
+    for (let i = 0; i < count; i++) {
+      const y = -hh + (2 * hh * (i + 1)) / (count + 1);
+      ends.push({ at: boxPoint(frame, sx * hw, y), out: [sx * u[0], sx * u[1]] });
+    }
+  }
+  return ends;
+}
+
 /** Corners TL, TR, BR, BL of the upright box with opposite corners a and b. */
 export function boxFromDiagonal([ax, ay]: Point, [bx, by]: Point): Point[] {
   const [x1, x2] = [Math.min(ax, bx), Math.max(ax, bx)];
@@ -1233,6 +1253,17 @@ export function shoreRuns(waters: Shore[]): ShoreRun[] {
 export function shorePoint(end: ShoreEnd, waters: Shore[]): Point {
   const w = waters.find((o) => o.id === end.water)!;
   return pointOnPath(roadSides(w)[end.side], end.pos);
+}
+
+/** The point of the water's own shorelines nearest to p, as a shoreline end of it. */
+export function nearestShoreEnd(w: Shore, p: Point): ShoreEnd {
+  let best = { end: { water: w.id, side: 0, pos: 0 }, d: Infinity };
+  roadSides(w).forEach((line, side) => {
+    const pos = projectOnPath(line, ...p);
+    const d = dist(pointOnPath(line, pos), p);
+    if (d < best.d) best = { end: { water: w.id, side, pos }, d };
+  });
+  return best.end;
 }
 
 /** Where a shoreline end lies on the runs: run index and distance along it; null if covered. */

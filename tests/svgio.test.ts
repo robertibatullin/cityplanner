@@ -485,6 +485,29 @@ describe("SVG file format", () => {
       data-points="0,0 1,0 1,1" data-type="railway"/>`)).toThrow("data-type");
   });
 
+  it("round-trips a railway network", () => {
+    const m = new CityMap();
+    const s = m.addStation([[100, 100], [200, 100], [200, 160], [100, 160]], 2);
+    s.name = "Central";
+    s.railways.push(m.addRailway([[100, 130], [60, 130], [20, 130]]).id,
+      m.addRailway([[200, 130], [240, 130], [280, 130]]).id);
+    const loaded = parseMap(serializeMap(m));
+    expect(loaded.stations).toEqual(m.stations);
+    expect(loaded.streets).toEqual(m.streets);
+  });
+
+  it("rejects a railway network of missing railways, or uneven sides", () => {
+    const bad = (sides: number, railways: string) => () => parseMap(`<svg xmlns="${SVG_NS}">
+      <polygon class="station" data-station="1" points="0,0 10,0 10,10 0,10"
+        data-sides="${sides}" data-railways="${railways}"/></svg>`);
+    expect(bad(1, "5")).toThrow("data-railways");
+    expect(bad(3, "")).toThrow("data-sides");
+    const m = new CityMap();
+    const s = m.addStation([[0, 0], [10, 0], [10, 10], [0, 10]], 2);
+    s.railways.push(m.addRailway([[0, 5], [-40, 5], [-80, 5]]).id);
+    expect(() => parseMap(serializeMap(m))).toThrow("data-railways");
+  });
+
   it("draws a square like a street: sides hidden at a crossing, kept over a bridge", () => {
     const m = new CityMap();
     const q = m.addSquare("rectangle", BOX);

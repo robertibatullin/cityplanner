@@ -5,7 +5,8 @@
  * Layers, bottom to top: land, parks, water and islands in the order drawn
  * (each island with the parks on it again, cut to it), castles, fringes
  * (quays and beaches), street and square fills (with squares' lawns), street
- * and square side lines, shorelines, railways, tunnels, buildings, landmarks,
+ * and square side lines, shorelines, railways, tunnels, buildings (and
+ * railway stations), landmarks,
  * districts (see-through fills), labels, street grids (not drawn: their
  * streets are drawn as streets). Streets and squares are split into fills and
  * side lines so that no fill covers another street's side lines. Pedestrian
@@ -37,7 +38,7 @@
  * <g class="landmark">, <polygon class="park">, <polygon class="district">,
  * <polygon class="building">, <polygon class="castle">, <polygon class="square">,
  * <polygon class="basin">, <polygon class="sea">, <polygon class="island">, <g class="fringe">,
- * <polygon class="grid">.
+ * <polygon class="grid">, <polygon class="station">.
  * Every shape and label of an object carries data-<kind> with the object's
  * id; the main shape comes first. The map style is kept in data-* attributes
  * of the root <svg>.
@@ -58,7 +59,8 @@ import {
   type Basin, type BasinShape, type Building, type Castle, type CityMap, type District, type Fringe, type Grid,
   type Island, isIsland, isSquare,
   isWater, type Landmark, type LandmarkKind, pairKey, type Park, type Road, roadKind, type Sea,
-  type Shore, type ShoreEnd, type Square, type SquareType, type Street, type UpperOf, upperStreet,
+  type Shore, type ShoreEnd, type Square, type SquareType, type Station, type Street, type UpperOf,
+  upperStreet,
 } from "./model";
 import {
   CASTLE_WALL_COLOR, CASTLE_WALL_WIDTH, DISTRICT_COLORS, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING, DISTRICT_STROKE_WIDTH,
@@ -123,7 +125,8 @@ export function styleAttr(key: keyof MapStyle): string {
  * landmarks.
  */
 const LABEL_RANKS = {
-  district: 5, water: 4, island: 4, park: 3, street: 2, square: 1, castle: 1, building: 0, landmark: 0,
+  district: 5, water: 4, island: 4, park: 3, street: 2, square: 1, castle: 1, building: 0, station: 0,
+  landmark: 0,
 };
 
 /**
@@ -226,6 +229,10 @@ export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGEle
   for (const b of map.buildings) {
     buildings.append(...renderBuilding(doc, b, st));
     if (b.name) addAreaLabel("building", b, st.labelColor);
+  }
+  for (const s of map.stations) {
+    buildings.append(renderStation(doc, s, st));
+    if (s.name) addAreaLabel("station", s, st.labelColor);
   }
   for (const q of map.squares.filter((o) => o.name)) addAreaLabel("square", q, st.labelColor);
   for (const c of map.castles) {
@@ -710,6 +717,17 @@ function renderBuilding(doc: Document, b: Building, st: MapStyle): SVGElement[] 
     }));
   }
   return shapes;
+}
+
+/** A railway station: a rectangular building; its railways are drawn as railways. */
+function renderStation(doc: Document, s: Station, st: MapStyle): SVGPolygonElement {
+  return svgEl(doc, "polygon", {
+    ...areaAttrs("station", s),
+    "data-sides": String(s.sides),
+    "data-railways": s.railways.join(" "),
+    fill: st.buildingFill, stroke: st.streetStroke,
+    "stroke-width": STREET_STROKE_WIDTH, "stroke-linejoin": "round",
+  });
 }
 
 /**

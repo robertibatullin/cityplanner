@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeContextMenu } from "../src/contextMenu";
-import { Editor, ISLAND_QUAY_MESSAGE, PASTE_OFFSET } from "../src/editor";
+import { CLASH_MESSAGES, Editor, ISLAND_QUAY_MESSAGE, PASTE_OFFSET } from "../src/editor";
 import { findJunctions, fringeShores, shoreRuns } from "../src/geometry";
 import { CityMap, isWater, LANDMARK_LABEL_RANGE, type ObjectRef, type ShoreEnd, upperStreet } from "../src/model";
 import { DEFAULT_STYLE, DISTRICT_COLORS } from "../src/style";
@@ -281,6 +281,34 @@ describe("Merging", () => {
     expect([Math.min(...xs), Math.max(...xs)]).toEqual([50, 550]);
     menuButtons().at(-1)!.click(); // Other…
     expect(editor.map.fringes[0].name).toBe("Long Quay");
+  });
+
+  it("keeps the quays of waterways merged where they were", () => {
+    editor.map.addWaterway("canal", [[0, 200], [290, 200]]); // banks at y 190 and 210
+    editor.map.addWaterway("canal", [[600, 200], [310, 200]]); // drawn right to left
+    editor.tool = "fringe";
+    editor.fringeClick(50, 190);
+    editor.fringeClick(200, 190);
+    editor.fringeClick(100, 210);
+    editor.fringeClick(250, 210);
+    editor.fringeClick(400, 210); // on the second canal
+    editor.fringeClick(550, 210);
+    const where = () => {
+      const waters = editor.map.shores();
+      return editor.map.fringes.map((f) => {
+        const [shore] = fringeShores(f, shoreRuns(waters), waters);
+        const xs = shore.map(([x]) => Math.round(x));
+        return [Math.min(...xs), Math.max(...xs), Math.round(shore[0][1])];
+      });
+    };
+    const before = where();
+    expect(before).toEqual([[50, 200, 190], [100, 250, 210], [400, 550, 210]]);
+    editor.tool = "select";
+    vi.spyOn(window, "alert").mockImplementation(() => {});
+    editor.merge([{ kind: "street", id: 1 }, { kind: "street", id: 2 }]);
+    expect(editor.map.streets).toHaveLength(1);
+    expect(editor.map.fringes.map((f) => [f.from.water, f.to.water])).toEqual([[1, 1], [1, 1], [1, 1]]);
+    expect(where()).toEqual(before);
   });
 });
 
@@ -851,6 +879,7 @@ describe("Park and district", () => {
 
 describe("Coordinate grid", () => {
   it("is drawn over the map at its spacing, in the editor only", () => {
+    editor.setCoordinateGrid(false);
     expect(host.querySelector(".coordinate-grid")).toBeNull();
     editor.setCoordinateGrid(true, 100);
     const grid = host.querySelector(".coordinate-grid")!;
@@ -862,6 +891,246 @@ describe("Coordinate grid", () => {
     expect(serializeMap(editor.map)).not.toContain("coordinate-grid");
     editor.setCoordinateGrid(false);
     expect(host.querySelector(".coordinate-grid")).toBeNull();
+  });
+
+  /** Mouse events at map (x, y): the view is stubbed to map client px to map px 1:1. */
+  function mouse(type: string, x: number, y: number, init: MouseEventInit = {}, target?: Element): void {
+    (target ?? host.querySelector("svg")!).dispatchEvent(new MouseEvent(type, {
+      bubbles: true, cancelable: true, clientX: x, clientY: y, ...init,
+    }));
+  }
+
+  beforeEach(() => {
+    vi.spyOn(editor as unknown as { toMapPoint: (x: number, y: number) => [number, number] },
+      "toMapPoint").mockImplementation((x, y) => [x, y]);
+    editor.setCoordinateGrid(true, 50);
+  });
+
+  it("moves a click near a node onto it, unless Alt is held", () => {
+    editor.tool = "street";
+    mouse("click", 104, 97);
+    expect(editor.pending).toEqual([[100, 100]]);
+    mouse("click", 290, 120); // 20 px off any node
+    expect(editor.map.streets[0].points).toEqual([[100, 100], [290, 120]]);
+    mouse("click", 104, 97, { altKey: true });
+    expect(editor.pending).toEqual([[104, 97]]);
+  });
+
+  it("snaps only when shown, within 8 screen px at any zoom", () => {
+    editor.tool = "street";
+    editor.setCoordinateGrid(false);
+    mouse("click", 104, 97);
+    expect(editor.pending).toEqual([[104, 97]]);
+    editor.cancel();
+    editor.setCoordinateGrid(true);
+    editor.zoom = 2; // 5 map px = 10 screen px
+    mouse("click", 104, 97);
+    expect(editor.pending).toEqual([[104, 97]]);
+  });
+
+  it("lets a district's shared vertex and a polygon's closing win", () => {
+    // Snapped to (100, 100), the click would miss the vertex.
+    editor.map.addDistrict([[108, 108], [300, 108], [300, 300], [108, 300]]);
+    editor.tool = "district";
+    mouse("click", 104, 104);
+    expect(editor.pending).toEqual([[108, 108]]);
+    editor.cancel();
+    editor.tool = "park";
+    for (const [x, y] of [[403, 403], [600, 400], [600, 600]]) mouse("click", x, y);
+    expect(editor.pending[0]).toEqual([400, 400]);
+    editor.pending[0] = [406, 406]; // a first vertex off the grid, 8.5 px from the node
+    mouse("click", 403, 403);
+    expect(editor.map.parks).toHaveLength(1);
+  });
+
+  it("lands a dragged control point on a node; the centre moves freely", () => {
+    editor.map.addStreet([[100, 100], [300, 100]]);
+    editor.tool = "select";
+    editor.select({ kind: "street", id: 1 });
+    const handle = (i: number) => host.querySelector(`circle.handle[data-handle="${i}"]`)!;
+    mouse("mousedown", 300, 100, {}, handle(1));
+    mouse("mousemove", 340, 110, {}, document.body);
+    mouse("mousemove", 340, 140, {}, document.body);
+    expect(editor.map.streets[0].points[1]).toEqual([340, 140]);
+    mouse("mousemove", 349, 152, {}, document.body);
+    expect(editor.map.streets[0].points[1]).toEqual([350, 150]);
+    mouse("mousemove", 349, 152, { altKey: true }, document.body);
+    expect(editor.map.streets[0].points[1]).toEqual([349, 152]);
+    mouse("mouseup", 349, 152, {}, document.body);
+
+    mouse("mousedown", 225, 126, {}, handle(2)); // the centre
+    mouse("mousemove", 200, 101, {}, document.body);
+    expect(editor.map.streets[0].points[0]).toEqual([75, 75]);
+    mouse("mouseup", 200, 101, {}, document.body);
+  });
+});
+
+describe("Junction areas", () => {
+  it("lie under buildings and landmarks, so these are clicked on a junction", () => {
+    editor.map.addStreet([[0, 100], [200, 100]]);
+    editor.map.addStreet([[100, 0], [100, 200]]);
+    editor.map.addLandmark("Church", 100, 100);
+    editor.redraw();
+    const area = host.querySelector(".junction")!;
+    for (const layer of ["g.buildings", "g.landmarks"]) {
+      expect(area.compareDocumentPosition(host.querySelector(layer)!)
+        & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  });
+});
+
+describe("Railway network", () => {
+  /** A station from (300, 300) to (400, 360), with `count` railways on each of `sides`. */
+  async function drawNetwork(sides: 1 | 2 = 2, count = 1): Promise<void> {
+    editor.askStation = async () => ({ sides, count });
+    editor.tool = "station";
+    editor.boxClick(300, 300);
+    editor.boxClick(400, 360);
+    await new Promise((resolve) => setTimeout(resolve));
+    editor.tool = "select";
+  }
+
+  const station = () => editor.map.stations[0];
+  const railways = () => station().railways.map((id) => editor.map.getStreet(id)!);
+  const ref = { kind: "station", id: 1 } as const;
+
+  it("is drawn as a station by 2 corners, then its railways as asked", async () => {
+    await drawNetwork(2, 3);
+    expect(station()).toMatchObject({
+      name: "Station #1", sides: 2, points: [[300, 300], [400, 300], [400, 360], [300, 360]],
+    });
+    expect(railways().map((r) => r.type)).toEqual(Array(6).fill("railway"));
+    expect(railways()[0]).toMatchObject({ points: [[300, 315], [260, 315], [220, 315]], controls: [1] });
+    expect(railways()[5].points).toEqual([[400, 345], [440, 345], [480, 345]]);
+    expect(host.querySelector('polygon.station[data-station="1"]')).not.toBeNull();
+    expect(editor.canUndo).toBe(true);
+  });
+
+  it("is not drawn if its dialog is cancelled", async () => {
+    editor.askStation = async () => null;
+    editor.tool = "station";
+    editor.boxClick(300, 300);
+    editor.boxClick(400, 360);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(editor.map.stations).toEqual([]);
+    expect(editor.pending).toEqual([]);
+  });
+
+  it("is selected by a click on a railway, with all its handles", async () => {
+    await drawNetwork();
+    expect(editor.objectAt(host.querySelector(`[data-street="${railways()[1].id}"]`))).toEqual(ref);
+    editor.select(ref);
+    // 4 corners, 2 points of each railway, the centre.
+    expect(host.querySelectorAll("circle.handle")).toHaveLength(9);
+  });
+
+  it("moves whole by its centre, and turns whole by a corner", async () => {
+    await drawNetwork();
+    editor.moveControlPoint(ref, 8, [0, 0], [10, 20]);
+    expect(station().points[0]).toEqual([310, 320]);
+    expect(railways()[0].points).toEqual([[310, 350], [270, 350], [230, 350]]);
+    // A half turn around the centre (360, 350): the left railway goes right.
+    editor.rotateControlPoint(ref, 0, [310, 320], [410, 380]);
+    const [a, , c] = railways()[0].points;
+    expect(a[0]).toBeCloseTo(410);
+    expect(a[1]).toBeCloseTo(350);
+    expect(c[0]).toBeCloseTo(490);
+  });
+
+  it("resizes its station by a corner: the railways' attached ends follow the sides", async () => {
+    await drawNetwork();
+    editor.moveControlPoint(ref, 0, [300, 300], [290, 280]); // around the centre: 120 x 100
+    expect(station().points).toEqual([[290, 280], [410, 280], [410, 380], [290, 380]]);
+    expect(railways()[0].points).toEqual([[290, 330], [260, 330], [220, 330]]);
+    expect(railways()[1].points).toEqual([[410, 330], [440, 330], [480, 330]]);
+    // An attached end may not come too close to the next point.
+    expect(editor.moveControlPoint(ref, 0, [290, 280], [253, 280])).toBe(false);
+  });
+
+  it("reshapes each railway by its control point and free end", async () => {
+    await drawNetwork();
+    editor.moveControlPoint(ref, 4, [260, 330], [260, 300]); // control of the left railway
+    editor.moveControlPoint(ref, 7, [480, 330], [500, 400]); // free end of the right one
+    expect(railways()[0].points).toEqual([[300, 330], [260, 300], [220, 330]]);
+    expect(railways()[1].points).toEqual([[400, 330], [440, 330], [500, 400]]);
+  });
+
+  it("is deleted whole; its railways not alone", async () => {
+    await drawNetwork();
+    editor.map.addRailway([[100, 100], [150, 150]]);
+    editor.select({ kind: "multi", refs: [{ kind: "street", id: 1 }, { kind: "street", id: 3 }] });
+    editor.deleteSelected();
+    expect(editor.map.streets.map((s) => s.id)).toEqual([1, 2]);
+    editor.select(ref);
+    editor.deleteSelected();
+    expect([editor.map.stations, editor.map.streets]).toEqual([[], []]);
+    editor.undo();
+    expect(railways()).toHaveLength(2);
+  });
+
+  it("moves with its railways in a group, which holds the station only", async () => {
+    await drawNetwork();
+    editor.selectAll();
+    expect(editor.selection).toEqual({ kind: "group", refs: [ref] });
+    editor.moveGroup([ref], [0, 0], [5, 5]);
+    expect(railways()[0].points[0]).toEqual([305, 335]);
+  });
+
+  it("may not overlap buildings or other stations; its railways may", async () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    editor.map.addBuilding("rectangle", [[200, 320], [240, 320], [240, 340], [200, 340]]);
+    await drawNetwork(); // its left railway runs over the building
+    expect(editor.map.stations).toHaveLength(1);
+    editor.tool = "station";
+    editor.boxClick(350, 340); // over the first station
+    editor.boxClick(450, 400);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(editor.map.stations).toHaveLength(1);
+    expect(alert).toHaveBeenLastCalledWith(CLASH_MESSAGES.station);
+    editor.cancel();
+    editor.tool = "building";
+    editor.boxClick(390, 350);
+    editor.boxClick(450, 400);
+    expect(editor.map.buildings).toHaveLength(1);
+    expect(alert).toHaveBeenLastCalledWith(CLASH_MESSAGES.building);
+    // Moved whole, resized or turned onto the building: refused.
+    editor.tool = "select";
+    expect(editor.moveControlPoint(ref, 8, [350, 330], [280, 330])).toBe(false);
+    expect(editor.moveControlPoint(ref, 0, [300, 300], [230, 300])).toBe(false);
+    expect(station().points[0]).toEqual([300, 300]);
+  });
+
+  it("is copied and pasted with its railways", async () => {
+    await drawNetwork();
+    editor.select(ref);
+    expect(editor.canCopy).toBe(true);
+    editor.copy();
+    editor.paste(); // PASTE_OFFSET would overlap the station: moved on, clear of it
+    const [orig, copy] = editor.map.stations;
+    expect(copy.railways).toHaveLength(2);
+    expect(copy.railways.some((id) => orig.railways.includes(id))).toBe(false);
+    const [dx, dy] = [copy.points[0][0] - 300, copy.points[0][1] - 300];
+    const moved = (r: number) => editor.map.getStreet(r)!.points;
+    expect(moved(copy.railways[0])).toEqual(moved(orig.railways[0]).map(([x, y]) => [x + dx, y + dy]));
+    expect(editor.selection).toEqual({ kind: "station", id: copy.id });
+  });
+
+  it("takes in a railway merged to its free end; not one merged at its station", async () => {
+    await drawNetwork();
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const free = editor.map.addRailway([[215, 330], [150, 300]]);
+    editor.merge([{ kind: "street", id: free.id }, { kind: "street", id: 1 }]);
+    expect(alert).not.toHaveBeenCalled();
+    expect(station().railways).toEqual([free.id, 2]);
+    expect(railways()[0].points[0]).toEqual([300, 330]);
+    expect(railways()[0].points.at(-1)).toEqual([150, 300]);
+    expect(editor.selection).toEqual(ref);
+
+    const atStation = editor.map.addRailway([[400, 330], [400, 200]]);
+    expect(editor.mergeRefusal([{ kind: "street", id: atStation.id }, { kind: "street", id: 2 }]))
+      .toContain("attached");
+    expect(editor.mergeRefusal([{ kind: "street", id: free.id }, { kind: "street", id: 2 }]))
+      .toContain("no network");
   });
 });
 
@@ -995,7 +1264,7 @@ describe("Building and square", () => {
     editor.boxClick(50, 50);
     editor.boxClick(200, 200);
     expect(editor.map.buildings).toHaveLength(1);
-    expect(alert).toHaveBeenCalledWith("Buildings cannot overlap.");
+    expect(alert).toHaveBeenCalledWith(CLASH_MESSAGES.building);
     editor.cancel();
     editor.tool = "square";
     editor.boxClick(50, 50);
@@ -1134,7 +1403,7 @@ describe("Groups", () => {
     editor.finishDrawing();
   }
 
-  it("Select all selects every object but a grid's streets, in select mode, to move only", () => {
+  it("Select all selects every object but a grid's streets, in select mode, with no menu", () => {
     drawStreet(); // id 1
     drawGrid();
     const m = editor.map;
@@ -1150,11 +1419,32 @@ describe("Groups", () => {
     });
     expect(host.querySelectorAll("circle.handle")).toHaveLength(0);
     expect(host.querySelector('[data-street="1"]')!.classList.contains("selected")).toBe(true);
-    expect(editor.canCopy).toBe(false);
-    editor.deleteSelected();
-    expect(m.streets.length).toBeGreaterThan(1);
+    expect(editor.canCopy).toBe(true);
     rightClick(host.querySelector('g.fills polygon[data-street="1"]')!);
     expect(menuButtons()).toHaveLength(0);
+    editor.deleteSelected();
+    expect([m.streets, m.landmarks, m.buildings, m.grids]).toEqual([[], [], [], []]);
+    expect(editor.selection).toBeNull();
+  });
+
+  it("copies and pastes a group, as a group, away from buildings it would overlap", () => {
+    const m = editor.map;
+    drawStreet(); // (0,50)-(200,50)
+    m.addBuilding("rectangle", [[300, 0], [350, 0], [350, 40], [300, 40]]);
+    m.addBuilding("rectangle", [[320, 45], [370, 45], [370, 80], [320, 80]]); // left out
+    editor.tool = "select";
+    editor.selectInBox([-10, -10], [360, 60]);
+    editor.copy();
+    editor.paste();
+    expect(m.streets).toHaveLength(2);
+    expect(m.buildings).toHaveLength(3);
+    expect(editor.selection).toEqual({
+      kind: "group", refs: [{ kind: "street", id: m.streets[1].id }, { kind: "building", id: 3 }],
+    });
+    // PASTE_OFFSET would put the copy on building 2: the whole group moves on, together.
+    const [dx, dy] = [m.buildings[2].points[0][0] - 300, m.buildings[2].points[0][1]];
+    expect(Math.hypot(dx - PASTE_OFFSET, dy - PASTE_OFFSET)).toBeGreaterThan(0);
+    expect(m.streets[1].points[0]).toEqual([dx, 50 + dy]);
   });
 
   it("a box selects the objects wholly inside it; an empty box nothing", () => {
