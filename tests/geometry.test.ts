@@ -5,7 +5,7 @@ import {
   curvePoints, edgeCorners, findJunctions, fitSea, type Band, fringeBand, fringeBands, fringeCourse, fringeShores,
   junctionAreas,
   LABEL_PADDING, labelAngle,
-  labelPlacement, nearestEdgePoint, offsetPolyline, type Point, pointInPolygon, polygonCenter,
+  labelPlacement, minWidth, nearestEdgePoint, offsetPolyline, type Point, pointInPolygon, polygonCenter,
   polylineOutside, projectOnStreet, resizeBox, roadSides, rotatePoint, seaOutline,
   segmentOutside, shapeBox, shapeFits, shapeOutline, shoreRuns, streetOutline, streetPieces,
   streetLine, streetPath, streetSides, gridAnchor, gridStreets, joinLines,
@@ -709,6 +709,103 @@ describe("shoreline fringes", () => {
     }
     expect(depthAt(bandA, 450)).toBeCloseTo(20, 0);
     expect(depthAt(bandA, 420)).toBeLessThan(depthAt(bandA, 480));
+  });
+});
+
+describe("island", () => {
+  // A basin 400 x 200, an island in its middle from (150, 50) to (250, 150).
+  const lake = () => {
+    const m = new CityMap();
+    const basin = m.addBasin("rectangle", [[0, 0], [400, 0], [400, 200], [0, 200]]);
+    const island = m.addIsland("rectangle", [[150, 50], [250, 50], [250, 150], [150, 150]]);
+    return { m, basin, island };
+  };
+  const isle = (m: CityMap) => shapeOutline("rectangle", m.islands[0].points);
+
+  it("has its outline as a shoreline, with land, the island, on its right", () => {
+    const { m, island } = lake();
+    const runs = shoreRuns(m.shores()).filter((r) => r.water === island.id);
+    expect(runs.reduce((sum, r) => sum + r.length, 0)).toBeCloseTo(400);
+    for (const { line } of runs) {
+      line.slice(1).forEach(([x2, y2], i) => {
+        const [x1, y1] = line[i];
+        const len = Math.hypot(x2 - x1, y2 - y1);
+        const right: Point = [(x1 + x2) / 2 - (y2 - y1) / len, (y1 + y2) / 2 + (x2 - x1) / len];
+        expect(pointInPolygon(right, isle(m))).toBe(true);
+      });
+    }
+  });
+
+  it("has a beach on the water, a quay on itself", () => {
+    const { m, island } = lake();
+    const shores = m.shores();
+    const runs = shoreRuns(shores);
+    const c = fringeCourse({ water: island.id, side: 0, pos: 0.05 },
+      { water: island.id, side: 0, pos: 0.2 }, runs, shores, false)!;
+    expect(c.via).toEqual([[island.id, 0]]);
+    for (const type of ["beach", "quay"] as const) {
+      const f = m.addFringe(type, c);
+      f.width = 10;
+      const [shore] = fringeShores(f, runs, shores);
+      expect(pathLength(shore)).toBeCloseTo(60);
+      const [, outer] = fringeBand(f, shore);
+      const inside = outer.slice(1, -1).map((p) => pointInPolygon(p, isle(m)));
+      expect(inside.every((v) => v === (type === "quay"))).toBe(true);
+    }
+  });
+
+  it("over the mainland has a shoreline only in the water, the water's hidden under it", () => {
+    const m = new CityMap();
+    const basin = m.addBasin("rectangle", [[0, 0], [200, 0], [200, 200], [0, 200]]);
+    const island = m.addIsland("ellipse", [[150, 50], [250, 50], [250, 150], [150, 150]]);
+    const runs = shoreRuns(m.shores());
+    const points = (id: number) => runs.filter((r) => r.water === id).flatMap((r) => r.line);
+    expect(points(island.id).every(([x]) => x <= 200 + 1e-6)).toBe(true);
+    expect(points(basin.id).some(([x, y]) => x > 151 && y > 51 && y < 149)).toBe(false);
+    // One merged shoreline, closed.
+    expect(runs.every((r) => r.next !== null && r.prev !== null)).toBe(true);
+  });
+
+  it("is land: streets meeting on it meet as on land, not in water", () => {
+    const { m, basin, island } = lake();
+    const a = m.addStreet([[-50, 100], [450, 100]]);
+    const b = m.addStreet([[200, -50], [200, 250]]); // they meet at (200, 100), on the island
+    const ids = () => findJunctions(m.roads(), [], m.islands)
+      .find((j) => j.ways.includes(a) && j.ways.includes(b))!.ways.map((w) => w.id);
+    expect(ids()).toEqual([a.id, b.id]);
+    expect(island.id).toBeLessThan(a.id); // numbered with streets
+    // Water drawn later on the island is water there, as on the mainland.
+    const pond = m.addBasin("rectangle", [[180, 80], [220, 80], [220, 120], [180, 120]]);
+    expect(ids()).toEqual([a.id, b.id, pond.id].sort((p, q) => p - q));
+    m.deleteStreet(pond.id);
+    m.deleteStreet(island.id);
+    expect(ids()).toEqual([a.id, b.id, basin.id].sort((p, q) => p - q));
+  });
+
+  it("has water drawn later on it, as on the mainland: a lake with its own shoreline", () => {
+    const { m, island } = lake();
+    const pond = m.addBasin("ellipse", [[180, 80], [220, 80], [220, 120], [180, 120]]);
+    const runs = shoreRuns(m.shores());
+    // The pond's whole outline is a shoreline; the island's is not broken by it.
+    const length = (id: number) => runs.filter((r) => r.water === id).reduce((s, r) => s + r.length, 0);
+    expect(length(pond.id)).toBeCloseTo(pathLength(roadSides(pond)[0]));
+    expect(length(island.id)).toBeCloseTo(400);
+    // A canal drawn later across the island's edge opens the island's shoreline there.
+    const canal = m.addWaterway("canal", [[200, 100], [200, 250]]); // x from 190 to 210
+    const after = shoreRuns(m.shores());
+    const islandLength = after.filter((r) => r.water === island.id).reduce((s, r) => s + r.length, 0);
+    expect(islandLength).toBeCloseTo(380);
+    // The canal's banks show on the island and on the mainland, not in the lake.
+    const banks = after.filter((r) => r.water === canal.id).flatMap((r) => r.line);
+    expect(banks.some(([, y]) => y > 150 + 1e-6 && y < 200 - 1e-6)).toBe(false);
+    expect(banks.some(([, y]) => y < 150)).toBe(true);
+  });
+
+  it("has its smallest width measured across, at any angle", () => {
+    expect(minWidth([[0, 0], [100, 0], [100, 30], [0, 30]])).toBeCloseTo(30);
+    const turned = ([[0, 0], [100, 0], [100, 30], [0, 30]] as Point[])
+      .map((p) => rotatePoint(p, [50, 15], Math.PI / 5));
+    expect(minWidth(turned)).toBeCloseTo(30);
   });
 });
 

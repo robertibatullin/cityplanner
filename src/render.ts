@@ -2,22 +2,29 @@
  * Builds the SVG picture of a map. The same element tree is shown in the
  * editor and written to the file, so the screen and the file always match.
  *
- * Layers, bottom to top: land, districts, parks, water, castles, fringes
+ * Layers, bottom to top: land, parks, water and islands in the order drawn
+ * (each island with the parks on it again, cut to it), castles, fringes
  * (quays and beaches), street and square fills (with squares' lawns), street
- * and square side lines,
- * shorelines, railways, tunnels, buildings, landmarks, labels, street grids (not drawn: their
+ * and square side lines, shorelines, railways, tunnels, buildings, landmarks,
+ * districts (see-through fills), labels, street grids (not drawn: their
  * streets are drawn as streets). Streets and squares are split into fills and
  * side lines so that no fill covers another street's side lines. Pedestrian
  * fills lie under the others: a crossing of an auto and a pedestrian street is
  * auto. All labels are on top, street and waterway labels last.
  *
- * Water (waterways, basins and seas) is filled over districts and parks,
- * under all else; its outline is drawn as shorelines, where no other water,
- * nor a street, railway or square above it, nor a castle, covers it: the shorelines of
+ * Water (waterways, basins and seas) is filled over parks, under all else;
+ * its outline is drawn as shorelines, where no other water, nor a street,
+ * railway or square above it, nor a castle, covers it: the shorelines of
  * water bodies that meet merge into one. A castle is filled in the land color, covering
- * water, districts and parks; streets pass over its walls (as gates). Where a street or railway goes in a tunnel under
+ * water and parks; streets pass over its walls (as gates). Where a street or railway goes in a tunnel under
  * water, it is not filled (a mask cuts the water out of its fill) and its
  * sides are drawn dashed.
+ *
+ * An island is filled in the land color over the water drawn before it;
+ * water drawn after it lies on it, as on the mainland. Shorelines are drawn
+ * where water meets land (see geometry.shoreRuns). A street in a tunnel
+ * comes up where an island lies over its water: there it is filled and its
+ * sides are drawn as on land.
  *
  * A quay meets streets, railways and squares as a street does, whatever its
  * water does. At a crossing, the street's sides are hidden on the quay, and
@@ -29,7 +36,8 @@
  * back by svgio.parseMap): <g class="street"> (railways and waterways too),
  * <g class="landmark">, <polygon class="park">, <polygon class="district">,
  * <polygon class="building">, <polygon class="castle">, <polygon class="square">,
- * <polygon class="basin">, <polygon class="sea">, <g class="fringe">, <polygon class="grid">.
+ * <polygon class="basin">, <polygon class="sea">, <polygon class="island">, <g class="fringe">,
+ * <polygon class="grid">.
  * Every shape and label of an object carries data-<kind> with the object's
  * id; the main shape comes first. The map style is kept in data-* attributes
  * of the root <svg>.
@@ -39,7 +47,7 @@ import {
   areaCenter, type Band, bandOutline, bandPieces, boundingBox, boxesOverlap, castleParts,
   castleWalls, convexPieces, type CurvedLabelPlacement,
   curvedLabelPlacement, findJunctions, fringeLabelLine, fringeLayout, isStraight, junctionAreas,
-  lawnOutline, type QuayPieces, wetPairs,
+  lawnOutline, type LineLayer, offsetPolyline, partsByLayer, type QuayPieces, wetPairs,
   labelPlacement, pathLabelPlacement, pathLength, type Point, polygonCenter, polylineOutside, roadOutline,
   roadPieces, roadSides, seaOutline, shapeOutline, sharedAreas, sharedParts, streetOutline, streetPath,
 } from "./geometry";
@@ -48,9 +56,9 @@ import {
 } from "./labels";
 import {
   type Basin, type BasinShape, type Building, type Castle, type CityMap, type District, type Fringe, type Grid,
-  isSquare,
+  type Island, isIsland, isSquare,
   isWater, type Landmark, type LandmarkKind, pairKey, type Park, type Road, roadKind, type Sea,
-  type ShoreEnd, type Square, type SquareType, type Street, type UpperOf, upperStreet,
+  type Shore, type ShoreEnd, type Square, type SquareType, type Street, type UpperOf, upperStreet,
 } from "./model";
 import {
   CASTLE_WALL_COLOR, CASTLE_WALL_WIDTH, DISTRICT_COLORS, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING, DISTRICT_STROKE_WIDTH,
@@ -115,7 +123,7 @@ export function styleAttr(key: keyof MapStyle): string {
  * landmarks.
  */
 const LABEL_RANKS = {
-  district: 5, water: 4, park: 3, street: 2, square: 1, castle: 1, building: 0, landmark: 0,
+  district: 5, water: 4, island: 4, park: 3, street: 2, square: 1, castle: 1, building: 0, landmark: 0,
 };
 
 /**
@@ -139,15 +147,34 @@ export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGEle
     class: "land", x: 0, y: 0, width: map.width, height: map.height, fill: st.landColor,
   }));
 
-  const wet = wetPairs(findJunctions(map.roads()));
+  const wet = wetPairs(findJunctions(map.roads(), [], map.islands));
   const upper: UpperOf = (a, b) => upperStreet(a, b, wet.has(pairKey(a, b)));
   const { hiders, patches, tunnels } = streetOverlaps(map.roads(), upper);
+  for (const i of map.islands) hiders.set(i.id, []);
   const waters = map.roads().filter(isWater);
+  const allShores = map.shores();
   // Streets and squares, not railways nor water.
   const roads = map.roads().filter((r) => r.type !== "railway" && !isWater(r));
-  const { shores, bands, quays } = fringeLayout(map.fringes, waters);
+  const { runs, shores, bands, quays } = fringeLayout(map.fringes, allShores);
   const underQuays = meetQuays(quays, bands, map.roads(), hiders, patches, upper);
-  const bridges = quayBridges(map, bands, waters, hiders);
+  const bridges = quayBridges(map, bands, allShores, hiders);
+  /**
+   * The water over a way's tunnel and the islands near it, top first, as
+   * layers over its lines (see partsByLayer): the topmost is water where it
+   * goes under it, an island where it comes up. `under` keeps the first.
+   */
+  const tunnelShores = (r: Road): Shore[] => {
+    const tunnel = tunnels.get(r.id);
+    if (!tunnel) return [];
+    const box = boundingBox(roadOutline(r));
+    return [...tunnel.waters, ...map.islands.filter((i) => boxesOverlap(box, boundingBox(roadOutline(i))))]
+      .sort((a, b) => b.id - a.id);
+  };
+  const tunnelLayers = (r: Road, under: boolean): LineLayer[] => tunnelShores(r)
+    .map((s) => ({ pieces: roadPieces(s), keep: isIsland(s) !== under }));
+  /** Of a way's line, the runs to draw: out of its tunnel, outside all that hides it. */
+  const visibleRuns = (r: Road, line: Point[]) => partsByLayer(line, tunnelLayers(r, false), true)
+    .flatMap((run) => polylineOutside(run, hiders.get(r.id)!));
 
   const defs = svgEl(doc, "defs");
   const districts = svgEl(doc, "g", { class: "districts" });
@@ -182,7 +209,7 @@ export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGEle
   };
   // A nameless object has no label.
   for (const d of map.districts) {
-    districts.append(renderDistrict(doc, d));
+    districts.append(renderDistrict(doc, d, st));
     if (!d.name) continue;
     const fontSize = st.fontSize * DISTRICT_FONT_SCALE;
     addPointLabel("district", d.id, d.name, areaLabelCenter(d), DISTRICT_COLORS[d.color].dark,
@@ -208,14 +235,48 @@ export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGEle
     // Shorelines are hidden under castles.
     const pieces = parts.flatMap(convexPieces);
     const box = boundingBox(parts.flat());
-    for (const w of waters) {
+    for (const w of allShores) {
       if (boxesOverlap(box, boundingBox(roadOutline(w)))) hiders.get(w.id)!.push(...pieces);
     }
   }
-  for (const w of waters) {
-    water.append(renderWater(doc, w, st));
-    shorelines.append(...renderRoadSides(doc, w, hiders.get(w.id)!, st));
-    if (!("controls" in w) && w.name) addAreaLabel(roadKind(w) as "basin" | "sea", w, st.waterStroke);
+  // Water and islands filled in the order drawn: an island over the water drawn before it, as
+  // its land, with the parks on it shown again; water drawn after it on it.
+  for (const s of allShores.slice().sort((a, b) => a.id - b.id)) {
+    if (!isIsland(s)) {
+      water.append(renderWater(doc, s, st));
+      if (!("controls" in s) && s.name) addAreaLabel(roadKind(s) as "basin" | "sea", s, st.waterStroke);
+      continue;
+    }
+    water.append(renderIsland(doc, s, st));
+    if (s.name) addAreaLabel("island", s, st.labelColor);
+    const box = boundingBox(roadOutline(s));
+    const onIt = map.parks.filter((p) => boxesOverlap(box, boundingBox(p.points)));
+    if (onIt.length === 0) continue;
+    const clipId = `island-clip-${s.id}`;
+    const clip = svgEl(doc, "clipPath", { id: clipId });
+    clip.append(svgEl(doc, "polygon", { points: pointsAttr(roadOutline(s)) }));
+    defs.append(clip);
+    const g = svgEl(doc, "g", { class: "island-parks", "clip-path": `url(#${clipId})` });
+    g.append(...onIt.map((p) => svgEl(doc, "polygon", {
+      "data-park": String(p.id), points: pointsAttr(p.points), fill: st.parkFill, stroke: "none",
+    })));
+    water.append(g);
+  }
+  // Shorelines (see geometry.shoreRuns), hidden under what passes over them. An island's is
+  // hidden under what passes over the water it lies in.
+  for (const s of allShores) {
+    let hide = hiders.get(s.id)!;
+    if (isIsland(s)) {
+      const box = boundingBox(roadOutline(s));
+      hide = [...hide, ...waters.filter((w) => w.id < s.id && boxesOverlap(box, boundingBox(roadOutline(w))))
+        .flatMap((w) => hiders.get(w.id)!)];
+    }
+    for (const run of runs.filter((r) => r.water === s.id)) {
+      shorelines.append(...polylineOutside(run.line, hide).map((line) => svgEl(doc, "polyline", {
+        [`data-${isIsland(s) ? "island" : roadKind(s)}`]: String(s.id), points: pointsAttr(line),
+        fill: "none", stroke: st.streetStroke, "stroke-width": STREET_STROKE_WIDTH,
+      })));
+    }
   }
   for (const f of map.fringes) {
     fringes.append(renderFringe(doc, f, bands.get(f.id)!, bridges.get(f.id) ?? [], st));
@@ -223,11 +284,14 @@ export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGEle
   // Pedestrian fills first, under the auto ones.
   for (const r of [...roads.filter((r) => r.type === "pedestrian"),
     ...roads.filter((r) => r.type === "auto")]) {
-    // Not filled under the water over its tunnel, nor under quays over it.
-    const cut = [...(tunnels.get(r.id)?.waters.map(roadOutline) ?? []), ...(underQuays.get(r.id) ?? [])];
+    // Not filled under the water over its tunnel, but on islands over that water, where it
+    // comes up; nor under quays over it.
+    const cuts = tunnelShores(r).reverse()
+      .map((s): [Point[], string] => [roadOutline(s), isIsland(s) ? "white" : "black"]);
+    cuts.push(...(underQuays.get(r.id) ?? []).map((q): [Point[], string] => [q, "black"]));
     const fill = isSquare(r) ? renderSquareFill(doc, r, st) : renderStreetFill(doc, r as Street, st);
-    if (cut.length > 0) {
-      (isSquare(r) ? fill : fill.lastElementChild!).setAttribute("mask", cutMask(doc, defs, r, cut));
+    if (cuts.length > 0) {
+      (isSquare(r) ? fill : fill.lastElementChild!).setAttribute("mask", cutMask(doc, defs, r, cuts));
     }
     fills.append(fill);
     const lawn = isSquare(r) && r.lawn ? lawnOutline(r.shape, r.points, st.streetWidth) : null;
@@ -245,13 +309,14 @@ export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGEle
     }));
   }
   for (const r of roads) {
-    sides.append(...renderRoadSides(doc, r, hiders.get(r.id)!, st));
+    sides.append(...renderRoadSides(doc, r, (line) => visibleRuns(r, line), st));
   }
   for (const s of map.streets.filter((r) => r.type === "railway")) {
-    railways.append(renderRailway(doc, s, hiders.get(s.id)!, st));
+    railways.append(renderRailway(doc, s, (line) => visibleRuns(s, line), st));
   }
   for (const [id, tunnel] of tunnels) {
-    tunnelSides.append(...renderTunnel(doc, map.getRoad(id)!, tunnel, st));
+    const r = map.getRoad(id)!;
+    tunnelSides.append(...renderTunnel(doc, r, tunnelLayers(r, true), tunnel.covers, st));
   }
   // A label fitted into a street, waterway or fringe too narrow to read on screen is left out.
   const readable = (fontSize: number) => zoom === undefined || fontSize * zoom >= MIN_LABEL_SIZE;
@@ -263,7 +328,7 @@ export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGEle
       readable(fontSize) ? boxes : [], s.width * length);
   }
   for (const f of map.fringes.filter((o) => o.name)) {
-    const line = fringeLabelLine(f, shores.get(f.id)!, waters);
+    const line = fringeLabelLine(f, shores.get(f.id)!, allShores);
     const lp = pathLabelPlacement(line, f, st.fontSize);
     const color = f.type === "beach" ? st.beachStroke : st.labelColor;
     const boxes = readable(lp.fontSize) ? pathLabelBoxes(lp, labelLength(f.name, lp.fontSize)) : null;
@@ -279,8 +344,8 @@ export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGEle
   const grids = svgEl(doc, "g", { class: "grids" });
   grids.append(...map.grids.map((g) => renderGrid(doc, g)));
   if (defs.childElementCount > 0) svg.append(defs);
-  svg.append(districts, parks, water, castles, fringes, fills, sides, shorelines, railways, tunnelSides,
-    buildings, landmarks, labels, grids);
+  svg.append(parks, water, castles, fringes, fills, sides, shorelines, railways, tunnelSides,
+    buildings, landmarks, districts, labels, grids);
   return svg;
 }
 
@@ -302,26 +367,34 @@ function renderGrid(doc: Document, g: Grid): SVGPolygonElement {
   return el;
 }
 
+/** How far onto its land a quay's shoreline side is tested for water under it, map px. */
+const QUAY_PROBE = 1e-4;
+
 /**
  * Where quays pass over water other than that they run along, by a bridge:
  * per id of quay, the runs of its shoreline side over that water, drawn as a
- * bridge's side. The water's shorelines are hidden under the quay.
+ * bridge's side. The water's shorelines are hidden under the quay. It passes
+ * over water where that lies topmost, of the water and islands (see
+ * geometry.shoreLayers), just inside its land side: so not over the water
+ * an island it runs along lies in.
  */
 function quayBridges(
-  map: CityMap, bands: Map<number, Band[]>, waters: Road[], hiders: Map<number, Point[][]>,
+  map: CityMap, bands: Map<number, Band[]>, shores: Shore[], hiders: Map<number, Point[][]>,
 ): Map<number, Point[][]> {
   const bridges = new Map<number, Point[][]>();
   for (const f of map.fringes.filter((q) => q.type === "quay")) {
     const pieces = bands.get(f.id)!.flatMap(bandPieces);
     if (pieces.length === 0) continue;
     const box = boundingBox(pieces.flat());
+    const near = shores.filter((s) => boxesOverlap(box, boundingBox(roadOutline(s))))
+      .sort((a, b) => b.id - a.id);
+    // Its shoreline side, moved a hair onto its land, so as not to lie on the shoreline.
+    const probes = bands.get(f.id)!.map(([shore]) => offsetPolyline(shore, QUAY_PROBE));
     const lines: Point[][] = [];
-    for (const w of waters) {
-      if (f.via.some(([id]) => id === w.id) || !boxesOverlap(box, boundingBox(roadOutline(w)))) {
-        continue;
-      }
-      const under = roadPieces(w);
-      const over = bands.get(f.id)!.flatMap(([shore]) => polylineOutside(shore, under, true));
+    for (const w of near) {
+      if (isIsland(w) || f.via.some(([id]) => id === w.id)) continue;
+      const layers = near.map((s) => ({ pieces: roadPieces(s), keep: s === w }));
+      const over = probes.flatMap((probe) => partsByLayer(probe, layers, false));
       if (over.length === 0) continue;
       lines.push(...over);
       hiders.get(w.id)!.push(...pieces);
@@ -372,11 +445,14 @@ function roadAttr(r: Road): string {
 /**
  * How streets, squares and water overlap where they meet. hiders: per id,
  * the convex pieces of others that hide its side lines, railway line or
- * shorelines: all it meets, except those it passes over. A railway hides no
- * street's sides nor shorelines: under it they go on, over it they cut it.
- * patches: junction areas where a pedestrian street passes over an auto one,
- * so filled pedestrian (see Patch). tunnels: per id of a street or railway in a tunnel,
- * the water over it, and the streets and squares over it there.
+ * shorelines: all it meets, except those it passes over, and water. A
+ * railway hides no street's sides nor shorelines: under it they go on, over
+ * it they cut it. Water hides no shoreline (see geometry.shoreRuns), nor a
+ * way in a tunnel under it: that is left to the tunnel's layers, as islands
+ * over the water bring it up. patches: junction areas where a pedestrian
+ * street passes over an auto one, so filled pedestrian (see Patch). tunnels:
+ * per id of a street or railway in a tunnel, the water over it, and the
+ * streets and squares over it there.
  */
 function streetOverlaps(streets: Road[], upperOf: UpperOf): {
   hiders: Map<number, Point[][]>;
@@ -394,10 +470,10 @@ function streetOverlaps(streets: Road[], upperOf: UpperOf): {
     streets.forEach((b, j) => {
       if (j <= i || !boxesOverlap(boxes[i], boxes[j])) return;
       const upper = upperOf(a, b);
-      if (upper !== a.id && !(b.type === "railway" && a.type !== "railway")) {
+      if (upper !== a.id && !isWater(b) && !(b.type === "railway" && a.type !== "railway")) {
         hiders.get(a.id)!.push(...pieces[j]);
       }
-      if (upper !== b.id && !(a.type === "railway" && b.type !== "railway")) {
+      if (upper !== b.id && !isWater(a) && !(a.type === "railway" && b.type !== "railway")) {
         hiders.get(b.id)!.push(...pieces[i]);
       }
       const [top, bottom] = upper === a.id ? [a, b] : [b, a];
@@ -409,9 +485,8 @@ function streetOverlaps(streets: Road[], upperOf: UpperOf): {
         ? [pieces[i], pieces[j]] : [pieces[j], pieces[i]];
       if (!isWater(top) && top.type !== "railway") covers.get(bottom.id)!.push(...topPieces);
       if (isWater(top) && !isWater(bottom) && sharedParts(bottomPieces, topPieces).length > 0) {
-        const tunnel = tunnels.get(bottom.id) ?? { waters: [], pieces: [], covers: [] };
+        const tunnel = tunnels.get(bottom.id) ?? { waters: [], covers: [] };
         tunnel.waters.push(top);
-        tunnel.pieces.push(...topPieces);
         tunnels.set(bottom.id, tunnel);
       }
     });
@@ -421,12 +496,11 @@ function streetOverlaps(streets: Road[], upperOf: UpperOf): {
 }
 
 /**
- * Where a street or railway goes under water: the water over it, its convex
- * pieces, and the pieces of streets and squares passing over the street.
+ * Where a street or railway goes under water: the water over it, and the
+ * pieces of streets and squares passing over the street.
  */
 interface Tunnel {
   waters: Road[];
-  pieces: Point[][];
   covers: Point[][];
 }
 
@@ -445,17 +519,19 @@ function streetFill(s: { type: string }, st: MapStyle): string {
 }
 
 /**
- * A mask that hides a street's or square's fill under the outlines (of the
- * water over its tunnel, of quays over it), so that what lies there shows.
+ * A mask that hides a street's or square's fill where the outlines painted
+ * black in turn cover it, and shows it again where those painted white over
+ * them do: the water over its tunnel, the islands over that water, where it
+ * comes up, and the quays over it; so that what lies there shows.
  */
-function cutMask(doc: Document, defs: SVGDefsElement, r: Road, outlines: Point[][]): string {
+function cutMask(doc: Document, defs: SVGDefsElement, r: Road, cuts: [Point[], string][]): string {
   const id = `cut-mask-${r.id}`;
   const [x1, y1, x2, y2] = boundingBox(roadOutline(r));
   const box = { x: x1 - 1, y: y1 - 1, width: x2 - x1 + 2, height: y2 - y1 + 2 };
   const mask = svgEl(doc, "mask", { id, maskUnits: "userSpaceOnUse", ...box });
   mask.append(svgEl(doc, "rect", { ...box, fill: "white" }));
-  for (const outline of outlines) {
-    mask.append(svgEl(doc, "polygon", { points: pointsAttr(outline), fill: "black" }));
+  for (const [outline, fill] of cuts) {
+    mask.append(svgEl(doc, "polygon", { points: pointsAttr(outline), fill }));
   }
   defs.append(mask);
   return `url(#${id})`;
@@ -463,12 +539,16 @@ function cutMask(doc: Document, defs: SVGDefsElement, r: Road, outlines: Point[]
 
 /**
  * Where a street or railway goes under water: its sides, dashed in the water
- * color, except under the streets and squares passing over it.
+ * color, where the water over its tunnel lies topmost (`layers`: see
+ * partsByLayer), not on islands over it; except under the streets and
+ * squares passing over it (`covers`).
  */
-function renderTunnel(doc: Document, r: Road, tunnel: Tunnel, st: MapStyle): SVGPolylineElement[] {
+function renderTunnel(
+  doc: Document, r: Road, layers: LineLayer[], covers: Point[][], st: MapStyle,
+): SVGPolylineElement[] {
   return roadSides(r)
-    .flatMap((side) => polylineOutside(side, tunnel.pieces, true))
-    .flatMap((run) => polylineOutside(run, tunnel.covers))
+    .flatMap((side) => partsByLayer(side, layers, false))
+    .flatMap((run) => polylineOutside(run, covers))
     .map((run) => svgEl(doc, "polyline", {
       [roadAttr(r)]: String(r.id), points: pointsAttr(run), fill: "none",
       stroke: st.waterStroke, "stroke-width": STREET_STROKE_WIDTH,
@@ -501,6 +581,11 @@ function renderWater(doc: Document, w: Road, st: MapStyle): SVGElement {
   const attrs = shapedAttrs("basin", basin);
   if (basin.over.length > 0) attrs["data-over"] = basin.over.join(" ");
   return svgEl(doc, "polygon", { ...attrs, ...paint });
+}
+
+/** An island's main shape: its fill, in the land color. Its shoreline is drawn with the water's. */
+function renderIsland(doc: Document, i: Island, st: MapStyle): SVGPolygonElement {
+  return svgEl(doc, "polygon", { ...shapedAttrs("island", i), fill: st.landColor, stroke: "none" });
 }
 
 /**
@@ -587,11 +672,12 @@ function renderStreetFill(doc: Document, s: Street, st: MapStyle): SVGGElement {
   return g;
 }
 
+/** The sides of a street or square: the runs `show` gives of each. */
 function renderRoadSides(
-  doc: Document, r: Road, hiders: Point[][], st: MapStyle,
+  doc: Document, r: Road, show: (line: Point[]) => Point[][], st: MapStyle,
 ): SVGPolylineElement[] {
   return roadSides(r)
-    .flatMap((side) => polylineOutside(side, hiders))
+    .flatMap(show)
     .map((run) => svgEl(doc, "polyline", {
       [roadAttr(r)]: String(r.id), points: pointsAttr(run), fill: "none",
       stroke: st.streetStroke, "stroke-width": STREET_STROKE_WIDTH,
@@ -651,15 +737,18 @@ function renderCastle(doc: Document, c: Castle, parts: Point[][], st: MapStyle):
 
 /**
  * A railway: its main shape holds an invisible band to click it by, then the
- * visible runs of its line, each a thin line and a dashed wide one (the ties).
+ * visible runs of its line (as `show` gives them), each a thin line and a
+ * dashed wide one (the ties).
  */
-function renderRailway(doc: Document, s: Street, hiders: Point[][], st: MapStyle): SVGGElement {
+function renderRailway(
+  doc: Document, s: Street, show: (line: Point[]) => Point[][], st: MapStyle,
+): SVGGElement {
   const g = streetGroup(doc, s);
   const id = String(s.id);
   g.append(svgEl(doc, "polygon", {
     "data-street": id, points: pointsAttr(streetOutline(s)), fill: "none", stroke: "none",
   }));
-  for (const run of polylineOutside(streetPath(s), hiders)) {
+  for (const run of show(streetPath(s))) {
     const points = pointsAttr(run);
     g.append(
       svgEl(doc, "polyline", {
@@ -793,12 +882,14 @@ function renderPark(doc: Document, p: Park, st: MapStyle): SVGPolygonElement {
   return svgEl(doc, "polygon", { ...areaAttrs("park", p), fill: st.parkFill, stroke: "none" });
 }
 
-function renderDistrict(doc: Document, d: District): SVGPolygonElement {
+/** A district: its fill see-through (MapStyle.districtOpacity), its outline not. */
+function renderDistrict(doc: Document, d: District, st: MapStyle): SVGPolygonElement {
   const color = DISTRICT_COLORS[d.color];
   return svgEl(doc, "polygon", {
     ...areaAttrs("district", d),
     "data-color": String(d.color),
-    fill: color.fill, stroke: color.dark, "stroke-width": DISTRICT_STROKE_WIDTH,
+    fill: color.fill, "fill-opacity": st.districtOpacity,
+    stroke: color.dark, "stroke-width": DISTRICT_STROKE_WIDTH,
     "stroke-linejoin": "round",
   });
 }

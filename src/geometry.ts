@@ -11,8 +11,9 @@
  */
 
 import {
-  type BasinShape, type Castle, type Fringe, type Grid, innerIndexes, isBoxShape, isWater, pairKey,
-  type Park, type Road, roadKind, type Sea, type ShoreEnd, type Street, type Way,
+  type BasinShape, type Castle, type Fringe, type Grid, innerIndexes, isBoxShape, type Island, isIsland,
+  isWater,
+  pairKey, type Park, type Road, roadKind, type Sea, type Shore, type ShoreEnd, type Street, type Way,
 } from "./model";
 
 export type Point = [number, number];
@@ -417,6 +418,24 @@ export function convexHull(points: Point[]): Point[] {
 const QUARTER_SEGMENTS = 12;
 
 /** Centre, unit x axis and half sizes of a box given by its corners TL, TR, BR, BL. */
+/**
+ * The polygon's smallest width: of the narrowest strip between 2 parallel
+ * lines holding it. One of the lines runs along an edge of its convex hull.
+ */
+export function minWidth(poly: Point[]): number {
+  const hull = convexHull(poly);
+  let best = Infinity;
+  hull.forEach((a, i) => {
+    const b = hull[(i + 1) % hull.length];
+    const length = dist(a, b);
+    if (length < 1e-12) return;
+    const far = Math.max(...hull.map((p) =>
+      Math.abs(cross(b[0] - a[0], b[1] - a[1], p[0] - a[0], p[1] - a[1])) / length));
+    best = Math.min(best, far);
+  });
+  return Number.isFinite(best) ? best : 0;
+}
+
 function boxFrame(corners: Point[]): { c: Point; u: Point; hw: number; hh: number } {
   const [tl, tr, , bl] = corners;
   const w = dist(tl, tr);
@@ -729,23 +748,23 @@ export function convexPieces(poly: Point[]): Point[][] {
 
 // ---------- roads: streets, railways, squares and water ----------
 
-/** Outline of a street, square, basin or sea. */
-export function roadOutline(r: Road): Point[] {
+/** Outline of a street, square, basin, sea or island. */
+export function roadOutline(r: Shore): Point[] {
   if ("controls" in r) return streetOutline(r);
   return "corners" in r ? seaOutline(r) : shapeOutline(r.shape, r.points);
 }
 
-/** Convex pieces tiling a street, square, basin or sea. */
-export function roadPieces(r: Road): Point[][] {
+/** Convex pieces tiling a street, square, basin, sea or island. */
+export function roadPieces(r: Shore): Point[][] {
   return "controls" in r ? streetPieces(r) : convexPieces(roadOutline(r));
 }
 
 /**
- * Lines drawn along the sides of a street, square or water: a square's or
- * basin's whole outline; a sea's shoreline only, not the canvas edge. The
- * sides of water are its shorelines.
+ * Lines drawn along the sides of a street, square or water: a square's,
+ * basin's or island's whole outline; a sea's shoreline only, not the canvas
+ * edge. The sides of water and islands are their shorelines.
  */
-export function roadSides(r: Road): Point[][] {
+export function roadSides(r: Shore): Point[][] {
   if ("controls" in r) return streetSides(r);
   if ("corners" in r) return [curvePoints(r.points)];
   const outline = roadOutline(r);
@@ -848,36 +867,77 @@ export interface QuayPieces {
 }
 
 /**
+ * The convex polygon lies wholly within the convex pieces given, which do
+ * not overlap one another much: their shares of its area add up to it.
+ */
+function coveredBy(poly: Point[], pieces: Point[][]): boolean {
+  const area = Math.abs(signedArea(poly));
+  if (pieces.length === 0 || area < 1e-9) return false;
+  const box = boundingBox(poly);
+  let covered = 0;
+  for (const p of pieces) {
+    if (!boxesOverlap(box, boundingBox(p))) continue;
+    const shared = convexIntersection(poly, p);
+    if (shared.length >= 3) covered += Math.abs(signedArea(shared));
+  }
+  return covered >= area * (1 - 1e-6);
+}
+
+/**
  * All junctions between the given roads and quays. A quay meets no water,
  * nor another fringe. Places shared by pairs of ways that overlap make one
  * junction: where a third way crosses the junction of two. Places are
  * compared by their exact convex parts, not by a hull around them, which
- * would reach beyond the place where a curve meets a way.
+ * would reach beyond the place where a curve meets a way. Water meets
+ * nothing where an island drawn after it covers it (see shoreLayers): ways
+ * meeting there meet as on land.
  */
-export function findJunctions(roads: Road[], quays: QuayPieces[] = []): Junction[] {
+export function findJunctions(
+  roads: Road[], quays: QuayPieces[] = [], islands: Island[] = [],
+): Junction[] {
   const ways: Way[] = [...roads, ...quays.map((q) => q.quay)];
   const pieces = [...roads.map(roadPieces), ...quays.map((q) => q.pieces)];
   const boxes = pieces.map((p) => boundingBox(p.flat()));
   const meet = (a: Way, b: Way) => (roadKind(a) !== "fringe" && roadKind(b) !== "fringe")
     || (!isWater(a) && !isWater(b) && roadKind(a) !== roadKind(b));
-  const places: { a: Way; b: Way; parts: { part: Point[]; box: Box }[]; box: Box }[] = [];
+  const islandPieces = islands.map((i) => ({ id: i.id, pieces: roadPieces(i) }));
+  /** Pieces of the islands over water of the id. */
+  const dryOver = (water: number) => islandPieces.filter((i) => i.id > water).flatMap((i) => i.pieces);
+  /** The water of a place: the earliest drawn of its ways that are water; none: Infinity. */
+  const places: {
+    a: Way; b: Way; water: number; parts: { part: Point[]; box: Box }[]; box: Box;
+  }[] = [];
   ways.forEach((a, i) => {
     ways.forEach((b, j) => {
       if (j <= i || !boxesOverlap(boxes[i], boxes[j]) || !meet(a, b)) return;
-      for (const g of touchingGroups(sharedParts(pieces[i], pieces[j]))) {
+      const water = Math.min(...[a, b].filter(isWater).map((w) => w.id));
+      const dry = Number.isFinite(water) ? dryOver(water) : [];
+      const shared = sharedParts(pieces[i], pieces[j]).filter((part) => !coveredBy(part, dry));
+      for (const g of touchingGroups(shared)) {
         const parts = g.map((part) => ({ part, box: boundingBox(part) }));
-        places.push({ a, b, parts, box: boundingBox(g.flat()) });
+        places.push({ a, b, water, parts, box: boundingBox(g.flat()) });
       }
     });
   });
   const group = places.map((_, i) => i);
   const root = (i: number): number => (group[i] === i ? i : (group[i] = root(group[i])));
+  /**
+   * Parts of two places overlap; where a place is in water, not only where
+   * islands over its water cover them: it is not there.
+   */
+  const partsOverlap = (s: Point[], t: Point[], waterP: number, waterQ: number) => {
+    const wet = [waterP, waterQ].filter(Number.isFinite);
+    if (wet.length === 0) return piecesOverlap(s, t);
+    const shared = convexIntersection(s, t);
+    return shared.length >= 3 && Math.abs(signedArea(shared)) > 1e-6
+      && wet.every((water) => !coveredBy(shared, dryOver(water)));
+  };
   places.forEach((p, i) => {
     for (let k = 0; k < i; k++) {
       const q = places[k];
       if (root(i) === root(k) || !boxesOverlap(p.box, q.box)) continue;
       const overlap = p.parts.some((s) => q.parts.some((t) =>
-        boxesOverlap(s.box, t.box) && piecesOverlap(s.part, t.part)));
+        boxesOverlap(s.box, t.box) && partsOverlap(s.part, t.part, p.water, q.water)));
       if (overlap) group[root(i)] = root(k);
     }
   });
@@ -964,6 +1024,47 @@ export function polylineOutside(line: Point[], polys: Point[][], inside = false)
     }
   });
   return runs;
+}
+
+/** A layer of shapes over a line: its convex pieces, and whether the line shows where it is topmost. */
+export interface LineLayer {
+  pieces: Point[][];
+  keep: boolean;
+}
+
+/**
+ * The parts of the line kept by what lies topmost over them: going down the
+ * layers (top first), the parts inside a layer and under none above it are
+ * kept if it keeps them; the parts under no layer are kept if `rest`. Parts
+ * meeting end to start are joined, in the line's direction.
+ */
+export function partsByLayer(line: Point[], layers: LineLayer[], rest: boolean): Point[][] {
+  let open = [line];
+  const kept: Point[][] = [];
+  const box = boundingBox(line);
+  for (const { pieces, keep } of layers) {
+    const near = pieces.filter((p) => boxesOverlap(box, boundingBox(p)));
+    if (near.length === 0) continue;
+    if (keep) kept.push(...open.flatMap((run) => polylineOutside(run, near, true)));
+    open = open.flatMap((run) => polylineOutside(run, near));
+  }
+  if (rest) kept.push(...open);
+  // Join parts meeting end to start, but not over the start of a closed line.
+  const joined: Point[][] = [];
+  for (const part of kept) joined.push(part.slice());
+  for (let merged = true; merged;) {
+    merged = false;
+    for (const a of joined) {
+      const b = joined.find((o) => o !== a && dist(o[0], line[0]) > 1e-9
+        && dist(a[a.length - 1], o[0]) < 1e-9);
+      if (!b) continue;
+      a.push(...b.slice(1));
+      joined.splice(joined.indexOf(b), 1);
+      merged = true;
+      break;
+    }
+  }
+  return joined;
 }
 
 /** Position (0 = start, 1 = end, by length) of the point of the polyline nearest to (x, y). */
@@ -1054,17 +1155,39 @@ const JOIN_DISTANCE = 1e-3;
  * Which way land lies from shoreline `side` of the water: 1 along the normal
  * (-dy, dx) of offsetPolyline, -1 against it.
  */
-function landSide(w: Road, side: number): number {
+function landSide(w: Shore, side: number): number {
   if ("controls" in w) return side === 0 ? 1 : -1;
-  // A positive area runs clockwise on screen, with the water on the normal's side.
-  return signedArea(roadOutline(w)) > 0 ? -1 : 1;
+  // A positive area runs clockwise on screen, with its inside on the normal's side: water,
+  // or an island's land.
+  const inside = signedArea(roadOutline(w)) > 0 ? 1 : -1;
+  return isIsland(w) ? inside : -inside;
 }
 
 /**
- * A run of shoreline: a part of shoreline `side` of water `water` that no
- * other water covers, running with land on its right on screen (along the
- * normal (-dy, dx)). Runs join end to start into the merged shorelines of
- * the map: `next` and `prev` are the indexes of the runs joining it, if any.
+ * Water and islands lie in layers by id: one drawn later lies over those
+ * drawn before. An island covers the water under it; water drawn on an
+ * island lies on it as on the mainland. The shores under the shore given,
+ * as layers of what lies topmost along its outline (see partsByLayer): its
+ * outline shows where no later shore covers it and, outside it, the topmost
+ * earlier shore is of the other surface (water against land), or none, for
+ * water, the mainland being land.
+ */
+export function shoreLayers(s: Shore, shores: Shore[]): { layers: LineLayer[]; rest: boolean } {
+  const box = boundingBox(roadOutline(s));
+  const near = shores.filter((o) => o !== s && boxesOverlap(box, boundingBox(roadOutline(o))))
+    .sort((a, b) => b.id - a.id);
+  return {
+    layers: near.map((o) => ({ pieces: roadPieces(o), keep: o.id < s.id && isIsland(o) !== isIsland(s) })),
+    rest: !isIsland(s),
+  };
+}
+
+/**
+ * A run of shoreline: a part of shoreline `side` of water or an island
+ * `water` that shows (see shoreLayers), running with land on its right on
+ * screen (along the normal (-dy, dx)). Runs join end to start into the
+ * merged shorelines of the map: `next` and `prev` are the indexes of the
+ * runs joining it, if any.
  */
 export interface ShoreRun {
   water: number;
@@ -1075,17 +1198,14 @@ export interface ShoreRun {
   prev: number | null;
 }
 
-/** The runs of shoreline of the waters given (see ShoreRun). */
-export function shoreRuns(waters: Road[]): ShoreRun[] {
-  const pieces = waters.map(roadPieces);
-  const boxes = waters.map((w) => boundingBox(roadOutline(w)));
+/** The runs of shoreline of the waters and islands given (see ShoreRun). */
+export function shoreRuns(waters: Shore[]): ShoreRun[] {
   const runs: ShoreRun[] = [];
-  waters.forEach((w, i) => {
-    const others = waters.flatMap((_, j) =>
-      (j !== i && boxesOverlap(boxes[i], boxes[j]) ? pieces[j] : []));
+  waters.forEach((w) => {
+    const { layers, rest } = shoreLayers(w, waters);
     roadSides(w).forEach((side, s) => {
       const reverse = landSide(w, s) < 0;
-      for (const run of polylineOutside(side, others)) {
+      for (const run of partsByLayer(side, layers, rest)) {
         const length = pathLength(run);
         if (length < 1e-6) continue;
         runs.push({
@@ -1110,7 +1230,7 @@ export function shoreRuns(waters: Road[]): ShoreRun[] {
 }
 
 /** The point of a shoreline end (see ShoreEnd) on the map. */
-export function shorePoint(end: ShoreEnd, waters: Road[]): Point {
+export function shorePoint(end: ShoreEnd, waters: Shore[]): Point {
   const w = waters.find((o) => o.id === end.water)!;
   return pointOnPath(roadSides(w)[end.side], end.pos);
 }
@@ -1121,7 +1241,7 @@ interface RunPlace {
   at: number;
 }
 
-function placeOnRuns(end: ShoreEnd, runs: ShoreRun[], waters: Road[]): RunPlace | null {
+function placeOnRuns(end: ShoreEnd, runs: ShoreRun[], waters: Shore[]): RunPlace | null {
   const [x, y] = shorePoint(end, waters);
   let best: RunPlace | null = null;
   let bestDist = JOIN_DISTANCE;
@@ -1192,7 +1312,7 @@ function walkLine(runs: ShoreRun[], walk: Walk): Point[] {
  * shorelines ([water id, side]). Null if a and b are not on one shoreline.
  */
 export function fringeCourse(
-  a: ShoreEnd, b: ShoreEnd, runs: ShoreRun[], waters: Road[], keepOrder: boolean,
+  a: ShoreEnd, b: ShoreEnd, runs: ShoreRun[], waters: Shore[], keepOrder: boolean,
   via?: [number, number][],
 ): (Pick<Fringe, "from" | "to" | "via"> & { line: Point[] }) | null {
   const pa = placeOnRuns(a, runs, waters);
@@ -1226,12 +1346,19 @@ export function fringeCourse(
  * beach shows only where its shoreline does: where water not among them
  * breaks it, it runs from either end to that water. A quay runs on along
  * its own shorelines, over such water by a bridge (`runs` are not used for
+ * it); along an island's, in the water the island lies in (drawn before
  * it). None if its ends are no longer on one shoreline.
  */
-export function fringeShores(f: Fringe, runs: ShoreRun[], waters: Road[]): Point[][] {
+export function fringeShores(f: Fringe, runs: ShoreRun[], waters: Shore[]): Point[][] {
   const along = (id: number, side?: number) => f.via.some(([w, s]) =>
     w === id && (side === undefined || s === side));
-  if (f.type === "quay") runs = shoreRuns(waters.filter((w) => along(w.id)));
+  if (f.type === "quay") {
+    const own = waters.filter((w) => along(w.id));
+    const islands = own.filter(isIsland);
+    const around = waters.filter((w) => !isIsland(w) && !along(w.id) && islands.some((i) =>
+      w.id < i.id && boxesOverlap(boundingBox(roadOutline(i)), boundingBox(roadOutline(w)))));
+    runs = shoreRuns([...own, ...around]);
+  }
   const allowed = (r: ShoreRun) => along(r.water, r.side);
   const pa = placeOnRuns(f.from, runs, waters);
   const pb = placeOnRuns(f.to, runs, waters);
@@ -1370,7 +1497,7 @@ export function fringeBands(all: FringeShores[]): Map<number, Band[]> {
  * fringeShores) and its bands (see fringeBands); and the quays, with the
  * pieces of their bands, to find junctions by (see findJunctions).
  */
-export function fringeLayout(fringes: Fringe[], waters: Road[]): {
+export function fringeLayout(fringes: Fringe[], waters: Shore[]): {
   runs: ShoreRun[];
   shores: Map<number, Point[][]>;
   bands: Map<number, Band[]>;
@@ -1429,7 +1556,7 @@ export function bandOutline([shore, outer]: Band): Point[] {
  * The line a fringe's label runs along: the middle of its longest band, or,
  * if none shows, the straight line between its ends.
  */
-export function fringeLabelLine(f: Fringe, shores: Point[][], waters: Road[]): Point[] {
+export function fringeLabelLine(f: Fringe, shores: Point[][], waters: Shore[]): Point[] {
   if (shores.length === 0) return [shorePoint(f.from, waters), shorePoint(f.to, waters)];
   const longest = shores.reduce((p, q) => (pathLength(q) > pathLength(p) ? q : p));
   return cutLoops(offsetPolyline(longest, ((f.type === "beach" ? -1 : 1) * f.width) / 2));

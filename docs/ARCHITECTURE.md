@@ -9,7 +9,7 @@ together. Each module's own doc comments give the details.
 | File | Role |
 |---|---|
 | `src/main.ts` | Entry point: creates the `App`. |
-| `src/app.ts` | Application shell: menu bar (File, Edit, Draw, View), hotkeys, dialogs, status line, open/save. |
+| `src/app.ts` | Application shell: menu bar (File, Edit, Draw, View), hotkeys, dialogs, status line, open/save. View holds editor-only settings (zoom, hide districts, coordinate grid) and the district opacity, which is kept in the map. |
 | `src/editor.ts` | The drawing area: tools, mouse handling, selection, control points, context menus, undo/redo, copy/paste, zoom, merging. All changes to the map go through it. Selections: one object, a label, a junction, `multi` (ways picked by Ctrl+click, to merge) and `group` (Select all or a box dragged over empty canvas; can only be moved, together; seas and fringes are never in it, fringes follow their water). |
 | `src/model.ts` | Data model (`CityMap` and its object types) and the rules of junctions: how two ways meet (`upperStreet`) and which layerings are possible (`validLayers`, `possibleLayers`). No geometry, no DOM. |
 | `src/geometry.ts` | Pure geometry: curves, street outlines and pieces, junctions, shorelines and fringes, street grids, label placement, joining lines. No DOM. |
@@ -25,14 +25,14 @@ Dependencies run one way: `app` → `editor` → `render`/`svgio` → `labels` �
 
 ## Data flow
 
-- `CityMap` holds plain objects in lists per kind (`streets`, `squares`, `basins`, `seas`, `fringes`, `grids`, `parks`, `districts`, `buildings`, `castles`, `landmarks`), plus `width`, `height` and `style`. Objects are plain data: no methods, no cached geometry. Everything drawn is recomputed from them.
+- `CityMap` holds plain objects in lists per kind (`streets`, `squares`, `basins`, `seas`, `islands`, `fringes`, `grids`, `parks`, `districts`, `buildings`, `castles`, `landmarks`), plus `width`, `height` and `style`. Objects are plain data: no methods, no cached geometry. Everything drawn is recomputed from them.
 - After every change the editor calls `redraw()`. It renders the whole map anew (`renderMap`), adds editor-only shapes (junction hit areas, selection marks, handles, previews), and replaces the SVG in the page. There is no incremental update.
 - Undo keeps whole copies of the map (`CityMap.clone`): `saveUndo()` before a change. A drag is one undo step.
 - The file is the rendered SVG. Each object's main shape carries its model values in `data-*` attributes, and `parseMap` reads only those; the visible geometry is never parsed back. Every shape and label of an object carries `data-<kind>="<id>"`, which is how clicks find objects (`Editor.objectAt`).
 
 ## Core ideas
 
-**Ways and roads.** A `Road` is anything that meets others by crossings, bridges and tunnels: streets (including railways and waterways, which are streets of their own `type`), squares, basins and seas. A `Way` is a road or a quay. Streets, squares, water and fringes share **one id numbering** (`nextStreetId`), so `over` lists can refer to any of them.
+**Ways and roads.** A `Road` is anything that meets others by crossings, bridges and tunnels: streets (including railways and waterways, which are streets of their own `type`), squares, basins and seas. A `Way` is a road or a quay. A `Shore` is water or an island: what has shorelines (`CityMap.shores`). Streets, squares, water, islands and fringes share **one id numbering** (`nextStreetId`), so `over` lists and shoreline ends can refer to any of them.
 
 **Street geometry.** A street has `points` and `controls`, the indexes of the inner points that are curve controls. The line passes through every other point, bending sharply there. A run of controls between two such points is a chain of quadratic Beziers joined at the midpoints between controls (`curvePoints`, `streetLine`). The drawing tool only decides the roles of the points:
 
@@ -54,9 +54,18 @@ A junction's ways are arranged in layers (`Layers`), and `validLayers` rejects i
 
 **Shorelines and fringes.** Water outlines merge where waters meet (`shoreRuns`). A fringe (quay or beach) follows the merged shoreline between two `ShoreEnd`s, but only along the water shorelines listed in its `via`. It runs with land on its right on screen. Side 0 of a waterway is offset along the normal (−dy, dx), so for a waterway drawn left to right it is the lower bank, on screen. `fringeLayout` computes the shoreline stretches and bands of all fringes; `render` and `editor` share it. A quay meets streets, railways and squares as a street does, independent of its water (default: a crossing). A quay counts as auto: a pedestrian way crossing it gets an auto-filled patch. A quay passes over other water than its own by a bridge.
 
-**Rendering layers**, bottom to top: land, districts, parks, water, castles, fringes, street and square fills (pedestrian under auto; a square's lawn right over its fill), side lines, shorelines, railways, tunnel sides, buildings, landmarks, labels. Side lines are hidden where another way covers them (`hiders`); shorelines are hidden under castles too. A way under water or under a quay has its fill cut out by an SVG mask (`cutMask`).
+**Islands.** An island is land drawn over water, in a basin's shapes; it is not a road. Water and islands lie in **layers by id**: one drawn later lies over those drawn before. An island covers the water drawn before it; water drawn after it lies on it as on the mainland (a lake, a canal across it). Everything about them follows from what lies topmost (`partsByLayer`):
+
+- Shorelines (`shoreLayers`, `shoreRuns`): an outline shows where nothing later covers it and the topmost earlier shore outside it is of the other surface (water against land; none counts as land). Quays and beaches follow islands' shorelines as any; a quay needs an island wider than 2 default street widths (`minWidth`).
+- Junctions (`findJunctions`, given the islands): water meets nothing where an island drawn after it covers it, so streets crossing there meet as on land.
+- Tunnels: a street in a tunnel comes up where an island lies over its water: filled there (its mask paints the waters black and the islands white, in id order), with solid sides; dashed where its water is topmost.
+- Quay bridges: a quay passes over water where that water is topmost just inside the quay's land side, on islands as on the mainland.
+
+**Rendering layers**, bottom to top: land, editor-only click areas of districts, parks, water and islands in id order (each island followed by the parks on it, drawn again, clipped to it), castles, fringes, street and square fills (pedestrian under auto; a square's lawn right over its fill), side lines, shorelines, railways, tunnel sides, buildings, landmarks, districts (fills see-through, at `MapStyle.districtOpacity`; clicks pass through them to the click areas at the bottom), labels. Side lines are hidden where another way covers them (`hiders`); shorelines are hidden under castles too. A way under water or under a quay has its fill cut out by an SVG mask (`cutMask`).
 
 **Castles.** A castle is a rectangle or polygon with a bastion or round tower at each corner. Bastions are made part of the castle's polygon once, when it is drawn (`bastionOutline`): from then on it is a plain polygon, its bastions reshaped vertex by vertex. Round towers are generated at the corners whenever it is drawn (`castleParts`). It is drawn as the fills of all its parts in the land color, covering water, parks and districts, then its walls: the parts' outlines where no other part covers them (`castleWalls`). Castles may not overlap one another, towers included; buildings and squares share the same overlap test (`Editor.overlapTest`).
+
+**Districts** tile the map by sharing borders. While a district is drawn, the vertices of others that lie on an edge bordering no district are marked; a click near one takes it exactly. Shared vertices of one district are taken only in their order along it (`districtStepAllowed`), and new vertices only off all districts. A shared vertex is one vertex: moving or rotating a district, alone or in a group, moves it in every district having it (`moveSharedVertices`).
 
 **Street grids.** A grid is a polygon plus parameters. Its streets are real streets of the map, listed in `grid.streets`, and rebuilt by `Editor.fitGrid` whenever the grid changes. They keep their ids in order, so their junction settings survive. A click on a grid street selects the grid.
 

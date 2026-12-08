@@ -222,6 +222,84 @@ describe("SVG file format", () => {
     expect(points(a.id).flat()).toContainEqual([100, 50]);
   });
 
+  // A basin 400 x 200 with an island from (150, 50) to (250, 150).
+  const lake = () => {
+    const m = new CityMap();
+    const basin = m.addBasin("rectangle", [[0, 0], [400, 0], [400, 200], [0, 200]]);
+    const island = m.addIsland("rectangle", [[150, 50], [250, 50], [250, 150], [150, 150]]);
+    return { m, basin, island };
+  };
+  const xsOf = (els: NodeListOf<Element>) => Array.from(els,
+    (el) => el.getAttribute("points")!.split(" ").map((p) => Number(p.split(",")[0])));
+
+  it("round-trips islands, with quays along them", () => {
+    const { m, island } = lake();
+    island.name = "Isle";
+    const shores = m.shores();
+    m.addFringe("quay", fringeCourse({ water: island.id, side: 0, pos: 0.1 },
+      { water: island.id, side: 0, pos: 0.3 }, shoreRuns(shores), shores, false)!);
+    m.addIsland("curved", [[300, 20], [380, 30], [350, 90]]);
+    const loaded = parseMap(serializeMap(m));
+    expect(loaded.islands).toEqual(m.islands);
+    expect(loaded.fringes.map((f) => f.via)).toEqual([[[island.id, 0]]]);
+    expect(loaded.nextStreetId()).toBe(m.nextStreetId());
+  });
+
+  it("draws an island over its water in the land color, water drawn later on it", () => {
+    const { m, basin, island } = lake();
+    const pond = m.addBasin("ellipse", [[180, 80], [220, 80], [220, 120], [180, 120]]);
+    const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
+    const order = Array.from(doc.querySelectorAll("g.water > polygon"), (el) => el.getAttribute("class"));
+    expect(order).toEqual(["basin", "island", "basin"]);
+    const fill = doc.querySelector(`polygon.island[data-island="${island.id}"]`)!;
+    expect(fill.getAttribute("fill")).toBe(DEFAULT_STYLE.landColor);
+    expect(doc.querySelectorAll(`g.shorelines [data-island="${island.id}"]`)).toHaveLength(1);
+    expect(doc.querySelectorAll(`g.shorelines [data-basin="${basin.id}"]`)).toHaveLength(1);
+    expect(doc.querySelectorAll(`g.shorelines [data-basin="${pond.id}"]`)).toHaveLength(1);
+  });
+
+  it("bridges a quay along an island over water drawn later across it, as on the mainland", () => {
+    const { m, island } = lake();
+    const shores = m.shores();
+    // Along the island's top edge, y = 50, from x 150 to 250; the quay lies below it.
+    const quay = m.addFringe("quay", fringeCourse({ water: island.id, side: 0, pos: 0 },
+      { water: island.id, side: 0, pos: 0.25 }, shoreRuns(shores), shores, false)!);
+    const lines = () => new DOMParser().parseFromString(serializeMap(m), "image/svg+xml")
+      .querySelectorAll(`g.fringe polyline[data-fringe="${quay.id}"]`);
+    expect(lines()).toHaveLength(1); // no bridge over the lake it lies in
+    m.addWaterway("canal", [[200, 0], [200, 200]]); // x from 190 to 210
+    const [, bridge] = xsOf(lines());
+    expect([Math.min(...bridge), Math.max(...bridge)]).toEqual([190, 210]);
+  });
+
+  it("brings a street in a tunnel under the water up on an island", () => {
+    const { m, basin } = lake();
+    const s = m.addStreet([[-50, 100], [450, 100]]);
+    setUpperStreet(s, basin, basin.id);
+    const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
+    // The mask shows its fill again on the island, after cutting out the water.
+    const fills = Array.from(doc.querySelectorAll(`mask#cut-mask-${s.id} polygon`),
+      (el) => el.getAttribute("fill"));
+    expect(fills).toEqual(["black", "white"]);
+    // Dashed in the water on either side of the island, its sides drawn on it.
+    const dashed = xsOf(doc.querySelectorAll(`g.tunnels [data-street="${s.id}"]`));
+    expect(dashed).toHaveLength(4);
+    expect(dashed.flat().some((x) => x > 150 + 1e-6 && x < 250 - 1e-6)).toBe(false);
+    const sides = xsOf(doc.querySelectorAll(`g.sides [data-street="${s.id}"]`));
+    expect(sides.filter((xs) => Math.min(...xs) >= 150 - 1e-6 && Math.max(...xs) <= 250 + 1e-6))
+      .toHaveLength(2);
+  });
+
+  it("draws parks on islands over them", () => {
+    const { m } = lake();
+    const park = m.addPark([[160, 60], [240, 60], [240, 140]]);
+    const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
+    const copy = doc.querySelector(`g.island-parks polygon[data-park="${park.id}"]`)!;
+    expect(copy.hasAttribute("class")).toBe(false); // not read back as a park
+    expect(doc.querySelector("g.island-parks")!.getAttribute("clip-path")).toBe("url(#island-clip-2)");
+    expect(parseMap(serializeMap(m)).parks).toEqual(m.parks);
+  });
+
   it("reads files written before label positions, bridges and curves", () => {
     const old = `<svg xmlns="${SVG_NS}"><g class="street" data-id="1" data-name="A"
       data-x1="0" data-y1="0" data-x2="10" data-y2="0" data-width="5"/></svg>`;
@@ -339,8 +417,8 @@ describe("SVG file format", () => {
     expect(parse(m).querySelector(`text.label[data-street="${rail.id}"]`)).toBeNull();
   });
 
-  it("draws districts, parks, streets, buildings, landmarks, then labels, street labels last",
-    () => {
+  it("draws parks, water and islands, streets, buildings, landmarks, districts, then labels, "
+    + "street labels last", () => {
       const m = new CityMap();
       m.addStreet([[0, 0], [100, 0]]);
       m.addLandmark("Church", 50, 50);
@@ -351,9 +429,9 @@ describe("SVG file format", () => {
       const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
       const layers = Array.from(doc.documentElement.children)
         .map((el) => el.getAttribute("class"));
-      expect(layers).toEqual(["land", "districts", "parks", "water", "castles", "fringes", "fills",
-        "sides",
-        "shorelines", "railways", "tunnels", "buildings", "landmarks", "labels", "grids"]);
+      expect(layers).toEqual(["land", "parks", "water", "castles", "fringes", "fills",
+        "sides", "shorelines", "railways", "tunnels", "buildings", "landmarks", "districts", "labels",
+        "grids"]);
       const labels = Array.from(doc.querySelectorAll("text.label")).map((el) => el.textContent);
       expect(labels).toEqual(
         ["District #1", "Park #1", "Church #1", "Building #1", "Square #1", "Street #1"]);

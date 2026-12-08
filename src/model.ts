@@ -177,13 +177,35 @@ export interface Sea extends Park {
   over: number[];
 }
 
+/**
+ * An island: land drawn over water, of a basin's shapes. Water and islands
+ * lie in layers by id: an island covers the water drawn before it, with its
+ * shorelines; water drawn after it lies on it, as on the mainland. Its
+ * outline is a shoreline where it lies in water (see geometry.shoreRuns),
+ * with quays and beaches along it as along water's. Streets on it are on land: they meet as on the
+ * mainland, and one in a tunnel under the water comes up on it. Islands may
+ * overlap one another and the mainland. It shares the id numbering of
+ * streets, as fringes refer to shorelines by it.
+ */
+export interface Island extends Park {
+  type: "island";
+  shape: BasinShape;
+}
+
+/** What has a shoreline: water, or an island. */
+export type Shore = Road | Island;
+
+export function isIsland(s: Shore): s is Island {
+  return s.type === "island";
+}
+
 export const FRINGE_TYPES = ["quay", "beach"] as const;
 export type FringeType = (typeof FRINGE_TYPES)[number];
 
 /**
  * A point of a water's own shoreline: of shoreline `side` of water `water`
  * (see geometry.roadSides: a waterway has 2), at position `pos` along it:
- * 0 = start, 1 = end, by length.
+ * 0 = start, 1 = end, by length. `water` may be an island too (see Shore).
  */
 export interface ShoreEnd {
   water: number;
@@ -301,15 +323,19 @@ export interface MapObjects {
   square: Square;
   basin: Basin;
   sea: Sea;
+  island: Island;
   fringe: Fringe;
   grid: Grid;
 }
 
 export type ObjectKind = keyof MapObjects;
 export const OBJECT_KINDS: ObjectKind[] = [
-  "street", "landmark", "park", "district", "building", "castle", "square", "basin", "sea", "fringe",
-  "grid",
+  "street", "landmark", "park", "district", "building", "castle", "square", "basin", "sea", "island",
+  "fringe", "grid",
 ];
+
+/** Kinds sharing the id numbering of streets (see CityMap.nextStreetId). */
+const STREET_NUMBERED: ObjectKind[] = ["street", "square", "basin", "sea", "island", "fringe"];
 
 export interface ObjectRef {
   kind: ObjectKind;
@@ -518,6 +544,7 @@ export class CityMap {
   squares: Square[] = [];
   basins: Basin[] = [];
   seas: Sea[] = [];
+  islands: Island[] = [];
   fringes: Fringe[] = [];
   grids: Grid[] = [];
 
@@ -539,6 +566,7 @@ export class CityMap {
     copy.squares = structuredClone(this.squares);
     copy.basins = structuredClone(this.basins);
     copy.seas = structuredClone(this.seas);
+    copy.islands = structuredClone(this.islands);
     copy.fringes = structuredClone(this.fringes);
     copy.grids = structuredClone(this.grids);
     return copy;
@@ -548,7 +576,7 @@ export class CityMap {
     const lists: { [P in ObjectKind]: MapObjects[P][] } = {
       street: this.streets, landmark: this.landmarks, park: this.parks, district: this.districts,
       building: this.buildings, castle: this.castles, square: this.squares, basin: this.basins, sea: this.seas,
-      fringe: this.fringes, grid: this.grids,
+      island: this.islands, fringe: this.fringes, grid: this.grids,
     };
     return lists[kind];
   }
@@ -576,9 +604,14 @@ export class CityMap {
     return this.getRoad(id) ?? this.get("fringe", id);
   }
 
-  /** Next id of a street, square, water or fringe: they share one numbering. */
+  /** Waterways, basins, seas and islands: what has shorelines. */
+  shores(): Shore[] {
+    return [...this.roads().filter(isWater), ...this.islands];
+  }
+
+  /** Next id of a street, square, water, island or fringe: they share one numbering. */
   nextStreetId(): number {
-    return nextId([...this.roads(), ...this.fringes]);
+    return nextId([...this.roads(), ...this.islands, ...this.fringes]);
   }
 
   /**
@@ -634,8 +667,8 @@ export class CityMap {
   /** Add a copy of the object with a new id; a street or square copy passes over nothing. */
   addCopy<K extends ObjectKind>(kind: K, obj: MapObjects[K]): MapObjects[K] {
     const items = this.items(kind);
-    const road = kind === "street" || kind === "square" || kind === "basin" || kind === "sea";
-    const copy = { ...structuredClone(obj), id: road ? this.nextStreetId() : nextId(items) };
+    const id = STREET_NUMBERED.includes(kind) ? this.nextStreetId() : nextId(items);
+    const copy = { ...structuredClone(obj), id };
     if ("over" in copy) copy.over = [];
     items.push(copy);
     return copy;
@@ -713,6 +746,16 @@ export class CityMap {
     return basin;
   }
 
+  /** points: see BASIN_SHAPES. Islands are numbered by name apart from streets. */
+  addIsland(shape: BasinShape, points: Point[]): Island {
+    const island: Island = {
+      id: this.nextStreetId(), name: `Island #${this.islands.length + 1}`, type: "island", shape,
+      points, labelDx: 0, labelDy: 0,
+    };
+    this.islands.push(island);
+    return island;
+  }
+
   /**
    * points: the shoreline, from and to points of the canvas edge; corners:
    * see Sea. Seas are numbered by name apart from streets.
@@ -766,10 +809,7 @@ export class CityMap {
 
   delete(ref: ObjectRef): void {
     const { kind, id } = ref;
-    if (kind === "street" || kind === "square" || kind === "basin" || kind === "sea"
-      || kind === "fringe") {
-      this.deleteStreet(id);
-    }
+    if (STREET_NUMBERED.includes(kind)) this.deleteStreet(id);
     else if (kind === "grid") this.deleteGrid(id);
     else if (kind === "landmark") this.landmarks = this.landmarks.filter((l) => l.id !== id);
     else if (kind === "park") this.parks = this.parks.filter((p) => p.id !== id);
@@ -779,15 +819,17 @@ export class CityMap {
   }
 
   /**
-   * Remove the street, square, water or fringe, and the bridges and tunnels
-   * others have over it. Removing water removes the fringes with an end on
-   * it; fringes running along it between their ends lose that stretch.
+   * Remove the street, square, water, island or fringe, and the bridges and
+   * tunnels others have over it. Removing water or an island removes the
+   * fringes with an end on its shoreline; fringes running along it between
+   * their ends lose that stretch.
    */
   deleteStreet(id: number): void {
     this.streets = this.streets.filter((s) => s.id !== id);
     this.squares = this.squares.filter((s) => s.id !== id);
     this.basins = this.basins.filter((s) => s.id !== id);
     this.seas = this.seas.filter((s) => s.id !== id);
+    this.islands = this.islands.filter((s) => s.id !== id);
     this.fringes = this.fringes.filter((f) => f.id !== id && f.from.water !== id
       && f.to.water !== id);
     for (const f of this.fringes) f.via = f.via.filter(([w]) => w !== id);

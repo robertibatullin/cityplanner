@@ -6,9 +6,10 @@ import {
   edgeCorners, edgeDistance, findJunctions, fitSea, fringeCourse, fringeLabelLine, fringeLayout,
   fringeShores,
   gridAnchor, gridFrame, gridStreets,
-  type Junction, junctionKey, nearestEdgePoint, pathLength, type Point, pointInPolygon,
+  type Junction, junctionKey, minWidth, nearestEdgePoint, pathLength, type Point, pointInPolygon,
   polygonCenter,
-  pointOnPath, projectOnPath, projectOnStreet, resizeBox, roadSides, rotatePoint, seaOutline,
+  pointOnPath, projectOnPath, projectOnStreet, resizeBox, roadOutline, roadSides,
+  rotatePoint, seaOutline,
   lawnOutline, shapeBox, shapeFits, shapeOutline, sharedAreas, type ShoreRun, shorePoint,
   streetCenter, wetPairs, joinLines,
 } from "./geometry";
@@ -16,7 +17,7 @@ import {
   type Basin, type BasinShape, type Building, type Castle, type CastleShape, type CastleTowers,
   CityMap, type District, fixedJunction, type Fringe,
   type FringeType,
-  type Grid, type GridType, innerIndexes, isBoxShape, isWater,
+  type Grid, type GridType, innerIndexes, isBoxShape, type Island, isWater,
   LANDMARK_KINDS, LANDMARK_LABEL_OFFSET, LANDMARK_LABEL_RANGE, type LandmarkKind, type Layers,
   type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, pairKey, possibleLayers,
   type Park, type Road, type Sea, type ShoreEnd,
@@ -34,13 +35,16 @@ import { DISTRICT_COLORS, type MapStyle } from "./style";
 export type Tool =
   | "select" | "street" | "polyline" | "curve" | "ring" | "railway" | "landmark" | "park"
   | "district"
-  | "building" | "castle" | "square" | "waterway" | "basin" | "sea" | "fringe" | "grid";
+  | "building" | "castle" | "square" | "waterway" | "basin" | "sea" | "island" | "fringe" | "grid";
 
 /** A point of a shoreline, as a shoreline end and on the map. */
 interface ShorePoint {
   end: ShoreEnd;
   point: Point;
 }
+
+export const ISLAND_QUAY_MESSAGE =
+  "This island is too small for a quay: it must be wider than 2 default street widths.";
 
 /** Buildings may not overlap buildings, nor castles castles, nor squares squares. */
 export const CLASH_MESSAGES = {
@@ -112,6 +116,20 @@ function sameRef(a: ObjectRef, b: ObjectRef): boolean {
   return a.kind === b.kind && a.id === b.id;
 }
 
+/** Points this close (map px) are one: a vertex shared by districts. */
+const SAME_POINT = 1e-6;
+
+function samePoint(p: Point, q: Point): boolean {
+  return Math.hypot(p[0] - q[0], p[1] - q[1]) < SAME_POINT;
+}
+
+/** p and q are vertices next to each other along the closed polygon. */
+function ringAdjacent(ring: Point[], p: Point, q: Point): boolean {
+  const n = ring.length;
+  return ring.some((v, i) => samePoint(v, p)
+    && (samePoint(ring[(i + 1) % n], q) || samePoint(ring[(i + n - 1) % n], q)));
+}
+
 interface Drag {
   /** Window point where the mouse was pressed. */
   x: number;
@@ -137,8 +155,8 @@ export class Editor {
   /** Kind of landmark the landmark tool places. */
   landmarkKind: LandmarkKind = "Monument";
   /**
-   * Shape the building, square and basin tools draw; a curved polygon is
-   * chosen for basins only.
+   * Shape the building, square, basin and island tools draw; a curved
+   * polygon is chosen for basins and islands only.
    */
   shapeKind: BasinShape = "rectangle";
   /** What the castle tool puts at the corners. */
@@ -152,6 +170,10 @@ export class Editor {
   selection: Selection = null;
   /** Scale of the view: screen px per map px. Shapes scale; labels and icons do not. */
   zoom = 1;
+  /** View > Coordinate grid: shown over the map, in the editor only. */
+  coordinateGrid = false;
+  /** Spacing of the coordinate grid, map px. */
+  coordinateSpacing = 50;
   /** Called after every change of the map, the tool or the drawing state. */
   onChange: () => void = () => {};
   /**
@@ -226,9 +248,12 @@ export class Editor {
   redraw(): void {
     const view = this.viewMap();
     this.svg = renderMap(document, view, this.zoom);
+    this.addDistrictAreas(view);
     this.addJunctionAreas(view);
     this.markSelection();
     this.addHandles();
+    this.addSnapVertices();
+    this.addCoordinateGrid();
     this.applyZoom();
     this.preview = null;
     this.previewCurve = null;
@@ -295,7 +320,7 @@ export class Editor {
     // Zooming out, a shape is hidden once it shrinks below MIN_SHOWN_SIZE; one that small
     // at normal size shows until then.
     const shown = (size: number) => size * zoom >= Math.min(MIN_SHOWN_SIZE, size);
-    const areaShown = (a: Park | Sea | Building | Castle | Square | Basin) => {
+    const areaShown = (a: Park | Sea | Building | Castle | Square | Basin | Island) => {
       const outline = "corners" in a ? seaOutline(a)
         : "shape" in a ? shapeOutline(a.shape, a.points) : a.points;
       const [x1, y1, x2, y2] = boundingBox(outline);
@@ -312,7 +337,8 @@ export class Editor {
     view.squares = map.squares.filter(areaShown);
     view.basins = map.basins.filter(areaShown);
     view.seas = map.seas.filter(areaShown);
-    const waters = new Set(view.roads().filter(isWater).map((w) => w.id));
+    view.islands = map.islands.filter(areaShown);
+    const waters = new Set(view.shores().map((w) => w.id));
     view.fringes = map.fringes.filter((f) => shown(f.width)
       && [f.from.water, f.to.water, ...f.via.map(([w]) => w)].every((w) => waters.has(w)));
     view.grids = map.grids;
@@ -354,10 +380,11 @@ export class Editor {
 
   private get drawsShape(): boolean {
     const tool = this.currentTool;
-    return tool === "building" || tool === "castle" || tool === "square" || tool === "basin";
+    return tool === "building" || tool === "castle" || tool === "square" || tool === "basin"
+      || tool === "island";
   }
 
-  /** The tool draws a box shape by 2 corners: a ring, or a building, castle, square or basin. */
+  /** The tool draws a box shape by 2 corners: a ring, or a building, castle, square, basin or island. */
   private get drawsBox(): boolean {
     return this.currentTool === "ring" || (this.drawsShape && isBoxShape(this.shapeKind));
   }
@@ -423,13 +450,26 @@ export class Editor {
   }
 
   /**
+   * Editor-only shapes to click districts by, right over the land: districts
+   * are drawn over the map (see-through), but a click inside one selects it
+   * only where no other object lies.
+   */
+  private addDistrictAreas(view: CityMap): void {
+    const g = svgEl(document, "g", { class: "district-areas" });
+    g.append(...view.districts.map((d) => svgEl(document, "polygon", {
+      "data-district": String(d.id), points: pointsAttr(d.points), fill: "transparent",
+    })));
+    this.svg.querySelector("rect.land")!.after(g);
+  }
+
+  /**
    * Editor-only shapes to click junctions by, one per area of a pair of its
    * ways; under the labels, so these stay clickable. A junction of only
    * fixed pairs (see fixedJunction) has no choice of layers: not clickable.
    */
   private addJunctionAreas(view: CityMap): void {
-    const { runs, quays } = fringeLayout(view.fringes, view.roads().filter(isWater));
-    this.junctions = findJunctions(view.roads(), quays);
+    const { runs, quays } = fringeLayout(view.fringes, view.shores());
+    this.junctions = findJunctions(view.roads(), quays, view.islands);
     this.runs = runs;
     this.wet = wetPairs(this.junctions);
     const areas = this.junctions
@@ -461,9 +501,12 @@ export class Editor {
     el?.classList.add("selected");
   }
 
-  /** The object's main shape comes first of its shapes (see render.ts). */
+  /**
+   * The object's main shape comes first of its shapes (see render.ts); a
+   * district's comes after its click area (see addDistrictAreas).
+   */
   private mainShapeSelector(ref: ObjectRef): string {
-    return `[data-${ref.kind}="${ref.id}"]`;
+    return `${ref.kind === "district" ? "polygon.district" : ""}[data-${ref.kind}="${ref.id}"]`;
   }
 
   /** Editor-only circles at the control points of a selected object other than a landmark. */
@@ -559,7 +602,7 @@ export class Editor {
       const point = pointOnPath(run.line, projectOnPath(run.line, x, y));
       const d = Math.hypot(point[0] - x, point[1] - y);
       if (d >= bestDist) continue;
-      const line = roadSides(this.map.getRoad(run.water)!)[run.side];
+      const line = roadSides(this.map.shores().find((w) => w.id === run.water)!)[run.side];
       const pos = projectOnPath(line, ...point);
       best = { end: { water: run.water, side: run.side, pos }, point };
       bestDist = d;
@@ -573,8 +616,7 @@ export class Editor {
    */
   private fringeCourse(a: ShoreEnd, b: ShoreEnd, keepOrder: boolean, via?: [number, number][]):
     ReturnType<typeof fringeCourse> {
-    const waters = this.map.roads().filter(isWater);
-    const course = fringeCourse(a, b, this.runs, waters, keepOrder, via);
+    const course = fringeCourse(a, b, this.runs, this.map.shores(), keepOrder, via);
     return course && pathLength(course.line) >= MIN_STREET_LENGTH ? course : null;
   }
 
@@ -588,6 +630,10 @@ export class Editor {
   fringeClick(x: number, y: number): void {
     const hit = this.shorePointAt([x, y]);
     if (!hit) return;
+    if (this.fringeType === "quay" && this.islandTooSmall([[hit.end.water, hit.end.side]])) {
+      window.alert(ISLAND_QUAY_MESSAGE);
+      return;
+    }
     if (this.pending.length === 0) {
       this.pending = [hit.point];
       this.redraw();
@@ -596,10 +642,26 @@ export class Editor {
     const start = this.shorePointAt(this.pending[0]);
     const course = start && this.fringeCourse(start.end, hit.end, false);
     if (!course) return;
+    if (this.fringeType === "quay" && this.islandTooSmall(course.via)) {
+      window.alert(ISLAND_QUAY_MESSAGE);
+      return;
+    }
     this.saveUndo();
     this.map.addFringe(this.fringeType, course);
     this.pending = [];
     this.changed();
+  }
+
+  /**
+   * One of the shorelines ([id, side]) is of an island too small for a quay:
+   * no wider than 2 default street widths (see geometry.minWidth).
+   */
+  private islandTooSmall(shores: [number, number][]): boolean {
+    return shores.some(([id]) => {
+      const island = this.map.get("island", id);
+      return island !== undefined
+        && minWidth(roadOutline(island)) <= 2 * this.map.style.streetWidth;
+    });
   }
 
   /** Place a landmark of the current kind at (x, y). */
@@ -634,10 +696,10 @@ export class Editor {
   }
 
   /**
-   * Add a building, castle, square or basin of the current shape; one
-   * overlapping another of its kind is refused, except a basin: basins may
-   * overlap. A castle with bastions is made a polygon with its bastions (see
-   * geometry.bastionOutline).
+   * Add a building, castle, square, basin or island of the current shape;
+   * one overlapping another of its kind is refused, except a basin or island:
+   * they may overlap. A castle with bastions is made a polygon with its
+   * bastions (see geometry.bastionOutline).
    */
   private addShape(points: Point[]): void {
     const tool = this.currentTool;
@@ -659,6 +721,7 @@ export class Editor {
     if (tool === "building") this.map.addBuilding(shape, points);
     else if (tool === "castle") this.map.addCastle(castle.shape, castle.towers, castle.points);
     else if (tool === "square") this.map.addSquare(shape, points);
+    else if (tool === "island") this.map.addIsland(this.shapeKind, points);
     else this.map.addBasin(this.shapeKind, points);
     this.pending = [];
     this.changed();
@@ -708,7 +771,118 @@ export class Editor {
       this.finishDrawing();
       return;
     }
+    if (this.currentTool === "district") this.districtClick(x, y);
+    else this.curveClick(x, y);
+  }
+
+  // ---------- districts sharing borders ----------
+
+  /**
+   * Vertices of existing districts that a new district can share: those on
+   * an edge bordering no other district, so with land of no district beside
+   * them.
+   */
+  districtSnapVertices(): Point[] {
+    const out: Point[] = [];
+    for (const d of this.map.districts) {
+      const n = d.points.length;
+      d.points.forEach((p, i) => {
+        const outer = [(i + n - 1) % n, (i + 1) % n].some((j) => !this.sharedEdge(d, p, d.points[j]));
+        if (outer && !out.some((q) => samePoint(p, q))) out.push(p);
+      });
+    }
+    return out;
+  }
+
+  /**
+   * A vertex shared by districts is one: after district d's vertices moved
+   * from `old` to where they are now, those of other districts (but those
+   * of ids `except`, moved themselves) at the same places move with them.
+   */
+  private moveSharedVertices(d: District, old: Point[], except: number[] = []): void {
+    for (const e of this.map.districts) {
+      if (e === d || except.includes(e.id)) continue;
+      e.points = e.points.map((p): Point => {
+        const i = old.findIndex((q) => samePoint(p, q));
+        return i >= 0 ? [d.points[i][0], d.points[i][1]] : p;
+      });
+    }
+  }
+
+  /** Another district than d has an edge from p to q. */
+  private sharedEdge(d: District, p: Point, q: Point): boolean {
+    return this.map.districts.some((e) => e !== d && ringAdjacent(e.points, p, q));
+  }
+
+  /**
+   * Handle a click of the district tool, not closing the polygon. Within
+   * CLOSE_DISTANCE of a vertex the new district can share (see
+   * districtSnapVertices), the vertex is taken exactly; otherwise the click
+   * must be off all districts. Shared vertices of one district are taken
+   * only in their order: see districtStepAllowed.
+   */
+  private districtClick(x: number, y: number): void {
+    let best: Point | null = null;
+    for (const v of this.districtSnapVertices()) {
+      const d = Math.hypot(v[0] - x, v[1] - y);
+      if (d < CLOSE_DISTANCE && (!best || d < Math.hypot(best[0] - x, best[1] - y))) best = v;
+    }
+    if (best) {
+      if (this.pending.some((p) => samePoint(p, best!))) return;
+      const last = this.pending.at(-1);
+      if (last && !this.districtStepAllowed(last, best)) return;
+      this.pending.push([best[0], best[1]]);
+      this.redraw();
+      return;
+    }
+    if (this.map.districts.some((d) => pointInPolygon([x, y], d.points))) return;
     this.curveClick(x, y);
+  }
+
+  /**
+   * The new district's edge may run from vertex p to q: unless both are
+   * vertices of an existing district, where they must be next to each other
+   * along it, on an edge it shares with no other district. So of a district
+   * of vertices A B C D, A B C or D C B A can be shared, but not A C D.
+   */
+  private districtStepAllowed(p: Point, q: Point): boolean {
+    const both = this.map.districts.filter((d) => d.points.some((v) => samePoint(v, p))
+      && d.points.some((v) => samePoint(v, q)));
+    return both.length === 0
+      || both.some((d) => ringAdjacent(d.points, p, q) && !this.sharedEdge(d, p, q));
+  }
+
+  /** While a district is drawn: marks on the vertices it can share. */
+  private addSnapVertices(): void {
+    if (this.currentTool !== "district") return;
+    for (const [x, y] of this.districtSnapVertices()) {
+      this.svg.append(svgEl(document, "circle", {
+        class: "snap", cx: x, cy: y, r: HANDLE_RADIUS / this.zoom,
+      }));
+    }
+  }
+
+  // ---------- coordinate grid ----------
+
+  /** Show or hide the coordinate grid, and set its spacing (map px, above 0). */
+  setCoordinateGrid(shown: boolean, spacing = this.coordinateSpacing): void {
+    this.coordinateGrid = shown;
+    this.coordinateSpacing = spacing;
+    this.redraw();
+  }
+
+  /**
+   * View > Coordinate grid: thin grey lines every coordinateSpacing map px,
+   * over the whole map, in the editor only.
+   */
+  private addCoordinateGrid(): void {
+    const step = this.coordinateSpacing;
+    if (!this.coordinateGrid || !(step > 0)) return;
+    const { width, height } = this.map;
+    const lines: string[] = [];
+    for (let x = step; x < width; x += step) lines.push(`M${x} 0V${height}`);
+    for (let y = step; y < height; y += step) lines.push(`M0 ${y}H${width}`);
+    this.svg.append(svgEl(document, "path", { class: "coordinate-grid", d: lines.join("") }));
   }
 
   /**
@@ -732,6 +906,7 @@ export class Editor {
       return;
     } else if (tool === "park" || tool === "district" || tool === "grid") {
       if (pts.length < 3) return;
+      if (tool === "district" && !this.districtStepAllowed(pts[pts.length - 1], pts[0])) return;
       this.saveUndo();
       if (tool === "park") this.map.addPark(pts);
       else if (tool === "district") this.map.addDistrict(pts);
@@ -927,8 +1102,8 @@ export class Editor {
     }
     if (ref.kind === "fringe") {
       const f = this.map.get("fringe", ref.id)!;
-      const waters = this.map.roads().filter(isWater);
-      return [shorePoint(f.from, waters), shorePoint(f.to, waters)];
+      const shores = this.map.shores();
+      return [shorePoint(f.from, shores), shorePoint(f.to, shores)];
     }
     if (ref.kind === "street") {
       const s = this.map.get("street", ref.id)!;
@@ -1019,19 +1194,23 @@ export class Editor {
         : area.points.map(([x, y], i): Point =>
           whole || i === index ? [x + dx, y + dy] : [x, y]);
       if (!points || !this.mayMove(ref, points)) return false;
+      const old = area.points;
       area.points = points;
+      if (ref.kind === "district") this.moveSharedVertices(area as District, old);
     }
     this.changed();
     return true;
   }
 
   /**
-   * Unless the object is a building, castle, square or basin that would not
-   * fit its shape, or a building, castle or square that would overlap another
-   * of its kind, at these points.
+   * Unless the object is a building, castle, square, basin or island that
+   * would not fit its shape, or a building, castle or square that would
+   * overlap another of its kind, at these points.
    */
   private mayMove(ref: ObjectRef, points: Point[]): boolean {
-    if (ref.kind === "basin") return shapeFits(this.map.get("basin", ref.id)!.shape, points);
+    if (ref.kind === "basin" || ref.kind === "island") {
+      return shapeFits(this.map.get(ref.kind, ref.id)!.shape, points);
+    }
     if (ref.kind !== "building" && ref.kind !== "castle" && ref.kind !== "square") return true;
     const obj = this.map.get(ref.kind, ref.id)!;
     if (!shapeFits(obj.shape, points)) return false;
@@ -1078,7 +1257,9 @@ export class Editor {
       const area = this.map.get(ref.kind, ref.id)!;
       const turned = area.points.map(turn);
       if (!this.mayMove(ref, turned)) return false;
+      const old = area.points;
       area.points = turned;
+      if (ref.kind === "district") this.moveSharedVertices(area as District, old);
       [area.labelDx, area.labelDy] = rotatePoint([area.labelDx, area.labelDy], [0, 0], angle);
     }
     this.changed();
@@ -1100,8 +1281,8 @@ export class Editor {
       s.labelPos = projectOnStreet(s, x, y);
     } else if (ref.kind === "fringe") {
       const f = this.map.get("fringe", ref.id)!;
-      const waters = this.map.roads().filter(isWater);
-      const line = fringeLabelLine(f, fringeShores(f, this.runs, waters), waters);
+      const shores = this.map.shores();
+      const line = fringeLabelLine(f, fringeShores(f, this.runs, shores), shores);
       f.labelPos = projectOnPath(line, x, y);
     } else if (ref.kind === "landmark") {
       const l = this.map.get("landmark", ref.id)!;
@@ -1337,13 +1518,16 @@ export class Editor {
         return false;
       }
     }
+    const movedDistricts = refs.filter((r) => r.kind === "district").map((r) => r.id);
     for (const ref of refs) {
       const obj = this.map.get(ref.kind, ref.id)!;
       if ("x" in obj) {
         obj.x += dx;
         obj.y += dy;
       } else if ("points" in obj) {
+        const old = obj.points;
         obj.points = shift(obj.points);
+        if (ref.kind === "district") this.moveSharedVertices(obj as District, old, movedDistricts);
       }
       if (ref.kind === "grid") this.fitGrid(obj as Grid);
     }
@@ -1446,8 +1630,8 @@ export class Editor {
   private mergedCourse(refs: ObjectRef[]): ReturnType<Editor["fringeCourse"]> {
     const fringes = refs.map((r) => this.map.get("fringe", r.id)!);
     const via = fringes.flatMap((f) => f.via);
-    const waters = this.map.roads().filter(isWater);
-    const ends = fringes.flatMap((f) => [f.from, f.to]).map((e) => shorePoint(e, waters));
+    const shores = this.map.shores();
+    const ends = fringes.flatMap((f) => [f.from, f.to]).map((e) => shorePoint(e, shores));
     let best: ReturnType<Editor["fringeCourse"]> = null;
     for (const a of fringes) {
       for (const b of fringes) {

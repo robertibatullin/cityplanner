@@ -202,6 +202,12 @@ export class App {
           label: hidden ? "Show districts" : "Hide districts",
           action: () => this.workspace.classList.toggle("hide-districts", !hidden),
         },
+        { label: "District opacity…", action: () => void this.askDistrictOpacity() },
+        {
+          label: "Coordinate grid", checked: ed.coordinateGrid,
+          action: () => ed.setCoordinateGrid(!ed.coordinateGrid),
+        },
+        { label: "Coordinate grid spacing…", action: () => void this.askGridSpacing() },
       ];
     }
     return [
@@ -249,6 +255,10 @@ export class App {
       },
       { label: "Sea", ...tool("sea") },
       {
+        label: "Island", checked: ed.tool === "island",
+        submenu: this.shapeItems("island"),
+      },
+      {
         label: "Shoreline fringe", shortcut: "F", checked: ed.tool === "fringe",
         submenu: this.fringeItems(),
       },
@@ -284,10 +294,10 @@ export class App {
       item("Irregular", "irregular")];
   }
 
-  /** Choices of the building, square or basin tool: one per shape. */
-  private shapeItems(t: "building" | "square" | "basin"): MenuItem[] {
+  /** Choices of the building, square, basin or island tool: one per shape. */
+  private shapeItems(t: "building" | "square" | "basin" | "island"): MenuItem[] {
     const ed = this.editor;
-    const shapes: readonly BasinShape[] = t === "basin" ? BASIN_SHAPES : SHAPE_KINDS;
+    const shapes: readonly BasinShape[] = t === "basin" || t === "island" ? BASIN_SHAPES : SHAPE_KINDS;
     return shapes.map((shape) => ({
       label: SHAPE_NAMES[shape],
       checked: ed.tool === t && ed.shapeKind === shape,
@@ -392,9 +402,11 @@ export class App {
       case "building":
       case "castle":
       case "square":
-      case "basin": {
-        const name = { building: "Building", castle: "Castle", square: "Square", basin: "Basin" }[
-          ed.tool];
+      case "basin":
+      case "island": {
+        const name = {
+          building: "Building", castle: "Castle", square: "Square", basin: "Basin", island: "Island",
+        }[ed.tool];
         const towers = ed.tool === "castle" ? `, ${TOWER_NAMES[ed.castleTowers]}` : "";
         const what = `${name} (${SHAPE_NAMES[ed.shapeKind]}${towers})`;
         if (ed.shapeKind !== "polygon" && ed.shapeKind !== "curved") {
@@ -406,7 +418,10 @@ export class App {
         const what = ed.tool === "park" ? "Park" : ed.tool === "district" ? "District"
           : ed.gridType === "rectangular" ? "Rectangular grid"
             : ed.gridType === "radial" ? "Radial grid" : "Irregular grid";
-        return drawing ? `${what}: click vertices` + finish : `${what}: click first vertex`;
+        // A district can share the marked vertices of others, and has none inside them.
+        const shared = ed.tool === "district" ? " (marked: shared; none inside districts)" : "";
+        return drawing ? `${what}: click vertices${shared}` + finish
+          : `${what}: click first vertex${shared}`;
       }
     }
   }
@@ -499,6 +514,28 @@ export class App {
         ...style, fontSize: Number(values[0]), streetWidth: Number(values[1]),
       });
     }
+  }
+
+  // ---------- View menu dialogs ----------
+
+  /** The opacity of all districts' fills, in %: kept in the map. */
+  private async askDistrictOpacity(): Promise<void> {
+    const style = this.editor.map.style;
+    const values = await showForm("District opacity", [
+      {
+        label: "Opacity (%)", type: "number", value: Math.round(style.districtOpacity * 100),
+        min: 0, max: 100,
+      },
+    ]);
+    if (values) this.editor.setStyle({ ...style, districtOpacity: Number(values[0]) / 100 });
+  }
+
+  /** The spacing of the coordinate grid, which is then shown. */
+  private async askGridSpacing(): Promise<void> {
+    const values = await showForm("Coordinate grid", [
+      { label: "Spacing (px)", type: "number", value: this.editor.coordinateSpacing, min: 5, max: 1000 },
+    ]);
+    if (values) this.editor.setCoordinateGrid(true, Number(values[0]));
   }
 
   // ---------- files ----------

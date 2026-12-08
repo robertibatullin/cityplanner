@@ -26,6 +26,8 @@ export interface MapStyle {
   fontSize: number;
   /** Width of new streets, px. */
   streetWidth: number;
+  /** Opacity of district fills, 0 to 1: districts lie over the whole map but its labels. */
+  districtOpacity: number;
 }
 
 export const DEFAULT_STYLE: MapStyle = {
@@ -45,6 +47,7 @@ export const DEFAULT_STYLE: MapStyle = {
   beachStroke: "#e3ac1c",
   fontSize: 12,
   streetWidth: 20,
+  districtOpacity: 0.1,
 };
 
 export const STREET_STROKE_WIDTH = 1.5;

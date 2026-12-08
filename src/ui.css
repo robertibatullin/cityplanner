@@ -66,6 +66,7 @@ body {
 .workspace polygon.square.selected,
 .workspace polygon.basin.selected,
 .workspace polygon.sea.selected,
+.workspace polygon.island.selected,
 .workspace polygon.grid.selected {
   stroke: #1a5fb4;
   stroke-width: 3px;
@@ -168,8 +169,34 @@ body {
   pointer-events: all;
 }
 
+/*
+ * Districts lie over the map: clicks pass through their fills to what lies
+ * under them, down to the editor's click areas of districts, right over the land.
+ */
+.workspace polygon.district {
+  pointer-events: stroke;
+}
+
+/* Vertices of districts a new district can share, while one is drawn. */
+.workspace .snap {
+  fill: #fff;
+  stroke: #cc3333;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+/* View > Coordinate grid: over the whole map. */
+.workspace .coordinate-grid {
+  stroke: #808080;
+  stroke-width: 0.5;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
 /* View > Hide districts. */
 .workspace.hide-districts g.districts,
+.workspace.hide-districts g.district-areas,
 .workspace.hide-districts text.label[data-district] {
   display: none;
 }

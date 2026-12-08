@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeContextMenu } from "../src/contextMenu";
-import { Editor, PASTE_OFFSET } from "../src/editor";
+import { Editor, ISLAND_QUAY_MESSAGE, PASTE_OFFSET } from "../src/editor";
 import { findJunctions, fringeShores, shoreRuns } from "../src/geometry";
 import { CityMap, isWater, LANDMARK_LABEL_RANGE, type ObjectRef, type ShoreEnd, upperStreet } from "../src/model";
 import { DEFAULT_STYLE, DISTRICT_COLORS } from "../src/style";
@@ -659,11 +659,11 @@ describe("Landmark", () => {
 });
 
 describe("Park and district", () => {
-  function drawSquare(): void {
-    editor.polygonClick(0, 0);
-    editor.polygonClick(100, 0);
-    editor.polygonClick(100, 100);
-    editor.polygonClick(0, 100);
+  function drawSquare([x, y]: [number, number] = [0, 0]): void {
+    editor.polygonClick(x, y);
+    editor.polygonClick(x + 100, y);
+    editor.polygonClick(x + 100, y + 100);
+    editor.polygonClick(x, y + 100);
   }
 
   it("are drawn vertex by vertex and closed at the first vertex", () => {
@@ -690,17 +690,22 @@ describe("Park and district", () => {
     expect(editor.map.districts[0].points).toHaveLength(3);
   });
 
-  it("are layered under the streets, districts under parks", () => {
+  it("parks lie under the streets, districts over all but labels, see-through", () => {
     editor.tool = "park";
     drawSquare();
     editor.finishDrawing();
     editor.tool = "district";
-    drawSquare();
+    drawSquare([300, 300]);
     editor.finishDrawing();
     const layers = Array.from(host.querySelector("svg")!.children)
       .map((el) => el.getAttribute("class"));
-    expect(layers.indexOf("districts")).toBeLessThan(layers.indexOf("parks"));
     expect(layers.indexOf("parks")).toBeLessThan(layers.indexOf("fills"));
+    expect(layers.indexOf("landmarks")).toBeLessThan(layers.indexOf("districts"));
+    expect(layers.indexOf("districts")).toBe(layers.indexOf("labels") - 1);
+    const district = host.querySelector("polygon.district")!;
+    expect(district.getAttribute("fill-opacity")).toBe("0.1");
+    editor.setStyle({ ...editor.map.style, districtOpacity: 0.25 });
+    expect(host.querySelector("polygon.district")!.getAttribute("fill-opacity")).toBe("0.25");
   });
 
   it("are reshaped by a vertex and moved by the centre, label included", () => {
@@ -751,6 +756,112 @@ describe("Park and district", () => {
     const label = host.querySelector('text.label[data-district="1"]')!;
     expect(Number(label.getAttribute("font-size"))).toBeGreaterThan(editor.map.style.fontSize);
     expect(label.hasAttribute("letter-spacing")).toBe(true);
+  });
+
+  /** District 1: the square (0, 0) to (100, 100); district 2 shares its right edge. */
+  function drawNeighbours(): void {
+    editor.tool = "district";
+    drawSquare();
+    editor.finishDrawing();
+    editor.polygonClick(103, 2); // takes (100, 0) exactly
+    editor.polygonClick(98, 103); // (100, 100): next to it along district 1
+    editor.polygonClick(200, 100);
+    editor.polygonClick(200, 0);
+    editor.polygonClick(101, 1); // closes
+  }
+
+  it("a new district shares marked vertices of others, taken exactly", () => {
+    drawNeighbours();
+    expect(editor.map.districts[1].points).toEqual([[100, 0], [100, 100], [200, 100], [200, 0]]);
+    // All vertices are on an edge bordering no district.
+    expect(editor.districtSnapVertices()).toHaveLength(6);
+    expect(host.querySelectorAll("circle.snap")).toHaveLength(6);
+    editor.tool = "select";
+    expect(host.querySelectorAll("circle.snap")).toHaveLength(0);
+  });
+
+  it("a new district takes shared vertices only in their order, and none inside districts", () => {
+    editor.tool = "district";
+    drawSquare();
+    editor.finishDrawing();
+    editor.polygonClick(50, 50); // inside district 1
+    expect(editor.pending).toEqual([]);
+    editor.polygonClick(0, 100);
+    editor.polygonClick(100, 0); // skips (100, 100), or (0, 0): refused
+    expect(editor.pending).toEqual([[0, 100]]);
+    editor.polygonClick(100, 100); // next along it
+    expect(editor.pending).toEqual([[0, 100], [100, 100]]);
+  });
+
+  it("a new district does not take an edge two districts share already", () => {
+    drawNeighbours();
+    expect(editor.map.districts).toHaveLength(2);
+    editor.polygonClick(100, 0);
+    editor.polygonClick(100, 100);
+    expect(editor.pending).toEqual([[100, 0]]);
+  });
+
+  it("is selected by a click inside it where no other object lies; its label, to rename", () => {
+    editor.tool = "district";
+    drawSquare();
+    editor.finishDrawing();
+    editor.tool = "select";
+    // Its click area lies right over the land, under all else.
+    const area = host.querySelector('g.district-areas polygon[data-district="1"]')!;
+    expect(host.querySelector("svg")!.children[1]).toBe(area.parentElement);
+    area.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    expect(editor.selection).toEqual({ kind: "district", id: 1 });
+    expect(host.querySelector("polygon.district")!.classList.contains("selected")).toBe(true);
+    host.querySelector('text.label[data-district="1"]')!
+      .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    expect(editor.selection).toEqual({ kind: "label", of: "district", id: 1 });
+    expect(document.querySelector("input.name-editor")).not.toBeNull();
+  });
+
+  it("moves a shared vertex in all districts having it, by a vertex, the centre or rotation", () => {
+    drawNeighbours();
+    const [d1, d2] = editor.map.districts;
+    editor.tool = "select";
+    editor.moveControlPoint({ kind: "district", id: 1 }, 1, [100, 0], [110, -10]); // (100, 0)
+    expect(d1.points[1]).toEqual([110, -10]);
+    expect(d2.points[0]).toEqual([110, -10]);
+    editor.moveControlPoint({ kind: "district", id: 2 }, 4, [0, 0], [5, 0]); // whole district 2
+    expect(d1.points.slice(1, 3)).toEqual([[115, -10], [105, 100]]);
+    editor.rotateControlPoint({ kind: "district", id: 1 }, 0, [0, 0], [10, 0]);
+    expect(d2.points[0]).toEqual(d1.points[1]);
+    expect(d2.points[1]).toEqual(d1.points[2]);
+    // Moved together in a group, both move once.
+    editor.moveGroup([{ kind: "district", id: 1 }, { kind: "district", id: 2 }], [0, 0], [1, 2]);
+    expect(d2.points[0]).toEqual(d1.points[1]);
+    expect(d2.points[2]).toEqual([206, 102]);
+  });
+
+  it("an interior vertex of districts all round it is not marked", () => {
+    editor.map.addDistrict([[0, 0], [100, 0], [100, 100], [0, 100]]);
+    editor.map.addDistrict([[100, 0], [200, 0], [200, 100], [100, 100]]);
+    editor.map.addDistrict([[0, 100], [100, 100], [100, 200], [0, 200]]);
+    editor.map.addDistrict([[100, 100], [200, 100], [200, 200], [100, 200]]);
+    editor.tool = "district";
+    const marked = editor.districtSnapVertices();
+    expect(marked).toHaveLength(8);
+    expect(marked).not.toContainEqual([100, 100]);
+  });
+});
+
+describe("Coordinate grid", () => {
+  it("is drawn over the map at its spacing, in the editor only", () => {
+    expect(host.querySelector(".coordinate-grid")).toBeNull();
+    editor.setCoordinateGrid(true, 100);
+    const grid = host.querySelector(".coordinate-grid")!;
+    expect(host.querySelector("svg")!.lastElementChild).toBe(grid);
+    const lines = grid.getAttribute("d")!.split("M").filter((s) => s !== "");
+    // A 1200 x 800 map: 11 vertical and 7 horizontal lines.
+    expect(lines).toHaveLength(18);
+    expect(lines[0]).toBe("100 0V800");
+    expect(serializeMap(editor.map)).not.toContain("coordinate-grid");
+    editor.setCoordinateGrid(false);
+    expect(host.querySelector(".coordinate-grid")).toBeNull();
   });
 });
 
@@ -1699,5 +1810,58 @@ describe("Shoreline fringes", () => {
     expect(editor.canCopy).toBe(false);
     editor.deleteSelected();
     expect(editor.map.fringes).toEqual([]);
+  });
+});
+
+describe("Island", () => {
+  beforeEach(() => {
+    editor.map.addBasin("rectangle", [[0, 0], [600, 0], [600, 400], [0, 400]]);
+    editor.tool = "island";
+    editor.shapeKind = "rectangle";
+  });
+
+  it("is drawn on water as a basin is, numbered with streets, and deleted with its fringes", () => {
+    editor.boxClick(100, 100);
+    editor.boxClick(200, 200);
+    expect(editor.map.islands[0]).toMatchObject({
+      id: 2, name: "Island #1", shape: "rectangle", points: [[100, 100], [200, 100], [200, 200], [100, 200]],
+    });
+    editor.tool = "fringe";
+    editor.fringeType = "beach";
+    editor.fringeClick(150, 97);
+    editor.fringeClick(203, 150);
+    expect(editor.map.fringes[0].via).toEqual([[2, 0]]);
+    editor.tool = "select";
+    editor.select({ kind: "island", id: 2 });
+    expect(host.querySelectorAll("circle.handle")).toHaveLength(5);
+    editor.deleteSelected();
+    expect([editor.map.islands, editor.map.fringes]).toEqual([[], []]);
+  });
+
+  it("takes a quay only if wider than 2 default street widths", () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    editor.boxClick(100, 100);
+    editor.boxClick(140, 200); // 40 wide: 2 street widths
+    editor.tool = "fringe";
+    editor.fringeClick(120, 97);
+    expect(alert).toHaveBeenCalledWith(ISLAND_QUAY_MESSAGE);
+    expect(editor.pending).toEqual([]);
+    editor.fringeType = "beach";
+    editor.fringeClick(120, 97);
+    expect(editor.pending).toHaveLength(1);
+  });
+
+  it("makes streets crossing on it meet as on land: a crossing, not a bridge", () => {
+    editor.boxClick(100, 100);
+    editor.boxClick(300, 300);
+    editor.tool = "street";
+    editor.streetClick(-50, 200);
+    editor.streetClick(650, 200);
+    editor.streetClick(200, -50);
+    editor.streetClick(200, 450);
+    // Their junction is of them only, not of the water too.
+    const [a, b] = editor.map.streets;
+    expect(host.querySelector(`.junction[data-ways="${a.id} ${b.id}"]`)).not.toBeNull();
+    expect(host.querySelector(`.junction[data-ways="1 ${a.id} ${b.id}"]`)).toBeNull();
   });
 });

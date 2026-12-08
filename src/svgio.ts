@@ -6,8 +6,7 @@ import {
   CASTLE_TOWERS, type CastleShape, type CastleTowers, CityMap,
   DEFAULT_MAP_HEIGHT,
   DEFAULT_MAP_WIDTH, type District, type Fringe, FRINGE_TYPES, type FringeType, type Grid,
-  GRID_TYPES, type GridType, innerIndexes, isBoxShape,
-  isWater, LANDMARK_KINDS, type Landmark, type LandmarkKind, type Park, type Sea, SHAPE_KINDS,
+  GRID_TYPES, type GridType, innerIndexes, isBoxShape, type Island, LANDMARK_KINDS, type Landmark, type LandmarkKind, type Park, type Sea, SHAPE_KINDS,
   type ShapeKind, type ShoreEnd, type Square, STREET_TYPES, type Street, type StreetType,
 } from "./model";
 import { renderMap, styleAttr, SVG_NS } from "./render";
@@ -62,6 +61,7 @@ export function parseMap(text: string): CityMap {
   map.basins = all("polygon.basin").map(parseBasin).sort((a, b) => a.id - b.id);
   map.seas = all("polygon.sea").map(parseSea).sort((a, b) => a.id - b.id);
   for (const sea of map.seas) fitSea(sea, map.width, map.height);
+  map.islands = all("polygon.island").map(parseIsland).sort((a, b) => a.id - b.id);
   map.fringes = all("g.fringe").map(parseFringe).sort((a, b) => a.id - b.id);
   // Fringes of older files are numbered apart from streets: number them on after them.
   const roadIds = new Set(map.roads().map((r) => r.id));
@@ -71,7 +71,7 @@ export function parseMap(text: string): CityMap {
       f.id = first + i;
     });
   }
-  const waters = map.roads().filter(isWater);
+  const waters = map.shores();
   for (const f of map.fringes) {
     for (const [attr, end] of [["data-from", f.from], ["data-to", f.to]] as const) {
       const water = waters.find((w) => w.id === end.water);
@@ -277,6 +277,10 @@ function parseBasin(el: Element): Basin {
     ...parseShaped<BasinShape>(el, "basin", BASIN_SHAPES), type: "basin",
     over: parseIds(el, "data-over"),
   };
+}
+
+function parseIsland(el: Element): Island {
+  return { ...parseShaped<BasinShape>(el, "island", BASIN_SHAPES), type: "island" };
 }
 
 /** A sea's corners are found from the canvas size once the map is read. */
