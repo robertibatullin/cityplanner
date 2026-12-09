@@ -39,7 +39,9 @@ Dependencies run one way: `app` → `editor` → `render`/`svgio` → `labels` �
 - Straight: 2 points.
 - Polyline: no controls.
 - Curved: all inner points are controls.
-- Merged: a mix (`joinLines`).
+- Merged: a mix (`joinLines`). Each line runs on along its end tangent to where the tangents meet, the corner rounded by a circular arc of 1.5 widths (railways 10), shrunk to fit; straight if the tangents do not meet ahead of both ends.
+
+Split (in the menu of a polyline or curve) cuts the line at once into all its pieces (`splitLine`): its straight segments and its Beziers, each a curve of one control, keeping its shape. Ctrl+drag of a line's end or centre keeps it in line (`Editor.moveAlong`).
 
 A waterway (type `water`) has the same four shapes: the waterway tool draws as the street tool of its `waterwayShape` (`Editor.shapeTool`), and the street drawn is made a waterway (`CityMap.asWaterway`: named "Waterway #n", numbered apart from streets and from waterway grids). A ring is different: its points are the corners of a box, and its line is the ellipse inscribed in it. A street's band is cut into convex pieces, one per segment of its centre line. Overlaps, hidden side lines and junctions are all found by convex polygon clipping of these pieces.
 

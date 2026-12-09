@@ -4,14 +4,14 @@
 
 # TODOs
 
-## Waterways renaming
+## Moving along the street
 
-For consistency, rename "River" and "Canal" into "Curved" and "Straight" (as for streets). Add 2 more types, "Polyline" and "Ring", exactly mirroring respective street types and reusing the same code as much as possible.
+I want to be able to keep the straight street/waterway direction while dragging endpoints. On Ctrl+left drag of any handle (endpoint or midpoint), the movement should be confined along the line's direction.
 
-## Waterway grids
+## Split polylines/curves
 
-Add a new object, Waterway grid, being an exact counterpart of Street grid and reusing the same code as much as possible.
+I want to be able to split polylines and multi-segment curves by their control points, keeping shapes of each segment.
 
-## Meandering (?)
+## Merger is not working as expected
 
-Add a new type of a street/waterway grid (same geometry for both): randomly meandering curved lines, filling the outlined contour. Invent a proper name for it. Context menu parameters are: number of streets/waterways, meandering amplitude (?), meandering wavelength (?), street/waterway max width. For waterways, it should model a river delta or a flood plain; for streets, a labyrinth of trails. Intersections and curving off the outlined contour are fully acceptable.
+The instruction about merge was, that merging lines with distant endpoints should be connected by a smooth curve. Instead, they are connected by a straight line.

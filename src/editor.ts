@@ -11,7 +11,7 @@ import {
   pointOnPath, projectOnPath, projectOnStreet, resizeBox, roadOutline, roadSides,
   rotatePoint, seaOutline, stationEnds, nearestShoreEnd, shoreRuns,
   lawnOutline, shapeBox, shapeFits, shapeOutline, sharedAreas, type ShoreRun, shorePoint,
-  streetCenter, wetPairs, joinLines, labelFontSize, streetPath,
+  streetCenter, wetPairs, joinLines, splitLine, turnRadius, labelFontSize, streetPath,
 } from "./geometry";
 import { labelLength } from "./labels";
 import {
@@ -182,10 +182,15 @@ function samePoint(p: Point, q: Point): boolean {
   return Math.hypot(p[0] - q[0], p[1] - q[1]) < SAME_POINT;
 }
 
-/** Some point of the line comes closer than MIN_STREET_LENGTH to the next one. */
-function tooShort(points: Point[]): boolean {
-  return points.slice(1).some(([x, y], i) =>
-    Math.hypot(x - points[i][0], y - points[i][1]) < MIN_STREET_LENGTH);
+/**
+ * Point `index` of the line comes closer than MIN_STREET_LENGTH to a point
+ * next to it. Other points may lie closer: a piece of a split curve may
+ * have them so (see geometry.splitLine).
+ */
+function tooShort(points: Point[], index: number): boolean {
+  const [x, y] = points[index];
+  return [points[index - 1], points[index + 1]].some((q) =>
+    q !== undefined && Math.hypot(x - q[0], y - q[1]) < MIN_STREET_LENGTH);
 }
 
 /** p and q are vertices next to each other along the closed polygon. */
@@ -1108,6 +1113,28 @@ export class Editor {
   }
 
   /**
+   * Ctrl+drag of an end or the centre of a street, railway or waterway: a
+   * drag step that keeps it in line, moving the point only along the line's
+   * direction there: an end along its segment, the centre along the line
+   * from the first point to the last. Not snapped to the coordinate grid.
+   * Null for other points and objects.
+   */
+  private moveAlong(ref: ObjectRef, index: number): Drag["move"] | null {
+    if (ref.kind !== "street") return null;
+    const s = this.map.get("street", ref.id)!;
+    const n = s.points.length;
+    if (s.ring || (index > 0 && index < n - 1 && index !== n)) return null;
+    const [a, b] = index === 0 ? [s.points[1], s.points[0]]
+      : index === n - 1 ? [s.points[n - 2], s.points[n - 1]] : [s.points[0], s.points[n - 1]];
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const [ux, uy] = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+    return (from, to) => {
+      const k = (to[0] - from[0]) * ux + (to[1] - from[1]) * uy;
+      return this.moveControlPoint(ref, index, from, [from[0] + k * ux, from[1] + k * uy]);
+    };
+  }
+
+  /**
    * An arrow key pressed: move the control point under the mouse, of the
    * selected object, a step in the direction (dx, dy, each -1, 0 or 1): one
    * cell of the coordinate grid if it is shown, else 1 map px; so steps back
@@ -1261,7 +1288,8 @@ export class Editor {
    * Select mode: the left button selects, drags a control point to move it,
    * drags a name to move it, drags an object of a group to move the group,
    * drags over empty canvas to select a group by a box; the right button drags
-   * a control point to rotate.
+   * a control point to rotate. Ctrl+drag of a way's end or centre keeps it in
+   * line (see moveAlong).
    */
   private onMouseDown(e: MouseEvent): void {
     if (this.currentTool !== "select") return;
@@ -1275,7 +1303,8 @@ export class Editor {
     if (e.button !== 0) return;
     const target = e.target instanceof Element ? e.target : null;
     if (handle) {
-      this.startDrag(e, this.snappedMove(handle.ref, handle.index));
+      const along = e.ctrlKey ? this.moveAlong(handle.ref, handle.index) : null;
+      this.startDrag(e, along ?? this.snappedMove(handle.ref, handle.index));
       return;
     }
     const junction = this.junctionAt(target);
@@ -1466,7 +1495,7 @@ export class Editor {
       }
       const points = s.points.map(([x, y], i): Point =>
         whole || i === index ? [x + dx, y + dy] : [x, y]);
-      if (tooShort(points)) return false;
+      if (!whole && tooShort(points, index)) return false;
       s.points = points;
     } else if (ref.kind === "station") {
       const s = this.map.get("station", ref.id)!;
@@ -1479,7 +1508,7 @@ export class Editor {
       } else {
         const [r, k] = this.stationPoint(s, index);
         const points = r.points.map(([x, y], i): Point => (i === k ? [x + dx, y + dy] : [x, y]));
-        if (tooShort(points)) return false;
+        if (tooShort(points, k)) return false;
         r.points = points;
       }
     } else if (ref.kind === "landmark") {
@@ -2015,7 +2044,7 @@ export class Editor {
   private fitStation(s: Station, corners: Point[]): boolean {
     const railways = this.stationRailways(s);
     const ends = stationEnds(corners, s.sides, railways.length / s.sides);
-    if (railways.some((r, i) => tooShort([ends[i].at, r.points[1]]))) return false;
+    if (railways.some((r, i) => tooShort([ends[i].at, r.points[1]], 0))) return false;
     s.points = corners;
     railways.forEach((r, i) => {
       r.points = [ends[i].at, ...r.points.slice(1)];
@@ -2171,7 +2200,8 @@ export class Editor {
     }
     if (networked.length === 1) {
       const attached = this.map.getStreet(networked[0].id)!.points[0];
-      const { points } = joinLines(refs.map((r) => this.map.getStreet(r.id)!), MIN_STREET_LENGTH);
+      const railways = refs.map((r) => this.map.getStreet(r.id)!);
+      const { points } = joinLines(railways, MIN_STREET_LENGTH, turnRadius(railways[0]));
       if (!samePoint(points[0], attached) && !samePoint(points.at(-1)!, attached)) {
         return "A railway of a railway network stays attached to its station: "
           + "merge other railways to its free end.";
@@ -2204,8 +2234,8 @@ export class Editor {
     const shores = this.fringesAlong(ways.filter(isWater).map((w) => w.id));
     this.saveUndo();
     if (course) Object.assign(kept, { from: course.from, to: course.to, via: course.via });
-    else Object.assign(kept, joinLines(ways as Street[], MIN_STREET_LENGTH));
-    shores.moveTo(kept as Street);
+    else Object.assign(kept, joinLines(ways as Street[], MIN_STREET_LENGTH, turnRadius(kept as Street)));
+    shores.moveTo([kept as Street]);
     if (station && attached) {
       station.railways[station.railways.indexOf(networked.id)] = kept.id;
       const s = kept as Street;
@@ -2232,34 +2262,67 @@ export class Editor {
   }
 
   /**
-   * Keeping the quays and beaches along the waterways of these ids (ends on
-   * them, or running along them) in place while those are merged into one:
-   * their ends and shorelines are noted now as points of the map. Then
-   * `moveTo` puts them on the merged waterway, at the nearest points of its
-   * shorelines, before the others are deleted; once they are, `relay` lays
-   * out their courses anew. One that finds no course keeps its ends.
+   * Split the street, railway or waterway into its pieces (see
+   * geometry.splitLine), each a way of its own, of its name, type and width;
+   * the first keeps its id. Each piece passes over all it passed over, and
+   * under all that passed over it. Quays and beaches along a waterway stay
+   * in place, on the pieces.
    */
-  private fringesAlong(ids: number[]): { moveTo: (w: Street) => void; relay: () => void } {
-    const merged = new Set(ids);
+  split(s: Street): void {
+    const pieces = splitLine(s);
+    if (pieces.length < 2) return;
+    const shores = this.fringesAlong(isWater(s) ? [s.id] : []);
+    this.saveUndo();
+    const parts = [s, ...pieces.slice(1).map(() => this.map.addCopy("street", s))];
+    parts.forEach((p, i) => Object.assign(p, pieces[i], { labels: [0.5], over: s.over.slice() }));
+    const ids = parts.map((p) => p.id);
+    for (const w of [...this.map.roads(), ...this.map.fringes]) {
+      if (w.over.includes(s.id)) w.over = [...new Set([...w.over, ...ids])];
+    }
+    shores.moveTo(parts);
+    shores.relay();
+    this.selection = { kind: "street", id: s.id };
+    this.changed();
+  }
+
+  /**
+   * Keeping the quays and beaches along the waterways of these ids (ends on
+   * them, or running along them) in place while those are merged into one,
+   * or one is split into several: their ends and shorelines are noted now as
+   * points of the map. Then `moveTo` puts them on the new waterways, at the
+   * nearest points of their shorelines (a shoreline run along becomes all
+   * those it lies on), before the old ones are deleted; once they are,
+   * `relay` lays out their courses anew. One that finds no course keeps its
+   * ends.
+   */
+  private fringesAlong(ids: number[]): { moveTo: (ws: Street[]) => void; relay: () => void } {
+    const old = new Set(ids);
     const shores = this.map.shores();
     const side = (w: number, s: number) => roadSides(shores.find((o) => o.id === w)!)[s];
     const noted = this.map.fringes
-      .filter((f) => [f.from.water, f.to.water, ...f.via.map(([w]) => w)].some((w) => merged.has(w)))
+      .filter((f) => [f.from.water, f.to.water, ...f.via.map(([w]) => w)].some((w) => old.has(w)))
       .map((f) => ({
         f,
         from: shorePoint(f.from, shores),
         to: shorePoint(f.to, shores),
-        // A point of each shoreline it runs along: the middle of it.
-        via: f.via.map(([w, s]) => (merged.has(w) ? pointOnPath(side(w, s), 0.5) : null)),
+        // The points of each shoreline it runs along.
+        via: f.via.map(([w, s]) => (old.has(w) ? side(w, s) : null)),
       }));
     return {
-      moveTo: (w) => {
+      moveTo: (ws) => {
+        // The shoreline end of the new waterways nearest p.
+        const nearest = (p: Point): ShoreEnd => ws.map((w) => nearestShoreEnd(w, p))
+          .map((end) => {
+            const [x, y] = shorePoint(end, ws);
+            return { end, d: Math.hypot(x - p[0], y - p[1]) };
+          })
+          .reduce((a, b) => (b.d < a.d ? b : a)).end;
         for (const { f, from, to, via } of noted) {
-          if (merged.has(f.from.water)) f.from = nearestShoreEnd(w, from);
-          if (merged.has(f.to.water)) f.to = nearestShoreEnd(w, to);
+          if (old.has(f.from.water)) f.from = nearest(from);
+          if (old.has(f.to.water)) f.to = nearest(to);
           const keys = new Set<string>();
-          f.via = f.via.map(([o, s], i): [number, number] =>
-            (via[i] ? [w.id, nearestShoreEnd(w, via[i]).side] : [o, s]))
+          f.via = f.via.flatMap(([o, s], i): [number, number][] =>
+            (via[i] ? via[i]!.map((p) => nearest(p)).map((e) => [e.water, e.side]) : [[o, s]]))
             .filter(([o, s]) => !keys.has(`${o} ${s}`) && Boolean(keys.add(`${o} ${s}`)));
         }
       },
@@ -2325,10 +2388,12 @@ export class Editor {
     const what = special ? (street.type === "railway" ? "railway" : "waterway") : fringe ? fringe.type
       : ref.kind === "station" ? "railway network" : this.isIconless(ref) ? "label" : ref.kind;
     const del: MenuItem = { label: `Delete ${what}`, action: () => this.deleteSelected() };
-    if (street?.type === "railway") return [del];
+    const split: MenuItem[] = street && !street.ring && splitLine(street).length > 1
+      ? [{ label: "Split", action: () => this.split(street) }] : [];
+    if (street?.type === "railway") return [...split, del];
     const banded = fringe ?? (street && isWater(street) ? street : null);
     if (banded) {
-      return [{ label: "Set width…", action: () => this.askStreetWidth(banded) }, del];
+      return [{ label: "Set width…", action: () => this.askStreetWidth(banded) }, ...split, del];
     }
     const road = street ?? (ref.kind === "square" ? this.map.get("square", ref.id)! : null);
     if (road) {
@@ -2339,7 +2404,7 @@ export class Editor {
         action: () => this.setStreetType(road, pedestrian ? "auto" : "pedestrian"),
       }];
       if (street) {
-        return [{ label: "Set width…", action: () => this.askStreetWidth(street) }, ...types, del];
+        return [{ label: "Set width…", action: () => this.askStreetWidth(street) }, ...types, ...split, del];
       }
       const q = road as Square;
       const fits = lawnOutline(q.shape, q.points, this.map.style.streetWidth) !== null;

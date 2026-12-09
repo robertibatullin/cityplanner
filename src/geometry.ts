@@ -106,15 +106,31 @@ function reverseLine({ points, controls }: StreetLine): StreetLine {
 }
 
 /**
+ * Radius of a turn of a merged way's centre line, in widths of the way: its
+ * inner side bends at 1 width, as the curb of a typical urban street corner
+ * (3-9 m on streets 6-10 m wide).
+ */
+const TURN_RADIUS = 1.5;
+/** Radius of a turn of a merged railway, in its widths: tracks turn wide. */
+const RAILWAY_TURN_RADIUS = 10;
+
+/** Radius (map px) of the turns joining the way to another merged with it (see joinLines). */
+export function turnRadius(s: Pick<Street, "type" | "width">): number {
+  return (s.type === "railway" ? RAILWAY_TURN_RADIUS : TURN_RADIUS) * s.width;
+}
+
+/**
  * The lines joined into one, end to end: starting from the first, the line
  * with an end nearest to an end of those joined so far comes next. Ends
- * closer than minLength become one point; others are joined by a quadratic
- * Bezier whose control is where the lines' directions at those ends meet, so
- * that it goes on smoothly from both; if they do not meet ahead of both ends
- * (within twice the gap), or too near one of them, by a straight line. The
- * ends joined become points the line passes through.
+ * closer than minLength become one point. Others are joined as a road turns:
+ * each line runs on straight along its tangent at that end toward where the
+ * two tangents meet, the corner rounded off by a circular arc of the radius
+ * given, or smaller, as large as fits between the ends. If the tangents do
+ * not meet ahead of both ends, or the arc's points would come closer than
+ * minLength, by a straight line. The ends joined become points the line
+ * passes through.
  */
-export function joinLines(lines: StreetLine[], minLength: number): StreetLine {
+export function joinLines(lines: StreetLine[], minLength: number, radius: number): StreetLine {
   let line = lines[0];
   const rest = lines.slice(1);
   while (rest.length > 0) {
@@ -131,42 +147,109 @@ export function joinLines(lines: StreetLine[], minLength: number): StreetLine {
     const [next] = rest.splice(best.i, 1);
     // Ends at(-0) are starts: the line is joined at its end to the next one's start.
     if (best.k === 0) line = reverseLine(line);
-    line = joinTwo(line, best.j === 0 ? next : reverseLine(next), minLength);
+    line = joinTwo(line, best.j === 0 ? next : reverseLine(next), minLength, radius);
   }
   return line;
 }
 
+/** Most a turn's arc turns per Bezier it is drawn with: near a circle (radians). */
+const ARC_PIECE = Math.PI / 4;
+
 /** Line b joined after line a (see joinLines). */
-function joinTwo(a: StreetLine, b: StreetLine, minLength: number): StreetLine {
+function joinTwo(a: StreetLine, b: StreetLine, minLength: number, radius: number): StreetLine {
   const n = a.points.length;
+  // A line's tangent at an end points along its segment to the end, a curve's too.
   const [p, e] = a.points.slice(-2);
   const [s, q] = b.points;
-  const gap = dist(e, s);
-  if (gap < minLength) {
+  if (dist(e, s) < minLength) {
     return {
       points: [...a.points, ...b.points.slice(1)],
       controls: [...a.controls, ...b.controls.map((i) => i + n - 1)],
     };
   }
-  // e + t d = s + u f, d and f the directions out of the ends: t d - u f = w.
-  const [dx, dy] = [e[0] - p[0], e[1] - p[1]];
-  const [fx, fy] = [s[0] - q[0], s[1] - q[1]];
-  const [wx, wy] = [s[0] - e[0], s[1] - e[1]];
-  const den = cross(dx, dy, fx, fy);
-  let control: Point | null = null;
-  if (Math.abs(den) > 1e-12) {
-    const t = cross(wx, wy, fx, fy) / den;
-    const u = cross(wx, wy, dx, dy) / den;
-    const c: Point = [e[0] + t * dx, e[1] + t * dy];
-    const fits = (d: number) => d >= minLength && d <= 2 * gap;
-    if (t > 0 && u > 0 && fits(dist(c, e)) && fits(dist(c, s))) control = c;
-  }
-  const join = control ? [control] : [];
+  const join = turn(e, [e[0] - p[0], e[1] - p[1]], s, [s[0] - q[0], s[1] - q[1]], minLength, radius);
   return {
-    points: [...a.points, ...join, ...b.points],
-    controls: [...a.controls, ...(control ? [n] : []),
-      ...b.controls.map((i) => i + n + join.length)],
+    points: [...a.points, ...join.points, ...b.points],
+    controls: [...a.controls, ...join.controls.map((k) => n + k),
+      ...b.controls.map((i) => i + n + join.points.length)],
   };
+}
+
+/**
+ * The turn from end e, leaving in direction d, to end s, which the other
+ * line leaves in direction f (see joinLines), as the points between them:
+ * where the arc leaves the tangent through e (left out if at e), its Bezier
+ * controls, one per ARC_PIECE or less of turn, and where it meets the
+ * tangent through s (left out if at s). None for a straight join.
+ */
+function turn(e: Point, d: Point, s: Point, f: Point, minLength: number, radius: number): StreetLine {
+  const straight = { points: [], controls: [] };
+  const unit = ([x, y]: Point): Point => [x / Math.hypot(x, y), y / Math.hypot(x, y)];
+  const [dx, dy] = unit(d);
+  const [fx, fy] = unit(f);
+  // The corner: e + t d = s + u f, ahead of both ends.
+  const den = cross(dx, dy, fx, fy);
+  if (Math.abs(den) < 1e-9) return straight;
+  const [wx, wy] = [s[0] - e[0], s[1] - e[1]];
+  const t = cross(wx, wy, fx, fy) / den;
+  const u = cross(wx, wy, dx, dy) / den;
+  if (t <= 0 || u <= 0) return straight;
+  const corner: Point = [e[0] + t * dx, e[1] + t * dy];
+  // The angle turned: from heading d into the corner to heading -f out of it.
+  const angle = Math.acos(Math.max(-1, Math.min(1, -(dx * fx + dy * fy))));
+  // From the corner to where the arc leaves either tangent: the arc shrunk to fit.
+  const tangent = Math.min(radius * Math.tan(angle / 2), t, u);
+  const r = tangent / Math.tan(angle / 2);
+  const sign = Math.sign(-den); // the side it turns to: cross(d, -f)
+  // Each piece of the arc is a Bezier whose control is where the arc's
+  // tangents at its ends meet, `step` from either; consecutive controls meet
+  // half way, on the arc.
+  let pieces = Math.ceil(angle / ARC_PIECE - 1e-9);
+  const step = (k: number) => r * Math.tan(angle / (2 * k));
+  while (pieces > 1 && step(pieces) < minLength) pieces--;
+  const heading = (k: number): Point => {
+    const h = k * angle / pieces * sign;
+    return [dx * Math.cos(h) - dy * Math.sin(h), dx * Math.sin(h) + dy * Math.cos(h)];
+  };
+  const from: Point = [corner[0] - dx * tangent, corner[1] - dy * tangent];
+  const to: Point = [corner[0] - fx * tangent, corner[1] - fy * tangent];
+  const controls: Point[] = [];
+  let at = from;
+  for (let k = 0; k < pieces; k++) {
+    const [h0, h1] = [heading(k), heading(k + 1)];
+    const c: Point = [at[0] + step(pieces) * h0[0], at[1] + step(pieces) * h0[1]];
+    controls.push(c);
+    at = [c[0] + step(pieces) * h1[0], c[1] + step(pieces) * h1[1]];
+  }
+  const head = dist(e, from) >= minLength ? [from] : [];
+  const points = [...head, ...controls, ...(dist(to, s) >= minLength ? [to] : [])];
+  const chain = [e, ...points, s];
+  if (chain.slice(1).some((x, i) => dist(chain[i], x) < minLength)) return straight;
+  return { points, controls: controls.map((_, k) => head.length + k) };
+}
+
+/**
+ * The line cut into its pieces, each keeping its shape: its straight
+ * segments, between points it passes through, and the Beziers of its curves
+ * (see streetLine), each a curve of one control, from the point where it
+ * joins the one before to where it joins the next.
+ */
+export function splitLine({ points, controls }: StreetLine): StreetLine[] {
+  const pieces: StreetLine[] = [];
+  let from = 0;
+  for (let i = 1; i < points.length; i++) {
+    if (i < points.length - 1 && controls.includes(i)) continue;
+    // A run from point `from` to point i, pulled toward the controls between.
+    const run = points.slice(from, i + 1);
+    if (run.length === 2) pieces.push({ points: run, controls: [] });
+    for (let k = 1; k < run.length - 1; k++) {
+      const start = k === 1 ? run[0] : mid(run[k - 1], run[k]);
+      const end = k === run.length - 2 ? run[k + 1] : mid(run[k], run[k + 1]);
+      pieces.push({ points: [start, run[k], end], controls: [1] });
+    }
+    from = i;
+  }
+  return pieces;
 }
 
 /** A straight street, of 2 points: its label is not bent. */

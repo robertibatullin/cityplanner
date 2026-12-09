@@ -229,6 +229,30 @@ describe("Merging", () => {
     expect(host.querySelectorAll("circle.handle")).toHaveLength(3);
   });
 
+  it("splits a curve or polyline into its pieces, all at once", () => {
+    editor.map.addStreet([[0, 0], [100, 0], [200, 100], [300, 100]], [1, 2]); // a curve
+    const across = editor.map.addStreet([[150, -50], [150, 150]]); // #2, over #1
+    across.over = [1];
+    editor.map.addStreet([[400, 0], [500, 0]]); // #3, straight: no Split
+    editor.map.getStreet(1)!.over = [3];
+    editor.tool = "select";
+    rightClick(street(3));
+    expect(menuButtons().map((b) => b.textContent)).not.toContain("Split");
+    rightClick(street(1));
+    menuButtons().find((b) => b.textContent === "Split")!.click();
+    expect(editor.map.streets.map((s) => s.id)).toEqual([1, 2, 3, 4]);
+    const [first, , , second] = editor.map.streets;
+    expect(first).toMatchObject({ points: [[0, 0], [100, 0], [150, 50]], controls: [1], name: "Street #1" });
+    expect(second).toMatchObject({ points: [[150, 50], [200, 100], [300, 100]], controls: [1], name: "Street #1" });
+    expect(second.over).toEqual([3]);
+    expect(across.over).toEqual([1, 4]);
+    // A piece of one control has no Split.
+    rightClick(street(4));
+    expect(menuButtons().map((b) => b.textContent)).not.toContain("Split");
+    editor.undo();
+    expect(editor.map.streets).toHaveLength(3);
+  });
+
   it("merges streets into the first picked, offering their names", () => {
     editor.map.addStreet([[0, 50], [200, 50]]);
     editor.map.addStreet([[300, 150], [300, 300]]);
@@ -241,9 +265,12 @@ describe("Merging", () => {
     rightClick(street(1));
     menuButtons()[1].click();
     expect(editor.map.streets.map((s) => s.id)).toEqual([1, 3]);
-    expect(editor.map.streets[0]).toMatchObject({
-      points: [[0, 50], [200, 50], [300, 50], [300, 150], [300, 300]], controls: [2],
-    });
+    // On to the corner (300,50), rounded by an arc of 1.5 widths (30): from (270,50) to (300,80).
+    const merged = editor.map.streets[0];
+    expect(merged.controls).toEqual([3, 4]);
+    expect(merged.points.slice(0, 3)).toEqual([[0, 50], [200, 50], [270, 50]]);
+    expect(merged.points.slice(5).map(([x, y]) => [x, Math.round(y)]))
+      .toEqual([[300, 80], [300, 150], [300, 300]]);
     expect(across.over).toEqual([1]);
     // The names menu.
     expect(menuButtons().map((b) => b.textContent)).toEqual(["Street #1", "High Street", "Other…"]);
@@ -313,6 +340,29 @@ describe("Merging", () => {
     editor.merge([{ kind: "street", id: 1 }, { kind: "street", id: 2 }]);
     expect(editor.map.streets).toHaveLength(1);
     expect(editor.map.fringes.map((f) => [f.from.water, f.to.water])).toEqual([[1, 1], [1, 1], [1, 1]]);
+    expect(where()).toEqual(before);
+  });
+
+  it("keeps the quays of a waterway split where they were, on its pieces", () => {
+    editor.map.addWaterway([[0, 200], [300, 200], [600, 200]]); // banks at y 190 and 210
+    editor.tool = "fringe";
+    editor.fringeClick(50, 190);
+    editor.fringeClick(550, 190); // across the point it is split at
+    editor.fringeClick(100, 210);
+    editor.fringeClick(250, 210); // on the first piece only
+    const where = () => {
+      const waters = editor.map.shores();
+      return editor.map.fringes.map((f) => {
+        const xs = fringeShores(f, shoreRuns(waters), waters).flat().map(([x]) => Math.round(x));
+        return [Math.min(...xs), Math.max(...xs)];
+      });
+    };
+    const before = where();
+    expect(before).toEqual([[50, 550], [100, 250]]);
+    editor.split(editor.map.streets[0]);
+    expect(editor.map.streets).toHaveLength(2);
+    // The new piece is #4: the quays are #2 and #3. The upper bank's quay runs right to left.
+    expect(editor.map.fringes.map((f) => [f.from.water, f.to.water])).toEqual([[4, 1], [1, 1]]);
     expect(where()).toEqual(before);
   });
 });
@@ -969,6 +1019,36 @@ describe("Coordinate grid", () => {
     mouse("mousemove", 203, 103, {}, document.body);
     expect(editor.map.streets[0].points).toEqual([[75.5, 74], [324.5, 126]]);
     mouse("mouseup", 203, 103, {}, document.body);
+  });
+
+  it("keeps a way in line on Ctrl+drag of an end or its centre, unsnapped", () => {
+    editor.map.addStreet([[100, 100], [300, 200], [500, 200]]); // a polyline
+    editor.tool = "select";
+    editor.select({ kind: "street", id: 1 });
+    const handle = (i: number) => host.querySelector(`circle.handle[data-handle="${i}"]`)!;
+    const points = () => editor.map.streets[0].points.map((p) => p.map((v) => Math.round(v * 1e6) / 1e6));
+    // The start slides along its segment, direction (2, 1): by (40, -20), 12 px along x.
+    mouse("mousedown", 100, 100, { ctrlKey: true }, handle(0));
+    mouse("mousemove", 140, 80, {}, document.body);
+    expect(points()[0]).toEqual([124, 112]);
+    mouse("mouseup", 140, 80, {}, document.body);
+    // The end slides along its own segment, horizontal.
+    mouse("mousedown", 500, 200, { ctrlKey: true }, handle(2));
+    mouse("mousemove", 530, 260, {}, document.body);
+    expect(points()[2]).toEqual([530, 200]);
+    mouse("mouseup", 530, 260, {}, document.body);
+    // An inner point moves freely; a Ctrl+drag of it is a plain drag.
+    mouse("mousedown", 300, 200, { ctrlKey: true }, handle(1));
+    mouse("mousemove", 300, 250, {}, document.body);
+    expect(points()[1]).toEqual([300, 250]);
+    mouse("mouseup", 300, 250, {}, document.body);
+    // The centre moves the whole along the line from first to last point.
+    editor.map.streets[0].points = [[100, 100], [300, 100]];
+    editor.select({ kind: "street", id: 1 });
+    mouse("mousedown", 200, 100, { ctrlKey: true }, handle(2));
+    mouse("mousemove", 223, 160, {}, document.body);
+    expect(points()).toEqual([[123, 100], [323, 100]]);
+    mouse("mouseup", 223, 160, {}, document.body);
   });
 
   it("moves the pointed control point a grid cell by the arrow keys, else by 1 px", () => {

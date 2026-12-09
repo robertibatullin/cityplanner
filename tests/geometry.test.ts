@@ -8,7 +8,7 @@ import {
   labelPlacement, minWidth, nearestEdgePoint, offsetPolyline, type Point, pointInPolygon, polygonCenter,
   polylineOutside, projectOnStreet, resizeBox, roadSides, rotatePoint, seaOutline,
   segmentOutside, shapeBox, shapeFits, shapeOutline, shoreRuns, stationEnds, streetOutline, streetPieces,
-  streetLine, streetPath, streetSides, gridAnchor, gridStreets, joinLines,
+  streetLine, streetPath, streetSides, gridAnchor, gridStreets, joinLines, splitLine,
 } from "../src/geometry";
 import {
   CityMap, type Fringe, type Grid, type GridType, innerIndexes, isWater, type Sea, type ShoreEnd,
@@ -335,25 +335,61 @@ describe("curve", () => {
     expect(streetLine(pts, [1, 2, 3])).toEqual(curvePoints(pts));
   });
 
-  it("of streets joined: a Bezier between the nearest ends, going on smoothly from both", () => {
+  it("of streets joined: on along their tangents, the corner rounded by a circular arc", () => {
     const line = (...points: Point[]) => ({ points, controls: [] });
-    // An L: the Bezier's control is where the two directions meet.
-    expect(joinLines([line([0, 0], [100, 0]), line([200, 100], [200, 200])], 10)).toEqual({
-      points: [[0, 0], [100, 0], [200, 0], [200, 100], [200, 200]], controls: [2],
-    });
-    // In line, the directions do not meet: a straight join.
-    expect(joinLines([line([0, 0], [100, 0]), line([150, 0], [250, 0])], 10).controls).toEqual([]);
+    // An L: straight on to 30 short of the corner (200,0), then a quarter circle of radius 30.
+    const l = joinLines([line([0, 0], [100, 0]), line([200, 100], [200, 200])], 10, 30);
+    expect(l.controls).toEqual([3, 4]);
+    expectPoints(l.points.slice(0, 3), [[0, 0], [100, 0], [170, 0]]);
+    expectPoints(l.points.slice(5), [[200, 30], [200, 100], [200, 200]]);
+    const arc = streetLine(l.points, l.controls).filter(([x, y]) => x >= 170 && y <= 30);
+    expect(arc.length).toBeGreaterThan(5);
+    for (const [x, y] of arc) expect(Math.abs(Math.hypot(x - 170, y - 30) - 30)).toBeLessThan(0.1);
+    // A short leg shrinks the arc to fit: it starts at the nearer end, (150,0) 50 from the
+    // corner (200,0), a quarter circle of radius 50 on to (200,50).
+    const short = joinLines([line([0, 0], [150, 0]), line([200, 200], [200, 300])], 10, 100);
+    expectPoints(short.points.slice(-3), [[200, 50], [200, 200], [200, 300]]);
+    for (const [x, y] of streetLine(short.points, short.controls).filter(([x, y]) => x >= 150 && y <= 50)) {
+      expect(Math.abs(Math.hypot(x - 150, y - 50) - 50)).toBeLessThan(0.2); // 45° Beziers: 0.31%
+    }
+    // A turn of a curve goes on along its tangent at its end: toward its control.
+    const curved = joinLines([{ points: [[0, 100], [0, 0], [100, 0]], controls: [1] },
+      line([200, 100], [200, 200])], 10, 30);
+    expectPoints(curved.points.slice(2, 4), [[100, 0], [170, 0]]);
+    // In line, or not meeting ahead of both ends: a straight join.
+    expect(joinLines([line([0, 0], [100, 0]), line([150, 0], [250, 0])], 10, 30).points)
+      .toEqual([[0, 0], [100, 0], [150, 0], [250, 0]]);
+    expect(joinLines([line([0, 0], [100, 0]), line([150, 50], [250, 50])], 10, 30).controls)
+      .toEqual([]);
+    expect(joinLines([line([0, 0], [100, 0]), line([200, -100], [200, 100])], 10, 30).controls)
+      .toEqual([]);
     // Ends nearer than minLength become one point.
-    expect(joinLines([line([0, 0], [100, 0]), line([105, 0], [200, 0])], 10).points)
+    expect(joinLines([line([0, 0], [100, 0]), line([105, 0], [200, 0])], 10, 30).points)
       .toEqual([[0, 0], [100, 0], [200, 0]]);
     // The next line is the one nearest either end of the line so far, turned as needed.
     const joined = joinLines([
       { points: [[100, 0], [150, 50], [200, 0]], controls: [1] },
       line([500, 0], [300, 0]),
       line([0, 0], [80, 0]),
-    ], 10);
+    ], 10, 30);
     expect(joined.points).toEqual([[0, 0], [80, 0], [100, 0], [150, 50], [200, 0], [300, 0], [500, 0]]);
     expect(joined.controls).toEqual([3]);
+  });
+
+  it("split: into its segments and Beziers, each keeping its shape", () => {
+    // Straight to (100,0), then a curve of controls (200,100), (300,0) on to (400,100).
+    const pts: Point[] = [[0, 0], [100, 0], [200, 100], [300, 0], [400, 100]];
+    const pieces = splitLine({ points: pts, controls: [2, 3] });
+    expect(pieces).toEqual([
+      { points: [[0, 0], [100, 0]], controls: [] },
+      { points: [[100, 0], [200, 100], [250, 50]], controls: [1] },
+      { points: [[250, 50], [300, 0], [400, 100]], controls: [1] },
+    ]);
+    const whole = streetLine(pts, [2, 3]);
+    const parts = pieces.flatMap((p, i) => streetLine(p.points, p.controls).slice(i === 0 ? 0 : 1));
+    expectPoints(parts, whole);
+    // A polyline: its segments.
+    expect(splitLine({ points: [[0, 0], [100, 0], [100, 100]], controls: [] })).toHaveLength(2);
   });
 
   it("meets a straight street once per crossing", () => {
