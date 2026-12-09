@@ -8,12 +8,10 @@ export const DEFAULT_MAP_HEIGHT = 800;
 
 /**
  * A railway is a street of its own type: unnamed, of fixed width, drawn
- * curved. A waterway is a street of type canal (drawn straight) or river
- * (drawn curved).
+ * curved. A waterway is a street of type water, of any shape a street has.
  */
-export const STREET_TYPES = ["auto", "pedestrian", "railway", "canal", "river"] as const;
+export const STREET_TYPES = ["auto", "pedestrian", "railway", "water"] as const;
 export type StreetType = (typeof STREET_TYPES)[number];
-export type WaterwayType = "canal" | "river";
 
 /** Width of a railway's band: its junctions with streets, and the gap a railway bridge cuts. */
 export const RAILWAY_WIDTH = 10;
@@ -37,8 +35,13 @@ export interface Street {
   /** A ring street: a closed ellipse inscribed in the box of its points. */
   ring: boolean;
   width: number;
-  /** Position of the label centre along the street: 0 = start, 1 = end. */
-  labelPos: number;
+  /**
+   * Positions of the centres of its labels along the street, 0 = start, 1 =
+   * end: one or more, all of its name, placed each on its own, apart from
+   * one another (see Editor.labelsApart); a fringe's too. A ring's label is a pair (see
+   * render.renderStreetLabels).
+   */
+  labels: number[];
   /** Ids of the streets this one passes over by a bridge. */
   over: number[];
 }
@@ -48,6 +51,19 @@ export const LANDMARK_KINDS = [
 ] as const;
 export type LandmarkKind = (typeof LANDMARK_KINDS)[number];
 
+/**
+ * Landmarks without an icon, only a label, centred on them: Area, the name of
+ * a part of the city with no borders, looking as a smaller district label in
+ * the color of the district it lies in; Label, the name of what the map does
+ * not keep as an object (a bridge, a tunnel), looking as a landmark's label.
+ */
+export const ICONLESS_KINDS = ["Area", "Label"] as const;
+export type IconlessKind = (typeof ICONLESS_KINDS)[number];
+
+export function isIconless(kind: LandmarkKind | IconlessKind): kind is IconlessKind {
+  return (ICONLESS_KINDS as readonly string[]).includes(kind);
+}
+
 /** Where a new landmark's label goes: this far below the landmark. */
 export const LANDMARK_LABEL_OFFSET = 20;
 /** Farthest a landmark's label can be moved from the landmark. */
@@ -55,7 +71,7 @@ export const LANDMARK_LABEL_RANGE = 50;
 
 export interface Landmark {
   id: number;
-  kind: LandmarkKind;
+  kind: LandmarkKind | IconlessKind;
   name: string;
   x: number;
   y: number;
@@ -85,9 +101,11 @@ export interface District extends Park {
  * right, bottom right, bottom left before any rotation. A capsule is a box,
  * at least as wide as high, capped by semicircles at its left and right sides
  * before rotation; a D-shape, at least half as wide as high, has one cap, on
- * its right side.
+ * its right side. An octagon has its box's corners cut at 45°: as deep as
+ * makes all its sides equal in a square box; in a longer box, its sides
+ * along the longer box sides are longer, the others as in the square.
  */
-export const SHAPE_KINDS = ["rectangle", "ellipse", "capsule", "dshape", "polygon"] as const;
+export const SHAPE_KINDS = ["rectangle", "ellipse", "capsule", "dshape", "octagon", "polygon"] as const;
 export type ShapeKind = (typeof SHAPE_KINDS)[number];
 
 /**
@@ -99,7 +117,7 @@ export type BasinShape = (typeof BASIN_SHAPES)[number];
 
 export const SHAPE_NAMES: Record<BasinShape, string> = {
   rectangle: "Rectangle", ellipse: "Ellipse", capsule: "Capsule", dshape: "D-shape",
-  polygon: "Polygon", curved: "Curved polygon",
+  octagon: "Octagon", polygon: "Polygon", curved: "Curved polygon",
 };
 
 /** A shape kept by the corners of its box, not by its vertices. */
@@ -162,18 +180,21 @@ export interface Basin extends Park {
 }
 
 /**
- * A sea: the part of the canvas on one side of its shoreline. The shoreline
- * is a curve of control points, as a curved street's, from one point of the
- * canvas edge to another; the sea is closed along the canvas edge from the
- * end of the shoreline back to its start.
+ * A seashore: the part of the canvas on one side of its shoreline. The
+ * shoreline is a curve of control points, as a curved street's, from one
+ * point of the canvas edge to another; the part is closed along the canvas
+ * edge from the end of the shoreline back to its start. On a map of land
+ * background it is a sea: water. On a map of sea background (see
+ * CityMap.openSea) it is land, as an island, but bound to the canvas edge.
+ * The open sea itself is a sea with no shoreline: all of the canvas.
  */
 export interface Sea extends Park {
-  type: "sea";
+  type: "sea" | "land";
   /** The way along the canvas edge back to the start: clockwise on screen or not. */
   clockwise: boolean;
   /** Canvas corners passed on that way; kept up to date by geometry.fitSea. */
   corners: Point[];
-  /** Ids of the streets this sea passes over: by a tunnel under it. */
+  /** Ids of the streets this sea passes over: by a tunnel under it. Land: none. */
   over: number[];
 }
 
@@ -192,11 +213,12 @@ export interface Island extends Park {
   shape: BasinShape;
 }
 
-/** What has a shoreline: water, or an island. */
+/** What has a shoreline: water, or an island or a seashore's land. */
 export type Shore = Road | Island;
 
-export function isIsland(s: Shore): s is Island {
-  return s.type === "island";
+/** Land drawn over water: an island, or a seashore's land (see Sea). */
+export function isIsland(s: Shore): boolean {
+  return s.type === "island" || s.type === "land";
 }
 
 export const FRINGE_TYPES = ["quay", "beach"] as const;
@@ -234,18 +256,21 @@ export interface Fringe {
   /** The water shorelines it runs along, as [water id, side]. */
   via: [number, number][];
   width: number;
-  /** Position of the label centre along the fringe: 0 = start, 1 = end. */
-  labelPos: number;
+  /**
+   * Positions of the centres of its labels along its label line (see
+   * geometry.fringeLabelLine), 0 = start, 1 = end: as a street's labels.
+   */
+  labels: number[];
   /** Ids of the ways a quay passes over by a bridge. */
   over: number[];
 }
 
-export const GRID_TYPES = ["rectangular", "radial", "irregular"] as const;
+export const GRID_TYPES = ["rectangular", "radial", "irregular", "braided"] as const;
 export type GridType = (typeof GRID_TYPES)[number];
 
 /**
- * A street grid: streets laid out in a polygon and cropped by it (see
- * geometry.gridStreets). Its streets are real, nameless streets of the map,
+ * A street or waterway grid: streets laid out in a polygon and cropped by it
+ * (see geometry.gridStreets). Its streets are real, nameless streets of the map,
  * listed in `streets`: rebuilt whenever the grid changes, keeping their ids
  * in order, and with them how they meet other ways. The grid itself is
  * nameless and not drawn.
@@ -262,16 +287,25 @@ export interface Grid {
   angle: number;
   /**
    * Rectangular: numbers of horizontal and vertical streets; radial: of radii
-   * and rings; irregular: block size and dead end fraction (in %).
+   * and rings; irregular: block size and dead end fraction (in %); braided:
+   * number of streets and of turns each makes.
    */
   counts: [number, number];
+  /** Width of its streets; of a braided grid, the most a street is wide. */
   width: number;
-  /** 0 to 100: how far streets are shifted at random from even spacing, in % of it. */
+  /**
+   * 0 to 100: how far streets are shifted at random from even spacing, in %
+   * of it; not of a braided grid, random anyway.
+   */
   randomness: number;
+  /** A braided grid: 0 to 100, how deep its streets' bends are, in % of a bend's length. */
+  winding: number;
   /** Seed of the random shifts, so they stay the same. */
   seed: number;
-  /** Its streets are pedestrian, or else open to traffic. */
+  /** Its streets are pedestrian, or else open to traffic; not of a waterway grid. */
   pedestrian: boolean;
+  /** A waterway grid: its streets are waterways. Fixed when drawn. */
+  water: boolean;
   /** Ids of its streets. */
   streets: number[];
 }
@@ -292,8 +326,11 @@ export interface Station extends Park {
 
 /** Numbers of streets of a new grid; for an irregular one, block size and dead end fraction. */
 export const GRID_COUNTS: Record<GridType, [number, number]> = {
-  rectangular: [1, 1], radial: [3, 1], irregular: [80, 20],
+  rectangular: [1, 1], radial: [3, 1], irregular: [80, 20], braided: [3, 4],
 };
+
+/** Winding of a new braided grid (see Grid). */
+export const GRID_WINDING = 50;
 
 /**
  * Streets, railways, squares and water: what meets by crossings, bridges and
@@ -316,7 +353,7 @@ export function isSquare(r: Way): r is Square {
 
 /** Waterways, basins and seas. */
 export function isWater(r: Way): boolean {
-  return r.type === "canal" || r.type === "river" || r.type === "basin" || r.type === "sea";
+  return r.type === "water" || r.type === "basin" || r.type === "sea";
 }
 
 /**
@@ -389,8 +426,9 @@ export function pairKey(a: Way, b: Way): string {
   return a.id < b.id ? `${a.id}-${b.id}` : `${b.id}-${a.id}`;
 }
 
-/** A way's name, as shown in menus: an unnamed railway's by its id. */
+/** A way's name, as shown in menus: an unnamed railway's by its id; the open sea's "Open sea". */
 export function wayName(r: Way): string {
+  if (r.id === 0) return "Open sea";
   return r.name || `${r.type === "railway" ? "Railway" : "Way"} #${r.id}`;
 }
 
@@ -563,10 +601,22 @@ export class CityMap {
   fringes: Fringe[] = [];
   grids: Grid[] = [];
   stations: Station[] = [];
+  /**
+   * On a map of sea background, the water filling the canvas, under all
+   * else: a sea of id 0 with no shoreline (see Sea), not an object of the
+   * editor. Null on a map of land background. Set when the map is made.
+   */
+  openSea: Sea | null = null;
 
-  constructor(width = DEFAULT_MAP_WIDTH, height = DEFAULT_MAP_HEIGHT) {
+  constructor(width = DEFAULT_MAP_WIDTH, height = DEFAULT_MAP_HEIGHT, seaBackground = false) {
     this.width = width;
     this.height = height;
+    if (seaBackground) {
+      this.openSea = {
+        id: 0, name: "", type: "sea", points: [], clockwise: true,
+        corners: [[0, 0], [width, 0], [width, height], [0, height]], labelDx: 0, labelDy: 0, over: [],
+      };
+    }
   }
 
   /** A deep copy, e.g. to undo changes to this one. */
@@ -586,6 +636,7 @@ export class CityMap {
     copy.fringes = structuredClone(this.fringes);
     copy.grids = structuredClone(this.grids);
     copy.stations = structuredClone(this.stations);
+    copy.openSea = structuredClone(this.openSea);
     return copy;
   }
 
@@ -606,9 +657,15 @@ export class CityMap {
     return this.get("street", id);
   }
 
-  /** Streets, railways, waterways, squares, basins and seas. */
+  /** Streets, railways, waterways, squares, basins and seas, the open sea first. */
   roads(): Road[] {
-    return [...this.streets, ...this.squares, ...this.basins, ...this.seas];
+    const open = this.openSea ? [this.openSea] : [];
+    return [...open, ...this.streets, ...this.squares, ...this.basins, ...this.seas.filter(isWater)];
+  }
+
+  /** Islands and seashores' land: what lies over water as land. */
+  lands(): Shore[] {
+    return [...this.islands, ...this.seas.filter((s) => s.type === "land")];
   }
 
   /** The street, railway, waterway, square, basin or sea of the id. */
@@ -621,14 +678,14 @@ export class CityMap {
     return this.getRoad(id) ?? this.get("fringe", id);
   }
 
-  /** Waterways, basins, seas and islands: what has shorelines. */
+  /** Waterways, basins, seas, islands and seashores' land: what has shorelines. */
   shores(): Shore[] {
-    return [...this.roads().filter(isWater), ...this.islands];
+    return [...this.roads().filter(isWater), ...this.lands()];
   }
 
   /** Next id of a street, square, water, island or fringe: they share one numbering. */
   nextStreetId(): number {
-    return nextId([...this.roads(), ...this.islands, ...this.fringes]);
+    return nextId([...this.roads(), ...this.lands(), ...this.fringes]);
   }
 
   /**
@@ -646,7 +703,7 @@ export class CityMap {
     const id = this.nextStreetId();
     const street: Street = {
       id, name: `Street #${id}`, type: "auto", points, controls, ring: false, width,
-      labelPos: 0.5, over: [],
+      labels: [0.5], over: [],
     };
     this.streets.push(street);
     return street;
@@ -667,18 +724,21 @@ export class CityMap {
     return railway;
   }
 
+  /** A waterway through the points, with the curve controls given: see addStreet and asWaterway. */
+  addWaterway(points: Point[], controls: number[] = []): Street {
+    return this.asWaterway(this.addStreet(points, controls));
+  }
+
   /**
-   * A canal is straight, a river curved. A canal is as wide as a new street,
-   * a river twice as wide. Named and numbered per type: "River #1", ...
+   * Make the new street a waterway, as wide as it is. Waterways not of a
+   * grid are named and numbered apart from streets: "Waterway #1", ...
    */
-  addWaterway(type: WaterwayType, points: Point[]): Street {
-    const river = type === "river";
-    const number = this.streets.filter((s) => s.type === type).length + 1;
-    const waterway = this.addStreet(points, river ? innerIndexes(points) : [],
-      (river ? 2 : 1) * this.style.streetWidth);
-    waterway.type = type;
-    waterway.name = `${river ? "River" : "Canal"} #${number}`;
-    return waterway;
+  asWaterway(street: Street): Street {
+    const number = this.streets.filter((s) => s.type === "water"
+      && !this.grids.some((g) => g.streets.includes(s.id))).length + 1;
+    street.type = "water";
+    street.name = `Waterway #${number}`;
+    return street;
   }
 
   /** Add a copy of the object with a new id; a street or square copy passes over nothing. */
@@ -691,12 +751,15 @@ export class CityMap {
     return copy;
   }
 
-  /** Landmarks are named and numbered per kind: "Church #1", "Church #2", ... */
-  addLandmark(kind: LandmarkKind, x: number, y: number): Landmark {
+  /**
+   * Landmarks are named and numbered per kind: "Church #1", "Church #2", ...
+   * One with no icon has its label on it.
+   */
+  addLandmark(kind: LandmarkKind | IconlessKind, x: number, y: number): Landmark {
     const number = this.landmarks.filter((l) => l.kind === kind).length + 1;
     const landmark: Landmark = {
       id: nextId(this.landmarks), kind, name: `${kind} #${number}`,
-      x, y, labelDx: 0, labelDy: LANDMARK_LABEL_OFFSET,
+      x, y, labelDx: 0, labelDy: isIconless(kind) ? 0 : LANDMARK_LABEL_OFFSET,
     };
     this.landmarks.push(landmark);
     return landmark;
@@ -775,12 +838,15 @@ export class CityMap {
 
   /**
    * points: the shoreline, from and to points of the canvas edge; corners:
-   * see Sea. Seas are numbered by name apart from streets.
+   * see Sea. A sea, or land on a map of sea background; numbered by name
+   * per type apart from streets: "Sea #1", "Land #1".
    */
   addSea(points: Point[], clockwise: boolean, corners: Point[]): Sea {
-    const number = this.seas.length + 1;
+    const type = this.openSea ? "land" : "sea";
+    const number = this.seas.filter((s) => s.type === type).length + 1;
     const sea: Sea = {
-      id: this.nextStreetId(), name: `Sea #${number}`, type: "sea", points, clockwise, corners,
+      id: this.nextStreetId(), name: `${type === "land" ? "Land" : "Sea"} #${number}`, type, points,
+      clockwise, corners,
       labelDx: 0, labelDy: 0, over: [],
     };
     this.seas.push(sea);
@@ -796,21 +862,22 @@ export class CityMap {
     const fringe: Fringe = {
       id: this.nextStreetId(), name: `${type === "quay" ? "Quay" : "Beach"} #${number}`,
       type, from: course.from, to: course.to, via: course.via,
-      width: this.style.streetWidth, labelPos: 0.5, over: [],
+      width: this.style.streetWidth, labels: [0.5], over: [],
     };
     this.fringes.push(fringe);
     return fringe;
   }
 
   /**
-   * A grid of the type and polygon, of the default numbers of streets (see
-   * GRID_COUNTS) as wide as a new street, with no streets yet: see Grid.
+   * A street grid, or waterway grid if `water`, of the type and polygon, of
+   * the default numbers of streets (see GRID_COUNTS) as wide as a new
+   * street, with no streets yet: see Grid.
    */
-  addGrid(type: GridType, points: Point[]): Grid {
+  addGrid(type: GridType, points: Point[], water = false): Grid {
     const grid: Grid = {
       id: nextId(this.grids), type, points, dx: 0, dy: 0, angle: 0, counts: [...GRID_COUNTS[type]],
-      width: this.style.streetWidth, randomness: 0, seed: Math.floor(Math.random() * 2 ** 32),
-      pedestrian: false, streets: [],
+      width: this.style.streetWidth, randomness: 0, winding: GRID_WINDING,
+      seed: Math.floor(Math.random() * 2 ** 32), pedestrian: false, water, streets: [],
     };
     this.grids.push(grid);
     return grid;
@@ -851,8 +918,7 @@ export class CityMap {
       this.stations = this.stations.filter((s) => s !== station);
       station?.railways.forEach((r) => this.deleteStreet(r));
     }
-    else if (kind === "landmark") this.landmarks = this.landmarks.filter((l) => l.id !== id);
-    else if (kind === "park") this.parks = this.parks.filter((p) => p.id !== id);
+    else if (kind === "landmark") this.landmarks = this.landmarks.filter((l) => l.id !== id);    else if (kind === "park") this.parks = this.parks.filter((p) => p.id !== id);
     else if (kind === "building") this.buildings = this.buildings.filter((b) => b.id !== id);
     else if (kind === "castle") this.castles = this.castles.filter((c) => c.id !== id);
     else this.districts = this.districts.filter((d) => d.id !== id);

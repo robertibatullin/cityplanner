@@ -67,6 +67,12 @@ export const FONT_FAMILY = "Arial, sans-serif";
 export const DISTRICT_FONT_SCALE = 1.5;
 /** District label letter spacing, relative to its font size. */
 export const DISTRICT_LETTER_SPACING = 0.25;
+/** Area name (see model.ICONLESS_KINDS) font size, relative to the map's font size. */
+export const AREA_FONT_SCALE = 1.25;
+/** Area name letter spacing, relative to its font size. */
+export const AREA_LETTER_SPACING = 0.12;
+/** Color of an area name that lies in no district. */
+export const AREA_LABEL_COLOR = "#000000";
 
 /** Light fills of districts, each with a darker hue of it for the outline and label. */
 export const DISTRICT_COLORS = [

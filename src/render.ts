@@ -27,6 +27,10 @@
  * comes up where an island lies over its water: there it is filled and its
  * sides are drawn as on land.
  *
+ * A map of sea background has its open sea (see CityMap.openSea) filled
+ * first of the water, as <polygon class="open-sea">, with the ids of what it
+ * passes over in data-over. Its seashores are land, filled as islands.
+ *
  * A quay meets streets, railways and squares as a street does, whatever its
  * water does. At a crossing, the street's sides are hidden on the quay, and
  * the street's fill covers the quay's border; under the quay, the street's
@@ -49,7 +53,7 @@ import {
   castleWalls, convexPieces, type CurvedLabelPlacement,
   curvedLabelPlacement, findJunctions, fringeLabelLine, fringeLayout, isStraight, junctionAreas,
   lawnOutline, type LineLayer, offsetPolyline, partsByLayer, type QuayPieces, wetPairs,
-  labelPlacement, pathLabelPlacement, pathLength, type Point, polygonCenter, polylineOutside, roadOutline,
+  labelPlacement, pathLabelPlacement, pathLength, type Point, pointInPolygon, polygonCenter, polylineOutside, roadOutline,
   roadPieces, roadSides, seaOutline, shapeOutline, sharedAreas, sharedParts, streetOutline, streetPath,
 } from "./geometry";
 import {
@@ -57,13 +61,13 @@ import {
 } from "./labels";
 import {
   type Basin, type BasinShape, type Building, type Castle, type CityMap, type District, type Fringe, type Grid,
-  type Island, isIsland, isSquare,
+  type Island, isIconless, isIsland, isSquare,
   isWater, type Landmark, type LandmarkKind, pairKey, type Park, type Road, roadKind, type Sea,
   type Shore, type ShoreEnd, type Square, type SquareType, type Station, type Street, type UpperOf,
   upperStreet,
 } from "./model";
 import {
-  CASTLE_WALL_COLOR, CASTLE_WALL_WIDTH, DISTRICT_COLORS, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING, DISTRICT_STROKE_WIDTH,
+  AREA_FONT_SCALE, AREA_LABEL_COLOR, AREA_LETTER_SPACING, CASTLE_WALL_COLOR, CASTLE_WALL_WIDTH, DISTRICT_COLORS, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING, DISTRICT_STROKE_WIDTH,
   FONT_FAMILY, type MapStyle, RAILWAY_LINE_WIDTH, RAILWAY_TIE_LENGTH, RAILWAY_TIE_SPACING,
   RAILWAY_TIE_WIDTH, STREET_STROKE_WIDTH, TUNNEL_DASHES,
 } from "./style";
@@ -120,12 +124,12 @@ export function styleAttr(key: keyof MapStyle): string {
 }
 
 /**
- * Label ranks for decluttering: districts matter most, then water, parks,
- * streets (and railways, quays, beaches), squares and castles, buildings and
- * landmarks.
+ * Label ranks for decluttering: districts matter most, then area names,
+ * water, parks, streets (and railways, quays, beaches), squares and castles,
+ * buildings and landmarks (labels of what the map does not keep too).
  */
 const LABEL_RANKS = {
-  district: 5, water: 4, island: 4, park: 3, street: 2, square: 1, castle: 1, building: 0, station: 0,
+  district: 5, area: 4.5, water: 4, island: 4, park: 3, street: 2, square: 1, castle: 1, building: 0, station: 0,
   landmark: 0,
 };
 
@@ -150,10 +154,11 @@ export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGEle
     class: "land", x: 0, y: 0, width: map.width, height: map.height, fill: st.landColor,
   }));
 
-  const wet = wetPairs(findJunctions(map.roads(), [], map.islands));
+  const lands = map.lands();
+  const wet = wetPairs(findJunctions(map.roads(), [], lands));
   const upper: UpperOf = (a, b) => upperStreet(a, b, wet.has(pairKey(a, b)));
   const { hiders, patches, tunnels } = streetOverlaps(map.roads(), upper);
-  for (const i of map.islands) hiders.set(i.id, []);
+  for (const i of lands) hiders.set(i.id, []);
   const waters = map.roads().filter(isWater);
   const allShores = map.shores();
   // Streets and squares, not railways nor water.
@@ -170,7 +175,7 @@ export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGEle
     const tunnel = tunnels.get(r.id);
     if (!tunnel) return [];
     const box = boundingBox(roadOutline(r));
-    return [...tunnel.waters, ...map.islands.filter((i) => boxesOverlap(box, boundingBox(roadOutline(i))))]
+    return [...tunnel.waters, ...lands.filter((i) => boxesOverlap(box, boundingBox(roadOutline(i))))]
       .sort((a, b) => b.id - a.id);
   };
   const tunnelLayers = (r: Road, under: boolean): LineLayer[] => tunnelShores(r)
@@ -224,7 +229,18 @@ export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGEle
   }
   for (const l of map.landmarks) {
     landmarks.append(renderLandmark(doc, l, st));
-    if (l.name) addPointLabel("landmark", l.id, l.name, [l.x + l.labelDx, l.y + l.labelDy], st.labelColor);
+    if (!l.name) continue;
+    const at: Point = [l.x + l.labelDx, l.y + l.labelDy];
+    if (l.kind === "Area") {
+      // Its color is that of the district it lies in, the topmost if any overlap.
+      const district = map.districts.slice().reverse().find((d) => pointInPolygon([l.x, l.y], d.points));
+      const fontSize = st.fontSize * AREA_FONT_SCALE;
+      addPointLabel("landmark", l.id, l.name, at,
+        district ? DISTRICT_COLORS[district.color].dark : AREA_LABEL_COLOR, fontSize, fontSize * AREA_LETTER_SPACING);
+      labelled[labelled.length - 1].area.rank = LABEL_RANKS.area;
+    } else {
+      addPointLabel("landmark", l.id, l.name, at, st.labelColor);
+    }
   }
   for (const b of map.buildings) {
     buildings.append(...renderBuilding(doc, b, st));
@@ -249,13 +265,20 @@ export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGEle
   // Water and islands filled in the order drawn: an island over the water drawn before it, as
   // its land, with the parks on it shown again; water drawn after it on it.
   for (const s of allShores.slice().sort((a, b) => a.id - b.id)) {
-    if (!isIsland(s)) {
-      water.append(renderWater(doc, s, st));
-      if (!("controls" in s) && s.name) addAreaLabel(roadKind(s) as "basin" | "sea", s, st.waterStroke);
+    if (s === map.openSea) {
+      const attrs: Record<string, string> = { class: "open-sea", points: pointsAttr(seaOutline(s)) };
+      if (s.over.length > 0) attrs["data-over"] = s.over.join(" ");
+      water.append(svgEl(doc, "polygon", { ...attrs, fill: st.waterFill, stroke: "none" }));
       continue;
     }
-    water.append(renderIsland(doc, s, st));
-    if (s.name) addAreaLabel("island", s, st.labelColor);
+    if (!isIsland(s)) {
+      water.append(renderWater(doc, s as Road, st));
+      if (!("controls" in s) && s.name) addAreaLabel(roadKind(s as Road) as "basin" | "sea", s, st.waterStroke);
+      continue;
+    }
+    const land = s as Island | Sea;
+    water.append("corners" in land ? renderSeashore(doc, land, st.landColor) : renderIsland(doc, land, st));
+    if (land.name) addAreaLabel("corners" in land ? "sea" : "island", land, st.labelColor);
     const box = boundingBox(roadOutline(s));
     const onIt = map.parks.filter((p) => boxesOverlap(box, boundingBox(p.points)));
     if (onIt.length === 0) continue;
@@ -280,7 +303,8 @@ export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGEle
     }
     for (const run of runs.filter((r) => r.water === s.id)) {
       shorelines.append(...polylineOutside(run.line, hide).map((line) => svgEl(doc, "polyline", {
-        [`data-${isIsland(s) ? "island" : roadKind(s)}`]: String(s.id), points: pointsAttr(line),
+        [`data-${"corners" in s ? "sea" : isIsland(s) ? "island" : roadKind(s as Road)}`]: String(s.id),
+        points: pointsAttr(line),
         fill: "none", stroke: st.streetStroke, "stroke-width": STREET_STROKE_WIDTH,
       })));
     }
@@ -329,18 +353,24 @@ export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGEle
   const readable = (fontSize: number) => zoom === undefined || fontSize * zoom >= MIN_LABEL_SIZE;
   // Street and waterway labels last.
   for (const s of map.streets.filter((r) => r.name)) {
-    const { texts, boxes, length, fontSize } = renderStreetLabel(doc, defs, s,
-      isWater(s) ? st.waterStroke : st.labelColor, st);
-    addLabel(texts, isWater(s) ? LABEL_RANKS.water : LABEL_RANKS.street,
-      readable(fontSize) ? boxes : [], s.width * length);
+    // Each label of a street is shown or left out on its own.
+    for (const { texts, boxes, length, fontSize } of renderStreetLabels(doc, defs, s,
+      isWater(s) ? st.waterStroke : st.labelColor, st)) {
+      addLabel(texts, isWater(s) ? LABEL_RANKS.water : LABEL_RANKS.street,
+        readable(fontSize) ? boxes : [], s.width * length);
+    }
   }
   for (const f of map.fringes.filter((o) => o.name)) {
     const line = fringeLabelLine(f, shores.get(f.id)!, allShores);
-    const lp = pathLabelPlacement(line, f, st.fontSize);
     const color = f.type === "beach" ? st.beachStroke : st.labelColor;
-    const boxes = readable(lp.fontSize) ? pathLabelBoxes(lp, labelLength(f.name, lp.fontSize)) : null;
-    addLabel([renderPathLabel(doc, defs, "fringe", f.id, f.name, lp, color)], LABEL_RANKS.street,
-      boxes ?? [], f.width * pathLength(line));
+    // Each label shown or left out on its own, as a street's (see renderStreetLabels).
+    f.labels.forEach((labelPos, k) => {
+      const lp = pathLabelPlacement(line, { width: f.width, labelPos }, st.fontSize);
+      const boxes = readable(lp.fontSize) ? pathLabelBoxes(lp, labelLength(f.name, lp.fontSize)) : null;
+      const text = renderPathLabel(doc, defs, "fringe", f.id, f.name, lp, color, k === 0 ? "" : `-label${k + 1}`);
+      text.setAttribute("data-label", String(k));
+      addLabel([text], LABEL_RANKS.street, boxes ?? [], f.width * pathLength(line));
+    });
   }
   const shown = zoom !== undefined ? declutterLabels(labelled.map((l) => l.area))
     : labelled.map(() => true);
@@ -366,11 +396,13 @@ function renderGrid(doc: Document, g: Grid): SVGPolygonElement {
     "data-counts": g.counts.join(" "),
     "data-width": g.width,
     "data-randomness": g.randomness,
+    "data-winding": g.winding,
     "data-seed": String(g.seed),
     "data-streets": g.streets.join(" "),
     points: pointsAttr(g.points), fill: "none", stroke: "none",
   });
   if (g.pedestrian) el.setAttribute("data-pedestrian", "true");
+  if (g.water) el.setAttribute("data-water", "true");
   return el;
 }
 
@@ -576,18 +608,25 @@ function renderWater(doc: Document, w: Road, st: MapStyle): SVGElement {
     }));
     return g;
   }
-  if (w.type === "sea") {
-    const sea = w as Sea;
-    const attrs = areaAttrs("sea", sea);
-    attrs["data-points"] = pointsAttr(sea.points);
-    attrs["data-clockwise"] = String(sea.clockwise);
-    if (sea.over.length > 0) attrs["data-over"] = sea.over.join(" ");
-    return svgEl(doc, "polygon", { ...attrs, points: pointsAttr(seaOutline(sea)), ...paint });
-  }
+  if (w.type === "sea") return renderSeashore(doc, w as Sea, st.waterFill);
   const basin = w as Basin;
   const attrs = shapedAttrs("basin", basin);
   if (basin.over.length > 0) attrs["data-over"] = basin.over.join(" ");
   return svgEl(doc, "polygon", { ...attrs, ...paint });
+}
+
+/**
+ * A seashore's main shape: its fill, in the color given (of water or of
+ * land). Land has data-type="land"; a sea, of files of older versions too,
+ * none.
+ */
+function renderSeashore(doc: Document, sea: Sea, fill: string): SVGPolygonElement {
+  const attrs = areaAttrs("sea", sea);
+  attrs["data-points"] = pointsAttr(sea.points);
+  attrs["data-clockwise"] = String(sea.clockwise);
+  if (sea.type === "land") attrs["data-type"] = "land";
+  if (sea.over.length > 0) attrs["data-over"] = sea.over.join(" ");
+  return svgEl(doc, "polygon", { ...attrs, points: pointsAttr(seaOutline(sea)), fill, stroke: "none" });
 }
 
 /** An island's main shape: its fill, in the land color. Its shoreline is drawn with the water's. */
@@ -622,7 +661,7 @@ function renderFringe(
     "data-to": shoreEndAttr(f.to),
     "data-via": f.via.map(([w, s]) => `${w},${s}`).join(" "),
     "data-width": f.width,
-    "data-label-pos": f.labelPos,
+    "data-label-pos": f.labels.map(fmt).join(" "),
   });
   if (f.over.length > 0) g.setAttribute("data-over", f.over.join(" "));
   const id = String(f.id);
@@ -662,7 +701,7 @@ function streetGroup(doc: Document, s: Street): SVGGElement {
     "data-type": s.type,
     "data-points": pointsAttr(s.points),
     "data-width": s.width,
-    "data-label-pos": s.labelPos,
+    "data-label-pos": s.labels.map(fmt).join(" "),
   };
   if (s.controls.length > 0) attrs["data-controls"] = s.controls.join(" ");
   if (s.ring) attrs["data-ring"] = "true";
@@ -788,16 +827,29 @@ function pathData(points: Point[]): string {
 }
 
 /**
- * A street's label, inside it, in the font size that fits it: a straight
- * street's is rotated along it; another's bends along it. A ring has 2 labels
- * alike, on opposite sides: at labelPos and half the ring further. With the
- * boxes the text covers (none if longer than the street) and the street's length.
+ * A street's labels, one per position of s.labels, inside it, in the font
+ * size that fits it: a straight street's is rotated along it; another's bends
+ * along it. A ring's label is 2 alike, on opposite sides: at its position and
+ * half the ring further, shown or left out together. Each text carries the
+ * index of its label in data-label. With the boxes the text covers (none if
+ * longer than the street) and the street's length.
  */
-function renderStreetLabel(
+function renderStreetLabels(
   doc: Document, defs: SVGDefsElement, s: Street, color: string, st: MapStyle,
+): { texts: SVGTextElement[]; boxes: Point[][]; length: number; fontSize: number }[] {
+  return s.labels.map((pos, k) => {
+    const label = renderStreetLabel(doc, defs, s, color, st, pos, k);
+    for (const text of label.texts) text.setAttribute("data-label", String(k));
+    return label;
+  });
+}
+
+/** Label k of the street, at `pos` along it (see renderStreetLabels). */
+function renderStreetLabel(
+  doc: Document, defs: SVGDefsElement, s: Street, color: string, st: MapStyle, pos: number, k: number,
 ): { texts: SVGTextElement[]; boxes: Point[][]; length: number; fontSize: number } {
   if (isStraight(s)) {
-    const lp = labelPlacement(s, st.fontSize);
+    const lp = labelPlacement(s, st.fontSize, pos);
     const text = renderLabel(doc, "street", s.id, s.name, lp.x, lp.y, lp.fontSize, color);
     text.setAttribute("transform", `rotate(${fmt(lp.angle)} ${fmt(lp.x)} ${fmt(lp.y)})`);
     const [[x1, y1], [x2, y2]] = s.points;
@@ -810,13 +862,14 @@ function renderStreetLabel(
       fontSize: lp.fontSize,
     };
   }
-  // A ring's 2 labels are shown or left out together.
-  const placements = (s.ring ? [s.labelPos, (s.labelPos + 0.5) % 1] : [s.labelPos])
-    .map((labelPos) => curvedLabelPlacement({ ...s, labelPos }, st.fontSize));
+  const placements = (s.ring ? [pos, (pos + 0.5) % 1] : [pos])
+    .map((p) => curvedLabelPlacement(s, st.fontSize, p));
   const boxes = placements.map((lp) => pathLabelBoxes(lp, labelLength(s.name, lp.fontSize)));
+  // The first label's paths keep the ids of files of older versions, of one label.
+  const part = k === 0 ? "" : `-label${k + 1}`;
   return {
     texts: placements.map((lp, i) => renderPathLabel(doc, defs, "street", s.id, s.name, lp, color,
-      i === 0 ? "" : "-2")),
+      i === 0 ? part : `${part}-2`)),
     boxes: boxes.every((b) => b !== null) ? boxes.flat() as Point[][] : [],
     length: placements.reduce((sum, lp) => sum + pathLength(lp.path), 0),
     fontSize: placements[0].fontSize,
@@ -868,9 +921,12 @@ function renderLandmark(doc: Document, l: Landmark, st: MapStyle): SVGGElement {
     "data-label-dx": l.labelDx, "data-label-dy": l.labelDy,
     transform: `translate(${fmt(l.x)} ${fmt(l.y)})`,
   });
-  g.append(svgEl(doc, "path", {
-    d: LANDMARK_ICONS[l.kind], fill: st.landmarkColor, "fill-rule": "evenodd",
-  }));
+  // One with no icon is only its label: its group is empty.
+  if (!isIconless(l.kind)) {
+    g.append(svgEl(doc, "path", {
+      d: LANDMARK_ICONS[l.kind], fill: st.landmarkColor, "fill-rule": "evenodd",
+    }));
+  }
   return g;
 }
 

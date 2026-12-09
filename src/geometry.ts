@@ -11,7 +11,7 @@
  */
 
 import {
-  type BasinShape, type Castle, type Fringe, type Grid, innerIndexes, isBoxShape, type Island, isIsland,
+  type BasinShape, type Castle, type Fringe, type Grid, innerIndexes, isBoxShape, isIsland,
   isWater,
   pairKey, type Park, type Road, roadKind, type Sea, type Shore, type ShoreEnd, type Street, type Way,
 } from "./model";
@@ -192,11 +192,14 @@ function normals(line: Point[]): Point[] {
 /**
  * The polyline moved sideways by d, along the normal (-dy, dx) for d > 0;
  * mitred at bends, and at its ends if it is closed (ends where it starts).
+ * Where the line turns tighter than d, the moved line would run back and
+ * cross itself in a loop: the loop is cut out, its points put at the
+ * crossing (see cutLoops). It has as many points as the line.
  */
 export function offsetPolyline(line: Point[], d: number): Point[] {
   const ns = normals(line);
   const closed = line.length > 2 && dist(line[0], line[line.length - 1]) < 1e-9;
-  return line.map(([x, y], i): Point => {
+  return cutLoops(line, line.map(([x, y], i): Point => {
     const end = closed && (i === 0 || i === line.length - 1);
     const a = end ? ns[ns.length - 1] : ns[Math.max(0, i - 1)];
     const b = end ? ns[0] : ns[Math.min(ns.length - 1, i)];
@@ -207,7 +210,68 @@ export function offsetPolyline(line: Point[], d: number): Point[] {
     else [mx, my] = [mx / ml, my / ml];
     const k = d / Math.max(mx * b[0] + my * b[1], 1 / MITER_LIMIT);
     return [x + mx * k, y + my * k];
-  });
+  }));
+}
+
+/**
+ * The line moved sideways (see offsetPolyline; a fringe's outer border,
+ * moved by varying widths, too) without its loops. A loop
+ * starts where a segment runs back against the line's own; the segments
+ * before and after such a run cross: the points between them all go to
+ * the nearest such crossing. A run with no crossing (at an end) stays.
+ */
+function cutLoops(line: Point[], moved: Point[]): Point[] {
+  const out = moved.slice();
+  const back = (i: number) => (out[i + 1][0] - out[i][0]) * (line[i + 1][0] - line[i][0])
+    + (out[i + 1][1] - out[i][1]) * (line[i + 1][1] - line[i][1]) < 0;
+  let i = 0;
+  while (i < out.length - 1) {
+    if (!back(i)) {
+      i++;
+      continue;
+    }
+    let end = i; // the run of segments running back: i..end
+    while (end + 1 < out.length - 1 && back(end + 1)) end++;
+    const hit = loopCrossing(out, i, end);
+    if (hit) {
+      for (let k = hit.a + 1; k <= hit.b; k++) out[k] = hit.at;
+      i = hit.b;
+    } else {
+      i = end + 1;
+    }
+  }
+  return out;
+}
+
+/**
+ * The crossing of a segment before the run of segments `first`..`last`
+ * with one after it, nearest the run (fewest segments between them): segments
+ * a and b, at point `at`.
+ */
+function loopCrossing(line: Point[], first: number, last: number): { a: number; b: number; at: Point } | null {
+  const segments = line.length - 1;
+  for (let reach = 0; reach < segments; reach++) {
+    for (let before = 0; before <= reach; before++) {
+      const a = first - 1 - before;
+      const b = last + 1 + reach - before;
+      if (a < 0 || b >= segments) continue;
+      const at = segmentCrossing(line[a], line[a + 1], line[b], line[b + 1]);
+      if (at) return { a, b, at };
+    }
+  }
+  return null;
+}
+
+/** The point where segments pq and rs cross, if they do. */
+function segmentCrossing(p: Point, q: Point, r: Point, s: Point): Point | null {
+  const [dx, dy] = [q[0] - p[0], q[1] - p[1]];
+  const [ex, ey] = [s[0] - r[0], s[1] - r[1]];
+  const den = cross(dx, dy, ex, ey);
+  if (Math.abs(den) < 1e-12) return null;
+  const [wx, wy] = [r[0] - p[0], r[1] - p[1]];
+  const t = cross(wx, wy, ex, ey) / den;
+  const u = cross(wx, wy, dx, dy) / den;
+  return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? [p[0] + t * dx, p[1] + t * dy] : null;
 }
 
 /** The two long sides of the street, both from its start to its end. */
@@ -335,9 +399,14 @@ export function seaOutline(sea: Pick<Sea, "points" | "corners">): Point[] {
 
 /**
  * Fit the sea to a canvas of the size: move the ends of its shoreline to the
- * nearest points of the edge, and find the corners it is closed by.
+ * nearest points of the edge, and find the corners it is closed by. The open
+ * sea, with no shoreline, has all 4 corners.
  */
 export function fitSea(sea: Sea, width: number, height: number): void {
+  if (sea.points.length === 0) {
+    sea.corners = [[0, 0], [width, 0], [width, height], [0, height]];
+    return;
+  }
   const last = sea.points.length - 1;
   sea.points = sea.points.map((p, i) =>
     (i === 0 || i === last ? nearestEdgePoint(p, width, height) : p));
@@ -559,6 +628,12 @@ export function shapeOutline(shape: BasinShape, points: Point[]): Point[] {
       const a = (k * Math.PI) / (2 * QUARTER_SEGMENTS);
       return [hw * Math.cos(a), hh * Math.sin(a)];
     });
+  } else if (shape === "octagon") { // corners cut at 45°, from the top left clockwise
+    const c = (2 - Math.SQRT2) * Math.min(hw, hh); // all sides equal in a square box
+    local = [
+      [-hw + c, -hh], [hw - c, -hh], [hw, -hh + c], [hw, hh - c],
+      [hw - c, hh], [-hw + c, hh], [-hw, hh - c], [-hw, -hh + c],
+    ];
   } else if (shape === "capsule") { // semicircles left and right (see shapeFits)
     const r = Math.min(hw, hh);
     local = roundedBox(hw, hh, r, r);
@@ -572,10 +647,12 @@ export function shapeOutline(shape: BasinShape, points: Point[]): Point[] {
 /**
  * The outline of a square's lawn: its shape shrunk by `inset` on each side (a
  * box shape keeps its centre and direction, a polygon's sides move in
- * parallel). Null if the shape is too small for it: a side of the box no
- * longer than 2 × inset, or a side of the polygon vanishing or turning over.
+ * parallel, an octagon's too). Null if the shape is too small for it: a side
+ * of the box no longer than 2 × inset, or a side of the polygon vanishing or
+ * turning over.
  */
 export function lawnOutline(shape: BasinShape, points: Point[], inset: number): Point[] | null {
+  if (shape === "octagon") return lawnOutline("polygon", shapeOutline(shape, points), inset);
   if (isBoxShape(shape)) {
     const { c, u, hw, hh } = boxFrame(points);
     if (hw <= inset || hh <= inset) return null;
@@ -781,12 +858,13 @@ export function roadPieces(r: Shore): Point[][] {
 
 /**
  * Lines drawn along the sides of a street, square or water: a square's,
- * basin's or island's whole outline; a sea's shoreline only, not the canvas
- * edge. The sides of water and islands are their shorelines.
+ * basin's or island's whole outline; a seashore's shoreline only, not the
+ * canvas edge (the open sea has none). The sides of water and islands are
+ * their shorelines.
  */
 export function roadSides(r: Shore): Point[][] {
   if ("controls" in r) return streetSides(r);
-  if ("corners" in r) return [curvePoints(r.points)];
+  if ("corners" in r) return r.points.length > 0 ? [curvePoints(r.points)] : [];
   const outline = roadOutline(r);
   return [[...outline, outline[0]]];
 }
@@ -909,11 +987,12 @@ function coveredBy(poly: Point[], pieces: Point[][]): boolean {
  * junction: where a third way crosses the junction of two. Places are
  * compared by their exact convex parts, not by a hull around them, which
  * would reach beyond the place where a curve meets a way. Water meets
- * nothing where an island drawn after it covers it (see shoreLayers): ways
+ * nothing where an island (or a seashore's land: `islands` are all land
+ * drawn over water) drawn after it covers it (see shoreLayers): ways
  * meeting there meet as on land.
  */
 export function findJunctions(
-  roads: Road[], quays: QuayPieces[] = [], islands: Island[] = [],
+  roads: Road[], quays: QuayPieces[] = [], islands: Shore[] = [],
 ): Junction[] {
   const ways: Way[] = [...roads, ...quays.map((q) => q.quay)];
   const pieces = [...roads.map(roadPieces), ...quays.map((q) => q.pieces)];
@@ -1517,7 +1596,7 @@ export function fringeBands(all: FringeShores[]): Map<number, Band[]> {
     const unit = offsetPolyline(s.line, s.fringe.type === "beach" ? -1 : 1);
     const outer = s.line.map(([x, y], k): Point =>
       [x + (unit[k][0] - x) * widths[k], y + (unit[k][1] - y) * widths[k]]);
-    bands.get(s.fringe.id)!.push([s.line, cutLoops(outer)]);
+    bands.get(s.fringe.id)!.push([s.line, cutLoops(s.line, outer)]);
   });
   return bands;
 }
@@ -1548,36 +1627,6 @@ export function fringeBand(f: Fringe, shore: Point[]): Band {
   return fringeBands([{ fringe: f, shores: [shore] }]).get(f.id)![0];
 }
 
-/** Where segments a-b and c-d cross, if they do. */
-function segmentCrossing(a: Point, b: Point, c: Point, d: Point): Point | null {
-  const [rx, ry] = [b[0] - a[0], b[1] - a[1]];
-  const [sx, sy] = [d[0] - c[0], d[1] - c[1]];
-  const den = cross(rx, ry, sx, sy);
-  if (Math.abs(den) < 1e-12) return null;
-  const t = cross(c[0] - a[0], c[1] - a[1], sx, sy) / den;
-  const u = cross(c[0] - a[0], c[1] - a[1], rx, ry) / den;
-  return t > 0 && t < 1 && u > 0 && u < 1 ? [a[0] + t * rx, a[1] + t * ry] : null;
-}
-
-/**
- * The line with the loops it makes by crossing itself cut off, as a side
- * moved out on the inner side of a sharp bend makes: the points of a loop
- * all become the crossing point, so the line keeps its number of points.
- */
-function cutLoops(line: Point[]): Point[] {
-  const out = line.slice();
-  for (let i = 0; i < out.length - 3; i++) {
-    for (let j = out.length - 2; j >= i + 2; j--) {
-      const p = segmentCrossing(out[i], out[i + 1], out[j], out[j + 1]);
-      if (!p) continue;
-      for (let k = i + 1; k <= j; k++) out[k] = p;
-      i = j - 1;
-      break;
-    }
-  }
-  return out;
-}
-
 /** Outline of a band: the shoreline forth, the outer border back. */
 export function bandOutline([shore, outer]: Band): Point[] {
   return [...shore, ...outer.slice().reverse()];
@@ -1590,7 +1639,7 @@ export function bandOutline([shore, outer]: Band): Point[] {
 export function fringeLabelLine(f: Fringe, shores: Point[][], waters: Shore[]): Point[] {
   if (shores.length === 0) return [shorePoint(f.from, waters), shorePoint(f.to, waters)];
   const longest = shores.reduce((p, q) => (pathLength(q) > pathLength(p) ? q : p));
-  return cutLoops(offsetPolyline(longest, ((f.type === "beach" ? -1 : 1) * f.width) / 2));
+  return offsetPolyline(longest, ((f.type === "beach" ? -1 : 1) * f.width) / 2);
 }
 
 // ---------- street grids ----------
@@ -1605,6 +1654,18 @@ const GRID_SPLIT_DEPTH = 10;
 const GRID_CUT_TURN = 30;
 /** How much narrower an irregular grid's street is than those of the rank above it. */
 const GRID_RANK_NARROWING = 0.8;
+/** Narrowest a braided grid's street is: this share of the grid's width. */
+const BRAID_MIN_WIDTH = 0.5;
+/** How far a braided grid's street drifts sideways at a turn, at most: this share of its bends' depth. */
+const BRAID_DRIFT = 0.5;
+/** Shallowest a braided grid's bend control is: this share of the bends' depth. */
+const BRAID_SHALLOWEST = 0.3;
+/** How far a braided grid's bend is shifted forward or back, at most, at winding 100: a share of a bend's length. */
+const BRAID_LEAN = 0.8;
+/** A braided grid's branch is this share of its street's width, give or take a third. */
+const BRAID_BRANCH_WIDTH = 0.5;
+/** Least a braided grid's branch strays from its street round an island: its street's widths; at most twice. */
+const BRAID_ISLAND = 1.5;
 
 /** A street of a grid, or a piece of one cropped by the grid's polygon (see Street). */
 export interface GridStreet {
@@ -1732,14 +1793,17 @@ function arcPoints([cx, cy]: Point, r: number, a: number, span: number): Point[]
  * than minLength are left out. A rectangular grid's streets of each
  * direction are spaced evenly across the polygon's extent, the middle one
  * (or pair) around the origin; a radial grid's radii run from the origin at
- * even angles, the first up, and its rings are spaced evenly out to the
- * circle inscribed in the polygon around its centre. Randomness shifts each
+ * even angles, the first up, and its rings around the origin are spaced
+ * evenly from it to the polygon's farthest vertex, with a gap of one spacing
+ * left beyond the last, as a rectangular grid's. Randomness shifts each
  * from its even place by up to that share of the spacing. A ring the polygon
  * crops is cut into curved streets. An irregular grid's streets split the
- * polygon in turn (see splitStreets).
+ * polygon in turn (see splitStreets); a braided grid's wind across it (see
+ * braidedStreets).
  */
 export function gridStreets(g: Grid, minLength: number): GridStreet[] {
   if (g.type === "irregular") return splitStreets(g, minLength);
+  if (g.type === "braided") return braidedStreets(g, minLength);
   const poly = g.points;
   const { origin: o, u, up } = gridFrame(g);
   const random = seededRandom(g.seed);
@@ -1775,11 +1839,10 @@ export function gridStreets(g: Grid, minLength: number): GridStreet[] {
     const dir = rotatePoint(up, [0, 0], k * step + shift(step));
     straight([o[0] - (dir[0] * g.width) / 2, o[1] - (dir[1] * g.width) / 2], dir);
   }
-  const centre = polygonCenter(poly);
-  const inradius = Math.min(
-    ...poly.map((p, i) => segmentDistance(centre, p, poly[(i + 1) % poly.length])));
+  // Rings are spaced evenly from the origin out to the polygon's farthest point, wherever the origin is.
+  const ringStep = Math.max(...poly.map((p) => dist(p, o))) / (n2 + 1);
   for (let k = 1; k <= n2; k++) {
-    const r = (inradius * k) / n2 + shift(inradius / n2);
+    const r = ringStep * k + shift(ringStep);
     if (r * Math.PI < minLength) continue;
     const circle = Array.from({ length: GRID_RING_SEGMENTS + 1 }, (_, i): Point => {
       const a = (2 * Math.PI * i) / GRID_RING_SEGMENTS;
@@ -1891,6 +1954,88 @@ function splitStreets(g: Grid, minLength: number): GridStreet[] {
 }
 
 /**
+ * The streets of a braided grid, as channels of a river delta or a maze of
+ * trails. They are laid out in the grid's frame (x along u, y along up):
+ * counts[0] curved streets along u, spaced as a rectangular grid's
+ * horizontal streets. Each runs between where the straight line at its place
+ * enters the polygon and where it last leaves it, and is not cropped by it,
+ * so it may wind out of it. It makes counts[1] turns: bends about evenly
+ * apart, each to the other side than the one before, of two curve controls
+ * each, at random depths up to `winding`% of a bend's length, and leaning
+ * forward or back at random, the more the higher the winding, so that bends
+ * are lopsided and may overhang; at each it drifts sideways at random too,
+ * so streets may cross. Its width is
+ * random, from BRAID_MIN_WIDTH to 1 times the grid's width. Every second
+ * turn, a branch splits off it at random and rejoins it a turn or two on,
+ * round an island, or joins the next street.
+ */
+function braidedStreets(g: Grid, minLength: number): GridStreet[] {
+  const { origin: o, u, up } = gridFrame(g);
+  const random = seededRandom(g.seed);
+  const between = (a: number, b: number) => a + ((random() + 1) / 2) * (b - a);
+  const side = () => (random() < 0 ? -1 : 1);
+  const frame = ([x, y]: Point): Point =>
+    [(x - o[0]) * u[0] + (y - o[1]) * u[1], (x - o[0]) * up[0] + (y - o[1]) * up[1]];
+  const place = ([x, y]: Point): Point => [o[0] + u[0] * x + up[0] * y, o[1] + u[1] * x + up[1] * y];
+  const poly = g.points.map(frame);
+  const [x1, y1, x2, y2] = boundingBox(poly);
+  const [n, turns] = g.counts;
+  const step = (y2 - y1) / (n + 1);
+  const lines: { path: Point[]; ctrl: Point[]; width: number }[] = [];
+  for (let k = 0; k < n; k++) {
+    const y = (k - (n - 1) / 2) * step;
+    const runs = polylineInPolygon([[x1 - 1, y], [x2 + 1, y]], poly);
+    if (runs.length === 0) continue;
+    const [a, b] = [runs[0][0][0], runs[runs.length - 1].at(-1)![0]];
+    if (b - a < minLength) continue;
+    const bend = (b - a) / (turns + 1);
+    const depth = (bend * g.winding) / 100;
+    const ctrl: Point[] = [[a, y]];
+    let drift = 0;
+    let towards = side();
+    for (let i = 1; i <= turns; i++) {
+      drift += random() * depth * BRAID_DRIFT;
+      // A bend of two controls on its side, well apart so that it stays round, at unequal
+      // depths: lopsided or flat topped. It is shifted forward or back as far as the winding
+      // allows: where the next leans the other way, the stretch between them runs back,
+      // overhanging.
+      const x = a + (i + (random() * g.winding * BRAID_LEAN) / 100) * bend;
+      const half = bend * between(0.2, 0.35);
+      for (const dx of [-half, half]) {
+        ctrl.push([x + dx, y + drift + towards * depth * between(BRAID_SHALLOWEST, 1)]);
+      }
+      towards = -towards;
+    }
+    ctrl.push([b, y + drift]);
+    lines.push({ path: curvePoints(ctrl), ctrl, width: g.width * between(BRAID_MIN_WIDTH, 1) });
+  }
+  const branches = lines.flatMap((line, k) => Array.from({ length: Math.floor(turns / 2) }, () => {
+    const t1 = between(0.05, 0.75);
+    const t2 = Math.min(0.98, t1 + between(1, 2) / (turns + 1));
+    const next = lines[k + 1];
+    const join = next !== undefined && random() < 0;
+    const away = side() * line.width * between(BRAID_ISLAND, 2 * BRAID_ISLAND);
+    // Its controls, one per half bend, follow its street: off to one side and back round an
+    // island, or over to the next street.
+    const m = Math.max(2, Math.round((t2 - t1) * (turns + 1) * 2));
+    const ctrl = Array.from({ length: m + 1 }, (_, i): Point => {
+      const [s, t] = [i / m, t1 + ((t2 - t1) * i) / m];
+      const [x, y] = pointOnPath(line.path, t);
+      if (!join) return [x, y + away * Math.sin(Math.PI * s)];
+      const [nx, ny] = pointOnPath(next.path, t);
+      const w = smoothStep(s);
+      return [x + (nx - x) * w, y + (ny - y) * w];
+    });
+    return { ctrl, width: line.width * BRAID_BRANCH_WIDTH * between(2 / 3, 4 / 3) };
+  }));
+  return [...lines, ...branches]
+    .filter(({ ctrl }) => dist(ctrl[0], ctrl[ctrl.length - 1]) >= minLength)
+    .map(({ ctrl, width }) => ({
+      points: ctrl.map(place), controls: innerIndexes(ctrl), ring: false, width,
+    }));
+}
+
+/**
  * Direction of a straight street normalised to [-90, 90) so text is never
  * upside down. Vertical streets get -90: text reads bottom-to-top.
  */
@@ -1918,12 +2063,15 @@ export interface LabelPlacement {
   fontSize: number;
 }
 
-/** Label at s.labelPos along a straight street, inside it, in the font size that fits (labelFontSize). */
-export function labelPlacement(s: Street, fontSize: number): LabelPlacement {
+/**
+ * Label at `pos` (one of s.labels) along a straight street, inside it, in
+ * the font size that fits (labelFontSize).
+ */
+export function labelPlacement(s: Street, fontSize: number, pos: number): LabelPlacement {
   const [[x1, y1], [x2, y2]] = s.points;
   return {
-    x: x1 + s.labelPos * (x2 - x1),
-    y: y1 + s.labelPos * (y2 - y1),
+    x: x1 + pos * (x2 - x1),
+    y: y1 + pos * (y2 - y1),
     angle: labelAngle(s),
     fontSize: labelFontSize(s.width, fontSize),
   };
@@ -1938,14 +2086,14 @@ export interface CurvedLabelPlacement {
 }
 
 /**
- * Label at s.labelPos along a curved street, bent along it, inside it, in
- * the font size that fits.
+ * Label at `pos` (one of s.labels) along a curved street, bent along it,
+ * inside it, in the font size that fits.
  */
-export function curvedLabelPlacement(s: Street, fontSize: number): CurvedLabelPlacement {
-  if (!s.ring) return pathLabelPlacement(streetPath(s), s, fontSize);
+export function curvedLabelPlacement(s: Street, fontSize: number, pos: number): CurvedLabelPlacement {
+  if (!s.ring) return pathLabelPlacement(streetPath(s), { width: s.width, labelPos: pos }, fontSize);
   // A ring's label runs along the half of it centred on the label, so as not to be upside down.
   const path = streetPath(s);
-  const [a, b] = [s.labelPos - 0.25, s.labelPos + 0.25];
+  const [a, b] = [pos - 0.25, pos + 0.25];
   const half = a < 0 ? [...subPath(path, a + 1, 1), ...subPath(path, 0, b).slice(1)]
     : b > 1 ? [...subPath(path, a, 1), ...subPath(path, 0, b - 1).slice(1)]
       : subPath(path, a, b);

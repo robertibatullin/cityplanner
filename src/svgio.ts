@@ -6,8 +6,9 @@ import {
   CASTLE_TOWERS, type CastleShape, type CastleTowers, CityMap,
   DEFAULT_MAP_HEIGHT,
   DEFAULT_MAP_WIDTH, type District, type Fringe, FRINGE_TYPES, type FringeType, type Grid,
-  GRID_TYPES, type GridType, innerIndexes, isBoxShape, type Island, LANDMARK_KINDS, type Landmark, type LandmarkKind, type Park, type Sea, SHAPE_KINDS,
+  GRID_TYPES, GRID_WINDING, type GridType, innerIndexes, isBoxShape, type Island, LANDMARK_KINDS, type Landmark, type LandmarkKind, type Park, type Sea, SHAPE_KINDS,
   type ShapeKind, type ShoreEnd, type Square, type Station, STREET_TYPES, type Street, type StreetType,
+  ICONLESS_KINDS, type IconlessKind,
 } from "./model";
 import { renderMap, styleAttr, SVG_NS } from "./render";
 import { DEFAULT_STYLE, DISTRICT_COLORS, type MapStyle } from "./style";
@@ -44,16 +45,19 @@ export function parseMap(text: string): CityMap {
   if (root.localName !== "svg" || root.namespaceURI !== SVG_NS) {
     throw new Error("Not an SVG file");
   }
+  // A map of sea background has its open sea; files of older versions are of land background.
+  const openSea = root.querySelector("polygon.open-sea");
   const map = new CityMap(
     optionalNumber(root, "width", DEFAULT_MAP_WIDTH),
     optionalNumber(root, "height", DEFAULT_MAP_HEIGHT),
+    openSea !== null,
   );
+  if (openSea && map.openSea) map.openSea.over = parseIds(openSea, "data-over");
   map.style = parseStyle(root);
   const all = (selector: string) => Array.from(root.querySelectorAll(selector));
   // Streets are kept in the order drawn, which is by id; the file has them in layers.
   map.streets = all("g.street").map(parseStreet).sort((a, b) => a.id - b.id);
-  map.landmarks = all("g.landmark").map(parseLandmark);
-  map.parks = all("polygon.park").map((el) => parseArea(el, "park"));
+  map.landmarks = all("g.landmark").map(parseLandmark);  map.parks = all("polygon.park").map((el) => parseArea(el, "park"));
   map.districts = all("polygon.district").map(parseDistrict);
   map.buildings = all("polygon.building").map(parseBuilding);
   map.castles = all("polygon.castle").map(parseCastle);
@@ -126,8 +130,10 @@ function parseGrid(el: Element): Grid {
     counts: [counts[0], counts[1]],
     width: requiredNumber(el, "data-width"),
     randomness: requiredNumber(el, "data-randomness"),
+    winding: optionalNumber(el, "data-winding", GRID_WINDING),
     seed: requiredNumber(el, "data-seed"),
     pedestrian: el.getAttribute("data-pedestrian") === "true",
+    water: el.getAttribute("data-water") === "true",
     streets: parseIds(el, "data-streets"),
   };
 }
@@ -171,7 +177,7 @@ function parseFringe(g: Element): Fringe {
     to: end("data-to"),
     via,
     width: requiredNumber(g, "data-width"),
-    labelPos: optionalNumber(g, "data-label-pos", 0.5),
+    labels: parseLabelPositions(g),
     over: parseIds(g, "data-over"),
   };
 }
@@ -192,10 +198,11 @@ function parseStyle(root: Element): MapStyle {
  * Files of older versions have only straight auto streets, with ends in
  * data-x1 ... data-y2; later ones mark a street drawn curved by
  * data-curved, all its inner points being curve controls. A ring has the 4
- * corners of its box.
+ * corners of its box. Waterways were of type canal or river.
  */
 function parseStreet(g: Element): Street {
-  const type = (g.getAttribute("data-type") ?? "auto") as StreetType;
+  const raw = g.getAttribute("data-type") ?? "auto";
+  const type = (raw === "canal" || raw === "river" ? "water" : raw) as StreetType;
   if (!STREET_TYPES.includes(type)) malformed("data-type", type);
   const ring = g.getAttribute("data-ring") === "true";
   const points: Point[] = g.hasAttribute("data-points")
@@ -217,14 +224,22 @@ function parseStreet(g: Element): Street {
     controls,
     ring,
     width: requiredNumber(g, "data-width"),
-    labelPos: optionalNumber(g, "data-label-pos", 0.5),
+    labels: parseLabelPositions(g),
     over: parseIds(g, "data-over"),
   };
 }
 
+/** A street's or fringe's label positions; files of older versions have one, or none: in the middle. */
+function parseLabelPositions(g: Element): number[] {
+  const raw = g.getAttribute("data-label-pos") ?? "";
+  const labels = raw.split(/\s+/).filter((part) => part !== "").map(Number);
+  if (labels.some((p) => !Number.isFinite(p))) malformed("data-label-pos", raw);
+  return labels.length > 0 ? labels : [0.5];
+}
+
 function parseLandmark(g: Element): Landmark {
-  const kind = g.getAttribute("data-kind") as LandmarkKind;
-  if (!LANDMARK_KINDS.includes(kind)) malformed("data-kind", kind ?? "");
+  const kind = g.getAttribute("data-kind") as LandmarkKind | IconlessKind;
+  if (![...LANDMARK_KINDS, ...ICONLESS_KINDS].includes(kind)) malformed("data-kind", kind ?? "");
   return {
     id: requiredNumber(g, "data-landmark"),
     kind,
@@ -301,11 +316,13 @@ function parseIsland(el: Element): Island {
   return { ...parseShaped<BasinShape>(el, "island", BASIN_SHAPES), type: "island" };
 }
 
-/** A sea's corners are found from the canvas size once the map is read. */
+/** A seashore's corners are found from the canvas size once the map is read. */
 function parseSea(el: Element): Sea {
+  const type = el.getAttribute("data-type") ?? "sea";
+  if (type !== "sea" && type !== "land") malformed("data-type", type);
   return {
     ...parseArea(el, "sea"),
-    type: "sea",
+    type,
     points: parsePoints(el, "data-points", 2),
     clockwise: el.getAttribute("data-clockwise") === "true",
     corners: [],

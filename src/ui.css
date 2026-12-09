@@ -114,6 +114,11 @@ body {
   stroke-width: 3px;
 }
 
+/* The open sea is no object: clicks pass through it, to districts under it, as on land. */
+.workspace polygon.open-sea {
+  pointer-events: none;
+}
+
 /* A fringe is clicked and marked by the outline of all its bands. */
 .workspace g.fringe > .hit {
   pointer-events: all;

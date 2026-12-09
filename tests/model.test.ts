@@ -5,14 +5,15 @@ import {
 } from "../src/model";
 import { DEFAULT_STYLE, DISTRICT_COLORS } from "../src/style";
 describe("Water", () => {
-  it("makes canals straight, rivers curved and twice as wide, named per type", () => {
+  it("makes waterways as wide as new streets, numbered apart from them", () => {
     const m = new CityMap();
-    const canal = m.addWaterway("canal", [[0, 0], [100, 0]]);
-    const river = m.addWaterway("river", [[0, 50], [50, 80], [100, 50]]);
-    expect(canal).toMatchObject({ type: "canal", controls: [], name: "Canal #1",
+    m.addStreet([[0, 0], [100, 100]]);
+    const a = m.addWaterway([[0, 0], [100, 0]]);
+    const b = m.addWaterway([[0, 50], [50, 80], [100, 50]], [1]);
+    expect(a).toMatchObject({ type: "water", controls: [], name: "Waterway #1",
       width: DEFAULT_STYLE.streetWidth });
-    expect(river).toMatchObject({ type: "river", controls: [1], name: "River #1",
-      width: 2 * DEFAULT_STYLE.streetWidth });
+    expect(b).toMatchObject({ type: "water", controls: [1], name: "Waterway #2",
+      width: DEFAULT_STYLE.streetWidth });
   });
 
   it("numbers basins and seas with streets, and deletes them with their tunnels", () => {
@@ -34,7 +35,7 @@ describe("Water", () => {
     const m = new CityMap();
     const s = m.addStreet([[0, 0], [100, 0]]);
     const rail = m.addRailway([[0, 10], [100, 10]]);
-    const river = m.addWaterway("river", [[50, -50], [50, 50]]);
+    const river = m.addWaterway([[50, -50], [50, 50]]);
     const basin = m.addBasin("rectangle", [[0, 0], [10, 0], [10, 10], [0, 10]]);
     const q = m.addSquare("rectangle", [[0, 0], [10, 0], [10, 10], [0, 10]]);
     expect(upperStreet(s, river)).toBe(s.id);
@@ -54,7 +55,7 @@ describe("Layers of a junction", () => {
   const m = new CityMap();
   const down = m.addStreet([[0, 0], [100, 0]]);
   const up = m.addStreet([[0, 10], [100, 10]]);
-  const river = m.addWaterway("river", [[0, 20], [100, 20]]);
+  const river = m.addWaterway([[0, 20], [100, 20]]);
   const ways = [down, up, river];
   const pairs: [Road, Road][] = [[down, up], [down, river], [up, river]];
 

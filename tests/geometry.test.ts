@@ -63,7 +63,7 @@ describe("street grid", () => {
     expectPoints(pieces.flatMap((s) => s.points), [[0, 50], [60, 50], [140, 50], [200, 50]]);
   });
 
-  it("radial: radii from the origin, the first up, and a ring inscribed in the polygon", () => {
+  it("radial: radii from the origin, the first up, and a ring halfway to the farthest corner", () => {
     const streets = gridStreets(grid("radial", SQUARE, { width: 10 }), 10);
     expect(streets).toHaveLength(4);
     const [up] = streets;
@@ -71,7 +71,9 @@ describe("street grid", () => {
     expect(up.points[0][1]).toBeCloseTo(100 + 10 / 2); // half a street width behind the origin
     expect(up.points[1][1]).toBeCloseTo(0);
     expect(streets[3]).toMatchObject({ ring: true, controls: [] });
-    expect(streets[3].points).toEqual([[0, 0], [200, 0], [200, 200], [0, 200]]);
+    const r = Math.hypot(100, 100) / 2;
+    expectPoints(streets[3].points,
+      [[100 - r, 100 - r], [100 + r, 100 - r], [100 + r, 100 + r], [100 - r, 100 + r]]);
   });
 
   it("radial: a ring the polygon crops becomes a curved street along its arc", () => {
@@ -79,9 +81,19 @@ describe("street grid", () => {
     expect(streets).toHaveLength(1);
     expect(streets[0]).toMatchObject({ ring: false, controls: innerIndexes(streets[0].points) });
     for (const [x, y] of curvePoints(streets[0].points)) {
-      expect(Math.hypot(x - 150, y - 100)).toBeCloseTo(100, 0);
-      expect(x).toBeLessThanOrEqual(200 + 1e-6);
+      expect(Math.hypot(x - 150, y - 100)).toBeCloseTo(Math.hypot(150, 100) / 2, 0);
+      expect(x).toBeLessThanOrEqual(200 + 0.01); // ends found on a polygonal circle
     }
+  });
+
+  it("radial: with the origin in a corner, rings fill the polygon evenly out to the far corner", () => {
+    const streets = gridStreets(grid("radial", SQUARE, { counts: [0, 5], dx: -100, dy: 100 }), 10);
+    expect(streets).toHaveLength(5);
+    const step = Math.hypot(200, 200) / 6;
+    streets.forEach((s, k) => {
+      const [x, y] = s.points[0];
+      expect(Math.hypot(x - 0, y - 200)).toBeCloseTo(step * (k + 1));
+    });
   });
 
   it("shifts streets at random, the same for the same seed", () => {
@@ -160,6 +172,30 @@ describe("street grid", () => {
     }
   });
 
+  it("braided: winding streets across the polygon, with branches splitting off them", () => {
+    const g = grid("braided", SQUARE, { counts: [3, 4], winding: 0, width: 20 });
+    const streets = gridStreets(g, 10);
+    // 3 streets, each with a branch per 2 turns.
+    expect(streets).toHaveLength(3 + 3 * 2);
+    const lines = streets.slice(0, 3);
+    // With no winding, straight across, spaced as a rectangular grid's; each turn 2 curve controls.
+    expect(lines.map((s) => s.points.map(([, y]) => y))).toEqual([150, 100, 50].map((y) => Array(10).fill(y)));
+    expect(lines.map((s) => [s.points[0][0], s.points[9][0]])).toEqual([[0, 200], [0, 200], [0, 200]]);
+    expect(lines.every((s) => s.controls.join() === "1,2,3,4,5,6,7,8")).toBe(true);
+    expect(lines.every((s) => s.width >= 10 && s.width <= 20)).toBe(true);
+    // Branches split off a street and rejoin it, round an island, or the next one, curved.
+    const onLine = (y: number) => [150, 100, 50].some((l) => Math.abs(y - l) < 1e-9);
+    for (const b of streets.slice(3)) {
+      expect(b.controls).toEqual(innerIndexes(b.points));
+      expect(onLine(b.points[0][1]) && onLine(b.points.at(-1)![1])).toBe(true);
+      expect(b.points.some(([, y]) => !onLine(y))).toBe(true);
+    }
+    // Random, the same for the same seed; winding moves them off the straight line.
+    expect(gridStreets(g, 10)).toEqual(streets);
+    const winding = gridStreets({ ...g, winding: 60 }, 10);
+    expect(winding[0].points.some(([, y]) => Math.abs(y - 150) > 1)).toBe(true);
+  });
+
   it("has its anchor above the origin, midway from the centre to the edge", () => {
     expect(gridAnchor(grid("rectangular"))).toEqual([100, 50]);
     expect(gridAnchor(grid("rectangular", SQUARE, { dx: 20, dy: 10 }))).toEqual([120, 60]);
@@ -171,7 +207,7 @@ const FONT = 12;
 function street(x1: number, y1: number, x2: number, y2: number, width = 20, id = 1): Street {
   return {
     id, name: "S", type: "auto", points: [[x1, y1], [x2, y2]], controls: [], ring: false, width,
-    labelPos: 0.5, over: [],
+    labels: [0.5], over: [],
   };
 }
 
@@ -203,7 +239,7 @@ describe("ring street", () => {
 
   it("bends its label along the half of it around the label, left to right", () => {
     for (const labelPos of [0.05, 0.25, 0.5, 0.75, 0.95]) {
-      const lp = curvedLabelPlacement({ ...ring(0, 0, 200, 200, 20), labelPos }, FONT);
+      const lp = curvedLabelPlacement(ring(0, 0, 200, 200, 20), FONT, labelPos);
       expect(lp.pos).toBe(0.5);
       expect(lp.path[lp.path.length - 1][0]).toBeGreaterThanOrEqual(lp.path[0][0]);
     }
@@ -240,6 +276,32 @@ describe("street shape", () => {
     const side = offsetPolyline([[0, 0], [100, 0], [100, 100]], 10);
     // Normal (-dy, dx) of a rightward line points down: the side runs inside the bend.
     expectPoints(side, [[0, 10], [90, 10], [90, 100]]);
+  });
+
+  it("cuts the loop of a side inside a turn tighter than the street is wide", () => {
+    /** Segments of the line, not next to each other, that cross: none in a side without loops. */
+    const crossings = (line: Point[]) => {
+      const pts = line.filter((p, i) => i === 0 || Math.hypot(p[0] - line[i - 1][0], p[1] - line[i - 1][1]) > 1e-9);
+      let n = 0;
+      for (let i = 0; i < pts.length - 1; i++) {
+        for (let j = i + 2; j < pts.length - 1; j++) {
+          const [p, q, r, s] = [pts[i], pts[i + 1], pts[j], pts[j + 1]];
+          const side = (a: Point, b: Point, c: Point) => Math.sign((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+          if (side(p, q, r) * side(p, q, s) < 0 && side(r, s, p) * side(r, s, q) < 0) n++;
+        }
+      }
+      return n;
+    };
+    // A curved hairpin, 60 wide, turning on a radius of about 21, its legs spreading apart.
+    const hairpin: Street = { ...street(0, 0, 0, 40, 60), points: [[0, -60], [300, 20], [0, 100]], controls: [1] };
+    const path = streetPath(hairpin);
+    const [left, right] = streetSides(hairpin);
+    expect(crossings(offsetPolyline(path, 0)) + crossings(left) + crossings(right)).toBe(0);
+    expect(left).toHaveLength(path.length);
+    expect(right).toHaveLength(path.length);
+    // The inner side's loop is cut: its points there are put at one point, the crossing.
+    const repeated = (line: Point[]) => line.some((p, i) => i > 0 && p[0] === line[i - 1][0] && p[1] === line[i - 1][1]);
+    expect(repeated(left) || repeated(right)).toBe(true);
   });
 });
 
@@ -311,15 +373,14 @@ describe("curve", () => {
 
   it("has its label path left to right, flipping the label position", () => {
     const c = curve([[200, 0], [100, 50], [0, 0]], 20);
-    c.labelPos = 0.25;
-    const lp = curvedLabelPlacement(c, FONT);
+    const lp = curvedLabelPlacement(c, FONT, 0.25);
     expect(lp.path[0][0]).toBeLessThan(lp.path[lp.path.length - 1][0]);
     expect(lp.pos).toBeCloseTo(0.75);
     expect(lp.fontSize).toBe(FONT);
   });
 
   it("has its label inside a narrow street, in a font scaled down to fit", () => {
-    const lp = curvedLabelPlacement(curve([[0, 0], [100, 0], [200, 0]], 6), FONT);
+    const lp = curvedLabelPlacement(curve([[0, 0], [100, 0], [200, 0]], 6), FONT, 0.5);
     expect(lp.fontSize).toBeCloseTo(6 / (1 + 2 * LABEL_PADDING));
     expect(lp.path[0][1]).toBeCloseTo(0);
   });
@@ -345,24 +406,23 @@ describe("label", () => {
   });
 
   it("goes inside a wide street, in the map's font size", () => {
-    const lp = labelPlacement(street(0, 0, 100, 0, 20), FONT);
+    const lp = labelPlacement(street(0, 0, 100, 0, 20), FONT, 0.5);
     expect(lp.fontSize).toBe(FONT);
     expect(lp.x).toBeCloseTo(50);
     expect(lp.y).toBeCloseTo(0);
   });
 
   it("goes inside a narrow street, in a font scaled down to fit", () => {
-    const lp = labelPlacement(street(40, 0, 40, 100, 6), FONT);
+    const lp = labelPlacement(street(40, 0, 40, 100, 6), FONT, 0.5);
     expect(lp.fontSize).toBeCloseTo(6 / (1 + 2 * LABEL_PADDING));
     expect(lp.angle).toBeCloseTo(-90);
     expect(lp.x).toBeCloseTo(40);
     expect(lp.y).toBeCloseTo(50);
   });
 
-  it("sits at labelPos along the street", () => {
+  it("sits at its position along the street", () => {
     const s = street(0, 0, 200, 0);
-    s.labelPos = 0.25;
-    expect(labelPlacement(s, FONT).x).toBeCloseTo(50);
+    expect(labelPlacement(s, FONT, 0.25).x).toBeCloseTo(50);
   });
 
   it("projects a point onto the street, clamped to its ends", () => {
@@ -408,8 +468,8 @@ describe("junctions", () => {
   it("joins ways only where their places really overlap, not a hull around a curve's", () => {
     const m = new CityMap();
     m.addStreet([[125, 240], [560, 190]]); // 1: runs along the river's edge for a while
-    m.addWaterway("canal", [[270, 30], [400, 660]]); // 2
-    m.addWaterway("river", [[15, 130], [300, 200], [700, 235]]); // 3
+    m.addWaterway([[270, 30], [400, 660]]); // 2
+    m.addWaterway([[15, 130], [300, 200], [700, 235]], [1]).width = 40; // 3
     m.addRailway([[110, 140], [220, 210], [270, 560], [540, 580]]); // 4: crosses all, apart
     expect(findJunctions(m.roads()).map((j) => j.ways.map((w) => w.id)))
       .toEqual([[1, 2, 3], [1, 4], [2, 4], [3, 4]]);
@@ -654,7 +714,7 @@ describe("shoreline fringes", () => {
 
   it("puts a waterway's quays outside it, on either side", () => {
     const m = new CityMap();
-    const canal = m.addWaterway("canal", [[0, 100], [400, 100]]); // 20 wide
+    const canal = m.addWaterway([[0, 100], [400, 100]]); // 20 wide
     for (const side of [0, 1]) {
       const c = course(m, { water: canal.id, side, pos: 0.1 }, { water: canal.id, side, pos: 0.9 });
       const [shore, outer] = fringeBand(m.addFringe("quay", c), c.line);
@@ -665,7 +725,7 @@ describe("shoreline fringes", () => {
   // A canal's lower bank (y = 110) merging into the left side of a basin (x = 250).
   const merged = () => {
     const m = new CityMap();
-    const canal = m.addWaterway("canal", [[0, 100], [300, 100]]);
+    const canal = m.addWaterway([[0, 100], [300, 100]]);
     const basin = m.addBasin("rectangle", [[250, 0], [400, 0], [400, 200], [250, 200]]);
     // The canal's lower bank is its side 0; (250, 150) is 550 of the basin's 700.
     const c = course(m, { water: canal.id, side: 0, pos: 0.25 }, { water: basin.id, side: 0, pos: 550 / 700 });
@@ -700,7 +760,7 @@ describe("shoreline fringes", () => {
 
   it("merges fringes of one type overlapping along a shoreline, blending their widths", () => {
     const m = new CityMap();
-    const canal = m.addWaterway("canal", [[0, 100], [1000, 100]]);
+    const canal = m.addWaterway([[0, 100], [1000, 100]]);
     // Beaches on the lower bank (y = 110), toward the water: 10 wide, then 30 wide.
     const end = (pos: number): ShoreEnd => ({ water: canal.id, side: 0, pos });
     const a = m.addFringe("beach", course(m, end(0.1), end(0.5)));
@@ -811,7 +871,7 @@ describe("island", () => {
     expect(length(pond.id)).toBeCloseTo(pathLength(roadSides(pond)[0]));
     expect(length(island.id)).toBeCloseTo(400);
     // A canal drawn later across the island's edge opens the island's shoreline there.
-    const canal = m.addWaterway("canal", [[200, 100], [200, 250]]); // x from 190 to 210
+    const canal = m.addWaterway([[200, 100], [200, 250]]); // x from 190 to 210
     const after = shoreRuns(m.shores());
     const islandLength = after.filter((r) => r.water === island.id).reduce((s, r) => s + r.length, 0);
     expect(islandLength).toBeCloseTo(380);
@@ -907,5 +967,29 @@ describe("lawn", () => {
     expectPoints(lawnOutline("polygon", l.slice().reverse(), 10)!,
       [[10, 90], [30, 90], [30, 30], [90, 30], [90, 10], [10, 10]]);
     expect(lawnOutline("polygon", l, 25)).toBeNull(); // the arms are 40 wide
+  });
+});
+
+describe("octagon", () => {
+  const sides = (outline: Point[]) => outline.map((p, i) => {
+    const q = outline[(i + 1) % outline.length];
+    return { length: Math.hypot(q[0] - p[0], q[1] - p[1]), angle: (Math.atan2(q[1] - p[1], q[0] - p[0]) * 180) / Math.PI };
+  });
+
+  it("is regular in a square box", () => {
+    const outline = shapeOutline("octagon", boxFromDiagonal([0, 0], [100, 100]));
+    expect(outline).toHaveLength(8);
+    for (const s of sides(outline)) expect(s.length).toBeCloseTo(100 / (1 + Math.SQRT2));
+  });
+
+  it("in a longer box keeps its corners cut at 45°, its long sides longer", () => {
+    const outline = shapeOutline("octagon", boxFromDiagonal([0, 0], [200, 100]));
+    const s = sides(outline);
+    const short = 100 / (1 + Math.SQRT2); // as in a 100 x 100 box
+    // From the top side clockwise: top, cut, right, cut, bottom, cut, left, cut.
+    s.forEach(({ length, angle }, i) => {
+      if (i % 2 === 1) expect(Math.abs(angle) % 90).toBeCloseTo(45);
+      expect(length).toBeCloseTo(i === 0 || i === 4 ? 200 - 100 + short : short);
+    });
   });
 });

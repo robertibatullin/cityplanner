@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeContextMenu } from "../src/contextMenu";
-import { CLASH_MESSAGES, Editor, ISLAND_QUAY_MESSAGE, PASTE_OFFSET } from "../src/editor";
+import {
+  CLASH_MESSAGES, Editor, ISLAND_QUAY_MESSAGE, LABEL_OVERLAP_MESSAGE, PASTE_OFFSET, SURFACE_MESSAGES,
+} from "../src/editor";
 import { findJunctions, fringeShores, shoreRuns } from "../src/geometry";
-import { CityMap, isWater, LANDMARK_LABEL_RANGE, type ObjectRef, type ShoreEnd, upperStreet } from "../src/model";
+import {
+  CityMap, isWater, LANDMARK_LABEL_RANGE, type ObjectRef, type ShoreEnd, upperStreet, wayName,
+} from "../src/model";
 import { DEFAULT_STYLE, DISTRICT_COLORS } from "../src/style";
 import { serializeMap } from "../src/svgio";
 
@@ -72,7 +76,7 @@ describe("Editor", () => {
     expect(menuButtons()).toHaveLength(0);
     rightClick(host.querySelector("g.street polygon")!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Set width…", "Pedestrian", "Delete street"]);
+      .toEqual(["Add label", "Set width…", "Pedestrian", "Delete street"]);
   });
 
   it("does not make a street of a double click, e.g. on a street name", () => {
@@ -88,14 +92,15 @@ describe("Editor", () => {
     const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
     const prompt = vi.spyOn(window, "prompt");
 
+    const setWidth = () => menuButtons().find((b) => b.textContent === "Set width…")!.click();
     prompt.mockReturnValue("6");
     rightClick(host.querySelector("g.street polygon")!);
-    menuButtons()[0].click();
+    setWidth();
     expect(editor.map.streets[0].width).toBe(6);
 
     prompt.mockReturnValue("abc");
     rightClick(host.querySelector("g.street polygon")!);
-    menuButtons()[0].click();
+    setWidth();
     expect(editor.map.streets[0].width).toBe(6);
     expect(alert).toHaveBeenCalledOnce();
   });
@@ -262,7 +267,7 @@ describe("Merging", () => {
   });
 
   it("merges quays of one shoreline along it, over the gap between them", () => {
-    editor.map.addWaterway("canal", [[0, 200], [600, 200]]); // banks at y 190 and 210
+    editor.map.addWaterway([[0, 200], [600, 200]]); // banks at y 190 and 210
     editor.tool = "fringe";
     editor.fringeClick(50, 190);
     editor.fringeClick(200, 190);
@@ -284,8 +289,8 @@ describe("Merging", () => {
   });
 
   it("keeps the quays of waterways merged where they were", () => {
-    editor.map.addWaterway("canal", [[0, 200], [290, 200]]); // banks at y 190 and 210
-    editor.map.addWaterway("canal", [[600, 200], [310, 200]]); // drawn right to left
+    editor.map.addWaterway([[0, 200], [290, 200]]); // banks at y 190 and 210
+    editor.map.addWaterway([[600, 200], [310, 200]]); // drawn right to left
     editor.tool = "fringe";
     editor.fringeClick(50, 190);
     editor.fringeClick(200, 190);
@@ -465,7 +470,8 @@ describe("Street label", () => {
     expect(editor.map.streets[0].name).toBe("Elm");
     expect(label().textContent).toBe("Elm");
     rightClick(host.querySelector("g.street polygon")!);
-    expect(menuButtons().map((b) => b.textContent)).not.toContain("Add label");
+    // Named, it offers Add label for another label of its name, not the name editor.
+    expect(menuButtons()[0].textContent).toBe("Add label");
   });
 
   it("is not edited in the street tool", () => {
@@ -477,7 +483,7 @@ describe("Street label", () => {
   it("moves along the street", () => {
     editor.dirty = false;
     editor.moveLabel({ kind: "street", id: 1 }, 150, 80);
-    expect(editor.map.streets[0].labelPos).toBeCloseTo(0.75);
+    expect(editor.map.streets[0].labels[0]).toBeCloseTo(0.75);
     expect(Number(label().getAttribute("x"))).toBeCloseTo(150);
     expect(editor.dirty).toBe(true);
   });
@@ -530,7 +536,7 @@ describe("Junction of three ways", () => {
   beforeEach(() => {
     editor.map.addStreet([[0, 100], [400, 100]]).name = "Down Street"; // id 1
     editor.map.addStreet([[150, 0], [250, 200]]).name = "Up Street"; // id 2
-    editor.map.addWaterway("river", [[200, 0], [200, 200]]).name = "Mid River"; // id 3
+    Object.assign(editor.map.addWaterway([[200, 0], [200, 200]]), { name: "Mid River", width: 40 }); // id 3
     editor.tool = "select";
   });
 
@@ -595,12 +601,12 @@ describe("Junctions of the same pair", () => {
     // place.
     const s1 = editor.map.addStreet([[0, 100], [400, 100]]); // id 1
     editor.map.addStreet([[113, 0], [113, 300]]); // id 2
-    editor.map.addWaterway("river", [[50, 0], [200, 300], [350, 0]]); // id 3
+    editor.map.addWaterway([[50, 0], [200, 300], [350, 0]], [1]); // id 3
     s1.over = [2];
     editor.tool = "select";
     rightClick(host.querySelector('.junction[data-ways="1 3"]')!);
-    expect(labels()).toEqual(["Arrange layers", "Crossing", "Street #1 / River #1",
-      "River #1 / Street #1"]);
+    expect(labels()).toEqual(["Arrange layers", "Crossing", "Street #1 / Waterway #1",
+      "Waterway #1 / Street #1"]);
     // A tunnel here is a tunnel at the other place too, and Street #2 under it a second one.
     expect(menuButtons().map((b) => b.disabled)).toEqual([false, true, false, true]);
   });
@@ -639,7 +645,7 @@ describe("Street control points", () => {
   it("move the whole street with the middle one, its label too", () => {
     const before = Number(host.querySelector("text.label")!.getAttribute("y"));
     editor.moveControlPoint({ kind: "street", id: 1 }, 2, [100, 50], [110, 80]);
-    expect(editor.map.streets[0]).toMatchObject({ points: [[10, 80], [210, 80]], labelPos: 0.5 });
+    expect(editor.map.streets[0]).toMatchObject({ points: [[10, 80], [210, 80]], labels: [0.5] });
     expect(Number(host.querySelector("text.label")!.getAttribute("y"))).toBe(before + 30);
   });
 });
@@ -943,7 +949,7 @@ describe("Coordinate grid", () => {
     expect(editor.map.parks).toHaveLength(1);
   });
 
-  it("lands a dragged control point on a node; the centre moves freely", () => {
+  it("lands a dragged control point on a node, the centre too", () => {
     editor.map.addStreet([[100, 100], [300, 100]]);
     editor.tool = "select";
     editor.select({ kind: "street", id: 1 });
@@ -958,10 +964,94 @@ describe("Coordinate grid", () => {
     expect(editor.map.streets[0].points[1]).toEqual([349, 152]);
     mouse("mouseup", 349, 152, {}, document.body);
 
-    mouse("mousedown", 225, 126, {}, handle(2)); // the centre
-    mouse("mousemove", 200, 101, {}, document.body);
-    expect(editor.map.streets[0].points[0]).toEqual([75, 75]);
-    mouse("mouseup", 200, 101, {}, document.body);
+    // The centre, at (224.5, 126), would go to (202.5, 103): it lands on (200, 100).
+    mouse("mousedown", 225, 126, {}, handle(2));
+    mouse("mousemove", 203, 103, {}, document.body);
+    expect(editor.map.streets[0].points).toEqual([[75.5, 74], [324.5, 126]]);
+    mouse("mouseup", 203, 103, {}, document.body);
+  });
+
+  it("moves the pointed control point a grid cell by the arrow keys, else by 1 px", () => {
+    editor.map.addStreet([[100, 100], [310, 100]]);
+    editor.tool = "select";
+    editor.select({ kind: "street", id: 1 });
+    expect(editor.nudge(1, 0, false)).toBe(false); // no handle pointed at
+    const handle = (i: number) => host.querySelector(`circle.handle[data-handle="${i}"]`)!;
+    mouse("mousemove", 310, 100, {}, handle(1));
+    expect(editor.nudge(1, 0, false)).toBe(true);
+    expect(editor.map.streets[0].points[1]).toEqual([360, 100]); // off the grid: stays off it
+    // The handle has left the resting mouse; the keys still move it.
+    editor.nudge(0, 1, true);
+    expect(editor.map.streets[0].points[1]).toEqual([360, 150]);
+    editor.setCoordinateGrid(false);
+    editor.nudge(-1, -1, false);
+    expect(editor.map.streets[0].points[1]).toEqual([359, 149]);
+    editor.undo();
+    editor.undo(); // a repeat is in the undo step of its first press
+    expect(editor.map.streets[0].points[1]).toEqual([310, 100]);
+    editor.select({ kind: "street", id: 1 });
+    mouse("mousemove", 0, 0, {}, host.querySelector("svg")!);
+    expect(editor.nudge(1, 0, false)).toBe(false);
+  });
+
+  it("brings an object back by as many steps back by the arrow keys", () => {
+    editor.map.addBuilding("rectangle", [[110, 115], [190, 115], [190, 175], [110, 175]]); // centre off the grid
+    editor.tool = "select";
+    editor.select({ kind: "building", id: 1 });
+    mouse("mousemove", 150, 145, {}, host.querySelector("circle.handle.center")!);
+    const before = structuredClone(editor.map.buildings[0].points);
+    for (const dy of [-1, -1, 1, 1]) editor.nudge(0, dy, false);
+    expect(editor.map.buildings[0].points).toEqual(before);
+  });
+
+  it("rotates by right-drag in 15° steps when set", () => {
+    editor.map.addStreet([[100, 100], [300, 100]]); // centre (200, 100)
+    editor.tool = "select";
+    editor.rotateSteps = true;
+    editor.select({ kind: "street", id: 1 });
+    const handle = host.querySelector(`circle.handle[data-handle="1"]`)!;
+    mouse("mousedown", 300, 100, { button: 2 }, handle);
+    mouse("mousemove", 300, 110, { button: 2 }, document.body); // 5.7°: not yet a step
+    expect(editor.map.streets[0].points[1]).toEqual([300, 100]);
+    mouse("mousemove", 300, 130, { button: 2 }, document.body); // 16.7°: one step
+    const [x, y] = editor.map.streets[0].points[1];
+    expect(x).toBeCloseTo(200 + 100 * Math.cos(Math.PI / 12));
+    expect(y).toBeCloseTo(100 + 100 * Math.sin(Math.PI / 12));
+    mouse("mouseup", 300, 130, {}, document.body);
+    editor.rotateSteps = false;
+  });
+
+  it("in 15° steps, turns straight streets and box shapes to compass directions, others by steps", () => {
+    editor.tool = "select";
+    editor.rotateSteps = true;
+    const degrees = ([x1, y1]: number[], [x2, y2]: number[]) => (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
+    /** Right-drag control point 1 of the object, from its place by about 20° around (cx, cy). */
+    const turn = (ref: ObjectRef, [px, py]: number[], [cx, cy]: number[]) => {
+      editor.select(ref);
+      const a = (20 * Math.PI) / 180;
+      const [dx, dy] = [px - cx, py - cy];
+      mouse("mousedown", px, py, { button: 2 }, host.querySelector('circle.handle[data-handle="1"]')!);
+      mouse("mousemove", cx + dx * Math.cos(a) - dy * Math.sin(a), cy + dx * Math.sin(a) + dy * Math.cos(a),
+        { button: 2 }, document.body);
+      mouse("mouseup", 0, 0, {}, document.body);
+    };
+    // A street at about 7°: comes to 30°, not 7° + 15°.
+    const street = editor.map.addStreet([[100, 100], [300, 100 + 200 * Math.tan((7 * Math.PI) / 180)]]);
+    turn({ kind: "street", id: street.id }, street.points[1], [200, 100 + 100 * Math.tan((7 * Math.PI) / 180)]);
+    expect(degrees(street.points[0], street.points[1])).toBeCloseTo(30);
+    // A rectangle building turned to 10°: comes to 30° too.
+    const c = Math.cos((10 * Math.PI) / 180);
+    const s = Math.sin((10 * Math.PI) / 180);
+    const corner = ([x, y]: number[]): [number, number] => [500 + x * c - y * s, 500 + x * s + y * c];
+    const b = editor.map.addBuilding("rectangle", [[-50, -30], [50, -30], [50, 30], [-50, 30]].map(corner));
+    turn({ kind: "building", id: b.id }, b.points[1], [500, 500]);
+    expect(degrees(b.points[0], b.points[1])).toBeCloseTo(30);
+    // A polyline keeps its 7° off the compass: turned by one step.
+    const poly = editor.map.addStreet([[100, 600], [300, 600 + 200 * Math.tan((7 * Math.PI) / 180)], [300, 750]]);
+    const [cx, cy] = [0, 1, 2].reduce(([sx, sy], i) => [sx + poly.points[i][0] / 3, sy + poly.points[i][1] / 3], [0, 0]);
+    turn({ kind: "street", id: poly.id }, poly.points[1], [cx, cy]);
+    expect(degrees(poly.points[0], poly.points[1])).toBeCloseTo(22);
+    editor.rotateSteps = false;
   });
 });
 
@@ -1629,6 +1719,38 @@ describe("Street grid", () => {
   const streetIds = () => editor.map.streets.map((s) => s.id);
   const streetEl = (id: number) => host.querySelector(`g.street polygon[data-street="${id}"]`)!;
 
+  it.each([["rectangular", 30], ["radial", 22]] as const)(
+    "in 15° steps, turns a %s grid to %d° from 7° (compass directions only for a rectangular one)",
+    (type, expected) => {
+    editor.map.grids[0].type = type;
+    const turnBy = (deg: number) => {
+      const a = (deg * Math.PI) / 180;
+      return [100 + 100 * Math.cos(a) + 100 * Math.sin(a), 100 + 100 * Math.sin(a) - 100 * Math.cos(a)];
+    };
+    editor.rotateControlPoint(grid, 1, [200, 0], turnBy(7) as [number, number]); // turned freely to 7°
+    expect(editor.map.grids[0].angle).toBeCloseTo(7);
+    vi.spyOn(editor as unknown as { toMapPoint: (x: number, y: number) => [number, number] },
+      "toMapPoint").mockImplementation((x, y) => [x, y]);
+    editor.rotateSteps = true;
+    editor.select(grid);
+    const [x0, y0] = turnBy(7);
+    const [x1, y1] = turnBy(27);
+    const event = (type: string, x: number, y: number, target: Element) => target.dispatchEvent(
+      new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 2 }));
+    event("mousedown", x0, y0, host.querySelector('circle.handle[data-handle="1"]')!);
+    event("mousemove", x1, y1, document.body);
+    event("mouseup", x1, y1, document.body);
+    expect(editor.map.grids[0].angle).toBeCloseTo(expected);
+    if (type === "rectangular") {
+      for (const s of editor.map.streets) {
+        const [[ax, ay], [bx, by]] = s.points;
+        const deg = (Math.atan2(by - ay, bx - ax) * 180) / Math.PI;
+        expect(Math.abs(deg - 15 * Math.round(deg / 15))).toBeLessThan(1e-6);
+      }
+    }
+    editor.rotateSteps = false;
+  });
+
   it("is drawn as a polygon, with nameless streets inside", () => {
     expect(editor.map.grids).toHaveLength(1);
     expect(editor.map.grids[0]).toMatchObject({ type: "rectangular", counts: [1, 1], streets: [1, 2] });
@@ -1770,7 +1892,7 @@ describe("Ring street", () => {
     expect(labels().map((l) => l.textContent)).toEqual(["Ring Road", "Ring Road"]);
 
     editor.moveLabel({ kind: "street", id: 1 }, 200, 210); // to the bottom of the ring
-    expect(editor.map.streets[0].labelPos).toBeCloseTo(0.25, 1);
+    expect(editor.map.streets[0].labels[0]).toBeCloseTo(0.25, 1);
     expect(paths()).not.toEqual(before);
     expect(host.querySelectorAll("text.label")).toHaveLength(2);
   });
@@ -1793,7 +1915,7 @@ describe("Ring street", () => {
     editor.tool = "select";
     rightClick(host.querySelector('g.street polygon[data-street="1"]')!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Set width…", "Pedestrian", "Delete street"]);
+      .toEqual(["Add label", "Set width…", "Pedestrian", "Delete street"]);
   });
 });
 
@@ -1903,21 +2025,59 @@ describe("Pedestrian street", () => {
 });
 
 describe("Water", () => {
-  it("draws a canal by two clicks and a river by control points", () => {
+  it("draws waterways of all the shapes of streets", () => {
     editor.tool = "waterway";
-    editor.waterwayType = "canal";
+    editor.waterwayShape = "street";
     editor.streetClick(0, 100);
     editor.streetClick(300, 100);
-    editor.waterwayType = "river";
-    editor.tool = "waterway";
-    editor.curveClick(0, 200);
-    editor.curveClick(150, 250);
-    editor.curveClick(300, 200);
-    editor.finishDrawing();
-    expect(editor.map.streets.map((s) => [s.type, s.controls])).toEqual(
-      [["canal", []], ["river", [1]]]);
+    for (const shape of ["curve", "polyline"] as const) {
+      editor.waterwayShape = shape;
+      editor.curveClick(0, 200);
+      editor.curveClick(150, 250);
+      editor.curveClick(300, 200);
+      editor.finishDrawing();
+    }
+    editor.waterwayShape = "ring";
+    editor.boxClick(400, 100);
+    editor.boxClick(600, 300);
+    const w = editor.map.style.streetWidth;
+    expect(editor.map.streets.map((s) => [s.type, s.controls, s.ring, s.name, s.width])).toEqual([
+      ["water", [], false, "Waterway #1", w], ["water", [1], false, "Waterway #2", w],
+      ["water", [], false, "Waterway #3", w], ["water", [], true, "Waterway #4", w],
+    ]);
     rightClick(host.querySelector(`g.water [data-street="2"]`)!);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Set width…", "Delete river"]);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Add label", "Set width…", "Delete waterway"]);
+  });
+
+  it("offers a braided grid its numbers of streets and turns, widest width and winding", () => {
+    editor.tool = "grid";
+    editor.gridType = "braided";
+    for (const [x, y] of [[100, 100], [500, 100], [500, 400], [100, 400]]) editor.polygonClick(x, y);
+    editor.finishDrawing();
+    const g = editor.map.grids[0];
+    editor.tool = "select";
+    rightClick(host.querySelector(`[data-street="${g.streets[0]}"]`)!);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Number of streets…", "Number of turns…",
+      "Max street width…", "Pedestrian", "Winding…", "Separate", "Delete grid"]);
+  });
+
+  it("draws a waterway grid of unnamed waterways, with no pedestrian toggle", () => {
+    editor.tool = "grid";
+    editor.gridWater = true;
+    for (const [x, y] of [[100, 100], [500, 100], [500, 400], [100, 400]]) editor.polygonClick(x, y);
+    editor.finishDrawing();
+    const g = editor.map.grids[0];
+    expect(g.water).toBe(true);
+    expect(g.streets.length).toBeGreaterThan(0);
+    expect(g.streets.map((id) => editor.map.getStreet(id)!).every((s) => s.type === "water" && s.name === ""))
+      .toBe(true);
+    // A waterway drawn after it is numbered apart from the grid's.
+    expect(editor.map.addWaterway([[0, 0], [50, 50]]).name).toBe("Waterway #1");
+    editor.tool = "select";
+    rightClick(host.querySelector(`[data-street="${g.streets[0]}"]`)!);
+    const labels = menuButtons().map((b) => b.textContent);
+    expect(labels).toContain("Waterway width…");
+    expect(labels).not.toContain("Pedestrian");
   });
 
   it("draws a curved polygon basin, closed at the first vertex", () => {
@@ -1969,14 +2129,14 @@ describe("Water", () => {
 
   it("offers a bridge or a tunnel where a street meets water, nothing where water meets", () => {
     drawStreet(); // (0,50)-(200,50), id 1
-    editor.map.addWaterway("canal", [[100, 0], [100, 200]]);
-    editor.map.addWaterway("canal", [[0, 150], [200, 150]]);
+    editor.map.addWaterway([[100, 0], [100, 200]]);
+    editor.map.addWaterway([[0, 150], [200, 150]]);
     editor.tool = "select";
     const junctions = host.querySelectorAll(".junction");
     expect(junctions).toHaveLength(1);
     rightClick(junctions[0]);
     expect(menuButtons().map((b) => b.textContent)).toEqual(
-      ["Arrange layers", "Crossing", "Street #1 / Canal #1", "Canal #1 / Street #1"]);
+      ["Arrange layers", "Crossing", "Street #1 / Waterway #1", "Waterway #1 / Street #1"]);
     expect(menuButtons()[1].disabled).toBe(true);
     menuButtons()[3].click();
     expect(editor.map.getRoad(2)!.over).toEqual([1]);
@@ -2007,7 +2167,7 @@ describe("Shoreline fringes", () => {
       id: 2, name: "Quay #1", type: "quay", // numbered on after the basin
       // Kept with land on its right: counterclockwise around the basin.
       from: { water: 1, side: 0, pos: 0.375 }, to: { water: 1, side: 0, pos: 0.125 },
-      via: [[1, 0]], width: DEFAULT_STYLE.streetWidth, labelPos: 0.5, over: [],
+      via: [[1, 0]], width: DEFAULT_STYLE.streetWidth, labels: [0.5], over: [],
     });
     expect(host.querySelector("text.label[data-fringe]")?.textContent).toBe("Quay #1");
   });
@@ -2026,9 +2186,9 @@ describe("Shoreline fringes", () => {
   });
 
   it("draws along a shoreline merged of two waters, not across to another", () => {
-    editor.map.addWaterway("canal", [[0, 200], [300, 200]]);
+    editor.map.addWaterway([[0, 200], [300, 200]]);
     basin([[250, 100], [400, 100], [400, 300], [250, 300]]);
-    editor.map.addWaterway("canal", [[600, 0], [600, 400]]);
+    editor.map.addWaterway([[600, 0], [600, 400]]);
     editor.tool = "fringe";
     editor.fringeClick(100, 210); // the first canal's lower bank
     editor.fringeClick(590, 200); // the other canal: not connected
@@ -2053,7 +2213,7 @@ describe("Shoreline fringes", () => {
   });
 
   it("a quay meets a street as a street does, whatever its water does", () => {
-    editor.map.addWaterway("canal", [[0, 200], [400, 200]]); // banks at y 190 and 210
+    editor.map.addWaterway([[0, 200], [400, 200]]); // banks at y 190 and 210
     editor.tool = "fringe";
     editor.fringeClick(50, 190);
     editor.fringeClick(350, 190); // quay #2, from y 190 up to 170
@@ -2093,13 +2253,36 @@ describe("Shoreline fringes", () => {
     editor.fringeClick(300, 200);
     editor.tool = "select";
     rightClick(host.querySelector("g.fringe path.hit")!);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Set width…", "Delete quay"]);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Add label", "Set width…", "Delete quay"]);
     vi.spyOn(window, "prompt").mockReturnValue("35");
-    menuButtons()[0].click();
+    menuButtons()[1].click();
     expect(editor.map.fringes[0].width).toBe(35);
     expect(editor.canCopy).toBe(false);
     editor.deleteSelected();
     expect(editor.map.fringes).toEqual([]);
+  });
+
+  it("has several labels, as a street, apart from one another", () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    basin([[100, 100], [500, 100], [500, 300], [100, 300]]);
+    editor.fringeClick(100, 100);
+    editor.fringeClick(500, 100); // along the top, 400 long
+    editor.tool = "select";
+    const quay = editor.map.fringes[0];
+    const labels = () => Array.from(host.querySelectorAll(`text.label[data-fringe="${quay.id}"]`));
+    editor.addLabel(quay, [400, 90]);
+    expect(quay.labels).toHaveLength(2);
+    expect(labels().map((l) => l.getAttribute("data-label"))).toEqual(["0", "1"]);
+    editor.addLabel(quay, [310, 90]); // on the middle one
+    expect(alert).toHaveBeenCalledWith(LABEL_OVERLAP_MESSAGE);
+    expect(quay.labels).toHaveLength(2);
+    const before = quay.labels[1];
+    editor.moveLabel({ kind: "fringe", id: quay.id }, 300, 90, 1); // onto label 0: stays
+    expect(quay.labels[1]).toBe(before);
+    rightClick(labels()[1]);
+    menuButtons().find((b) => b.textContent === "Remove label")!.click();
+    expect(quay.labels).toHaveLength(1);
+    expect(labels()).toHaveLength(1);
   });
 });
 
@@ -2153,5 +2336,231 @@ describe("Island", () => {
     const [a, b] = editor.map.streets;
     expect(host.querySelector(`.junction[data-ways="${a.id} ${b.id}"]`)).not.toBeNull();
     expect(host.querySelector(`.junction[data-ways="1 ${a.id} ${b.id}"]`)).toBeNull();
+  });
+});
+
+describe("Sea background", () => {
+  /** A sea map with land right of x = 600 (Land #1, id 1). */
+  function seaMap(): void {
+    editor.setMap(new CityMap(1200, 800, true));
+    editor.tool = "sea";
+    editor.seaClick(600, 0);
+    editor.seaClick(600, 800);
+    editor.seaClick(900, 400); // the land side
+  }
+
+  it("fills the canvas with water; a seashore makes land, with its shoreline", () => {
+    seaMap();
+    expect(editor.map.seas).toMatchObject([{ id: 1, type: "land", name: "Land #1" }]);
+    expect(editor.map.seas[0].corners).toContainEqual([1200, 0]); // on the side clicked
+    const st = editor.map.style;
+    expect(host.querySelector("polygon.open-sea")!.getAttribute("fill")).toBe(st.waterFill);
+    expect(host.querySelector('polygon[data-sea="1"]')!.getAttribute("fill")).toBe(st.landColor);
+    expect(host.querySelector('g.shorelines polyline[data-sea="1"]')).not.toBeNull();
+    expect(host.querySelector('[data-sea="0"]')).toBeNull(); // the open sea is no object
+  });
+
+  it("has streets meet the open sea by a bridge, off the land only", () => {
+    seaMap();
+    const across = editor.map.addStreet([[300, 400], [900, 400]]);
+    const onLand = editor.map.addStreet([[700, 200], [1100, 200]]);
+    editor.redraw();
+    const map = editor.map;
+    const junctions = findJunctions(map.roads(), [], map.lands());
+    const withSea = junctions.filter((j) => j.ways.some((w) => w.id === 0));
+    expect(withSea.map((j) => j.ways.map((w) => w.id))).toEqual([[0, across.id]]);
+    expect(upperStreet(map.openSea!, across)).toBe(across.id);
+    expect(junctions.some((j) => j.ways.includes(onLand))).toBe(false);
+  });
+
+  it("refuses water all on water and land all on land; partly is allowed", () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    seaMap();
+    const box = (tool: "basin" | "island", x1: number, x2: number) => {
+      editor.tool = tool;
+      editor.boxClick(x1, 100);
+      editor.boxClick(x2, 300);
+    };
+    box("basin", 100, 300); // all on the open sea
+    expect(alert).toHaveBeenLastCalledWith(SURFACE_MESSAGES.water);
+    expect(editor.map.basins).toHaveLength(0);
+    box("island", 800, 1000); // all on Land #1
+    expect(alert).toHaveBeenLastCalledWith(SURFACE_MESSAGES.land);
+    expect(editor.map.islands).toHaveLength(0);
+    box("basin", 500, 700);
+    box("island", 100, 300);
+    expect(editor.map.basins).toHaveLength(1);
+    expect(editor.map.islands).toHaveLength(1);
+    // Land all on the island just drawn.
+    editor.tool = "sea";
+    editor.cancel();
+    editor.seaClick(0, 150);
+    editor.seaClick(150, 200);
+    editor.seaClick(0, 250);
+    editor.seaClick(50, 200);
+    expect(alert).toHaveBeenCalledTimes(3);
+    expect(editor.map.seas).toHaveLength(1);
+
+    // On land: an island on the mainland, a canal all in a basin.
+    alert.mockClear();
+    editor.setMap(new CityMap());
+    box("island", 100, 300);
+    box("basin", 100, 300);
+    editor.tool = "waterway";
+    editor.waterwayShape = "street";
+    editor.streetClick(150, 200);
+    editor.streetClick(250, 200);
+    expect(alert.mock.calls).toEqual([[SURFACE_MESSAGES.land], [SURFACE_MESSAGES.water]]);
+    expect(editor.map.streets).toHaveLength(0);
+  });
+
+  it("names the open sea in junction menus", () => {
+    seaMap();
+    expect(wayName(editor.map.openSea!)).toBe("Open sea");
+  });
+});
+
+describe("Several labels of a street", () => {
+  beforeEach(() => {
+    editor.map.addStreet([[0, 100], [600, 100]]).name = "Long"; // a label 20 to 30 px long
+    editor.tool = "select";
+    editor.redraw();
+  });
+  const street = () => editor.map.streets[0];
+  const labels = () => Array.from(host.querySelectorAll('text.label[data-street="1"]'));
+
+  it("adds a label of the name at the point clicked, each drawn on its own", () => {
+    editor.addLabel(street(), [450, 120]);
+    expect(street().labels).toEqual([0.5, 0.75]);
+    expect(labels().map((l) => [l.getAttribute("data-label"), l.textContent])).toEqual([["0", "Long"], ["1", "Long"]]);
+    expect(Number(labels()[1].getAttribute("x"))).toBeCloseTo(450);
+    expect(editor.selection).toEqual({ kind: "label", of: "street", id: 1, index: 1 });
+    expect(labels()[1].classList.contains("selected")).toBe(true);
+    expect(labels()[0].classList.contains("selected")).toBe(false);
+    editor.undo();
+    expect(street().labels).toEqual([0.5]);
+  });
+
+  it("refuses a label overlapping another, added or moved", () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    editor.addLabel(street(), [305, 100]);
+    expect(alert).toHaveBeenCalledWith(LABEL_OVERLAP_MESSAGE);
+    expect(street().labels).toEqual([0.5]);
+    editor.addLabel(street(), [120, 100]);
+    editor.moveLabel({ kind: "street", id: 1 }, 290, 100, 1); // onto label 0: stays
+    expect(street().labels).toEqual([0.5, 0.2]);
+    editor.moveLabel({ kind: "street", id: 1 }, 60, 100, 1);
+    expect(street().labels).toEqual([0.5, 0.1]);
+  });
+
+  it("removes a label right-clicked, but not the only one", () => {
+    editor.addLabel(street(), [120, 100]);
+    rightClick(labels()[0]);
+    expect(menuButtons().map((b) => b.textContent)).toContain("Remove label");
+    menuButtons().find((b) => b.textContent === "Remove label")!.click();
+    expect(street().labels).toEqual([0.2]);
+    expect(labels()).toHaveLength(1);
+    rightClick(labels()[0]);
+    expect(menuButtons().map((b) => b.textContent)).not.toContain("Remove label");
+  });
+
+  it("keeps a ring's label as a pair, apart from its other labels", () => {
+    vi.spyOn(window, "alert").mockImplementation(() => {});
+    const ring = editor.map.addRing([[0, 300], [400, 300], [400, 700], [0, 700]]);
+    ring.name = "Ring";
+    ring.labels = [0.25];
+    editor.addLabel(ring, [200, 300]); // the top: 0.75, where the pair's other half is
+    expect(ring.labels).toEqual([0.25]);
+    editor.addLabel(ring, [400, 500]); // the right side: 0
+    expect(ring.labels).toHaveLength(2);
+    expect(host.querySelectorAll(`text.label[data-street="${ring.id}"]`)).toHaveLength(4);
+  });
+});
+
+describe("Landmark with no icon", () => {
+  const label = () => host.querySelector<SVGTextElement>("text.label[data-landmark]")!;
+  const nameEditor = () => document.querySelector<HTMLInputElement>("input.name-editor");
+  function type(text: string): void {
+    const input = nameEditor()!;
+    input.value = text;
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  }
+  /** Mouse events at map (x, y): the view is stubbed to map client px to map px 1:1. */
+  function mouse(type: string, x: number, y: number, target: EventTarget): void {
+    target.dispatchEvent(new MouseEvent(type, {
+      bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0,
+    }));
+  }
+  function place(kind: "Area" | "Label", x: number, y: number, name: string): void {
+    editor.landmarkKind = kind;
+    editor.tool = "landmark";
+    mouse("click", x, y, host.querySelector("svg")!);
+    type(name);
+  }
+
+  beforeEach(() => {
+    vi.spyOn(editor as unknown as { toMapPoint: (x: number, y: number) => [number, number] },
+      "toMapPoint").mockImplementation((x, y) => [x, y]);
+  });
+
+  it("a label: placed by a click and typed in, looking as a landmark's label, with no icon", () => {
+    place("Label", 100, 120, "Old Bridge");
+    expect(editor.map.landmarks).toEqual([{
+      id: 1, kind: "Label", name: "Old Bridge", x: 100, y: 120, labelDx: 0, labelDy: 0,
+    }]);
+    expect(host.querySelector("g.landmark path")).toBeNull();
+    expect(label().textContent).toBe("Old Bridge");
+    expect(label().getAttribute("font-size")).toBe(String(DEFAULT_STYLE.fontSize));
+    expect(label().getAttribute("fill")).toBe(DEFAULT_STYLE.labelColor);
+    expect(label().getAttribute("letter-spacing")).toBeNull();
+  });
+
+  it("an area name: as a smaller district label, in its district's color, or black", () => {
+    const d = editor.map.addDistrict([[0, 0], [200, 0], [200, 200], [0, 200]]);
+    place("Area", 100, 170, "Old Town"); // off the district's own label, which would hide it
+    const fontSize = DEFAULT_STYLE.fontSize * 1.25;
+    expect(label().getAttribute("font-size")).toBe(String(fontSize));
+    expect(Number(label().getAttribute("letter-spacing"))).toBeCloseTo(fontSize * 0.12);
+    expect(label().getAttribute("fill")).toBe(DISTRICT_COLORS[d.color].dark);
+    editor.moveControlPoint({ kind: "landmark", id: 1 }, 0, [100, 170], [300, 170]);
+    expect(label().getAttribute("fill")).toBe("#000000");
+  });
+
+  it("is deleted when its name is emptied; a landmark with an icon only loses its label", () => {
+    place("Label", 100, 120, "Old Bridge");
+    editor.editName({ kind: "landmark", id: 1 });
+    type("");
+    expect(editor.map.landmarks).toEqual([]);
+    editor.undo();
+    expect(editor.map.landmarks[0].name).toBe("Old Bridge");
+
+    editor.landmarkKind = "Monument";
+    editor.placeLandmark(300, 300);
+    editor.editName({ kind: "landmark", id: 2 });
+    type("");
+    expect(editor.map.landmarks.map((l) => l.name)).toEqual(["Old Bridge", ""]);
+  });
+
+  it("is dragged by its label as a whole, snapping to the coordinate grid; a click edits it", () => {
+    place("Label", 100, 120, "Old Bridge");
+    editor.tool = "select";
+    editor.setCoordinateGrid(true, 50);
+    mouse("mousedown", 100, 120, label());
+    mouse("mousemove", 148, 148, document);
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    expect(editor.map.landmarks[0]).toMatchObject({ x: 150, y: 150, labelDx: 0, labelDy: 0 });
+    expect(nameEditor()).toBeNull();
+    mouse("mousedown", 150, 150, label());
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    expect(nameEditor()?.value).toBe("Old Bridge");
+  });
+
+  it("has a menu of Delete label only", () => {
+    place("Area", 100, 120, "Old Town");
+    editor.tool = "select";
+    rightClick(label());
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Delete label"]);
+    menuButtons()[0].click();
+    expect(editor.map.landmarks).toEqual([]);
   });
 });

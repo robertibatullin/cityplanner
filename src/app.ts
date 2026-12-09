@@ -1,11 +1,11 @@
 /** Application shell: menu bar, file commands, dialogs, keyboard shortcuts, title and status. */
 
 import { type MenuItem, showContextMenu } from "./contextMenu";
-import { Editor, MAX_STATION_RAILWAYS, type Tool } from "./editor";
+import { Editor, MAX_STATION_RAILWAYS, type Tool, type WaterwayShape } from "./editor";
 import { canChooseSaveTarget, chooseSaveTarget, downloadFile, openFile, writeFile } from "./files";
 import {
   BASIN_SHAPES, type BasinShape, CASTLE_SHAPES, CASTLE_TOWERS, type CastleTowers, CityMap,
-  type FringeType, type GridType, LANDMARK_KINDS, SHAPE_KINDS, SHAPE_NAMES, type WaterwayType,
+  type FringeType, type GridType, ICONLESS_KINDS, type IconlessKind, isIconless, LANDMARK_KINDS, SHAPE_KINDS, SHAPE_NAMES,
 } from "./model";
 import type { MapStyle } from "./style";
 import { parseMap, serializeMap } from "./svgio";
@@ -14,7 +14,7 @@ const APP_NAME = "CityPlanner";
 
 /**
  * Tools chosen by a plain key press (KeyboardEvent.code). L opens a menu of
- * landmark kinds, B and Q menus of building and square shapes, W a menu of
+ * landmark kinds, T of label kinds (landmarks with no icon), B and Q menus of building and square shapes, W a menu of
  * waterway types, F a menu of shoreline fringe types, G a menu of street grid types.
  */
 const TOOL_KEYS: Record<string, Tool> = {
@@ -22,9 +22,21 @@ const TOOL_KEYS: Record<string, Tool> = {
   KeyD: "district",
 };
 
+/** Directions of the arrow keys, which move the control point under the mouse (KeyboardEvent.key). */
+const ARROW_KEYS: Record<string, [number, number]> = {
+  ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+};
+
+/** Choices of the new map dialog: the background. */
+const LAND = "Land";
+const SEA = "Sea";
+
 /** Choices of the railway network dialog: railways from the station's left side, or both sides. */
 const ONE_SIDE = "From one side";
 const BOTH_SIDES = "From both sides";
+
+/** Names of the label tool's choices. */
+const LABEL_NAMES: Record<IconlessKind, string> = { Area: "Area name", Label: "Label" };
 
 /** Names of what stands at a castle's corners, in the castle tool's choices. */
 const TOWER_NAMES: Record<CastleTowers, string> = { bastion: "bastions", round: "round towers" };
@@ -225,7 +237,7 @@ export class App {
     const tool = (t: Tool) => ({ checked: ed.tool === t, action: () => { ed.tool = t; } });
     if (name === "File") {
       return [
-        { label: "New", shortcut: "Ctrl+N", action: () => this.newMap() },
+        { label: "New…", shortcut: "Ctrl+N", action: () => void this.newMap() },
         { label: "Open…", shortcut: "Ctrl+O", action: () => void this.open() },
         { label: "Save", shortcut: "Ctrl+S", action: () => void this.save() },
         { label: "Save As…", shortcut: "Ctrl+Shift+S", action: () => void this.saveAs() },
@@ -239,6 +251,10 @@ export class App {
         { label: "Redo", shortcut: "Ctrl+Y", disabled: !ed.canRedo, action: () => ed.redo() },
         { label: "Copy", shortcut: "Ctrl+C", disabled: !ed.canCopy, action: () => ed.copy() },
         { label: "Paste", shortcut: "Ctrl+V", disabled: !ed.canPaste, action: () => ed.paste() },
+        {
+          label: "Rotate in 15° steps", checked: ed.rotateSteps,
+          action: () => { ed.rotateSteps = !ed.rotateSteps; },
+        },
         { label: "Canvas size…", action: () => void this.askCanvasSize() },
         { label: "Colors…", action: () => void this.askColors() },
         { label: "Settings…", action: () => void this.askSettings() },
@@ -274,10 +290,14 @@ export class App {
         submenu: this.waterwayItems(),
       },
       {
+        label: "Waterway grid", checked: ed.tool === "grid" && ed.gridWater,
+        submenu: this.gridItems(true),
+      },
+      {
         label: "Basin", checked: ed.tool === "basin",
         submenu: this.shapeItems("basin"),
       },
-      { label: "Sea", ...tool("sea") },
+      { label: "Seashore", ...tool("sea") },
       {
         label: "Island", checked: ed.tool === "island",
         submenu: this.shapeItems("island"),
@@ -300,14 +320,18 @@ export class App {
         ]),
       },
       {
-        label: "Street grid", shortcut: "G", checked: ed.tool === "grid",
-        submenu: this.gridItems(),
+        label: "Street grid", shortcut: "G", checked: ed.tool === "grid" && !ed.gridWater,
+        submenu: this.gridItems(false),
       },
       { label: "Railway", shortcut: "R", ...tool("railway") },
       { label: "Railway network", ...tool("station") },
       {
-        label: "Landmark", shortcut: "L", checked: ed.tool === "landmark",
+        label: "Landmark", shortcut: "L", checked: ed.tool === "landmark" && !isIconless(ed.landmarkKind),
         submenu: this.landmarkItems(),
+      },
+      {
+        label: "Label", shortcut: "T", checked: ed.tool === "landmark" && isIconless(ed.landmarkKind),
+        submenu: this.labelItems(),
       },
       { label: "Park", shortcut: "K", ...tool("park") },
       { label: "District", shortcut: "D", ...tool("district") },
@@ -341,19 +365,20 @@ export class App {
     return byLabel([item("Quay", "quay"), item("Beach", "beach")]);
   }
 
-  /** Choices of the street grid tool: rectangular, radial or irregular. */
-  private gridItems(): MenuItem[] {
+  /** Choices of the street grid tool, or waterway grid tool if `water`: one per grid type. */
+  private gridItems(water: boolean): MenuItem[] {
     const ed = this.editor;
     const item = (label: string, type: GridType): MenuItem => ({
       label,
-      checked: ed.tool === "grid" && ed.gridType === type,
+      checked: ed.tool === "grid" && ed.gridWater === water && ed.gridType === type,
       action: () => {
         ed.gridType = type;
+        ed.gridWater = water;
         ed.tool = "grid";
       },
     });
     return byLabel([item("Rectangular", "rectangular"), item("Radial", "radial"),
-      item("Irregular", "irregular")]);
+      item("Irregular", "irregular"), item("Braided", "braided")]);
   }
 
   /** Choices of the building, square, basin or island tool: one per shape. */
@@ -384,18 +409,19 @@ export class App {
     }))));
   }
 
-  /** Choices of the waterway tool: river or canal. */
+  /** Choices of the waterway tool: the shapes of streets. */
   private waterwayItems(): MenuItem[] {
     const ed = this.editor;
-    const item = (label: string, type: WaterwayType): MenuItem => ({
+    const item = (label: string, shape: WaterwayShape): MenuItem => ({
       label,
-      checked: ed.tool === "waterway" && ed.waterwayType === type,
+      checked: ed.tool === "waterway" && ed.waterwayShape === shape,
       action: () => {
-        ed.waterwayType = type;
+        ed.waterwayShape = shape;
         ed.tool = "waterway";
       },
     });
-    return byLabel([item("River", "river"), item("Canal", "canal")]);
+    return byLabel([item("Straight", "street"), item("Polyline", "polyline"), item("Curved", "curve"),
+      item("Ring", "ring")]);
   }
 
   /** Choices of the landmark tool: one per kind. */
@@ -409,6 +435,19 @@ export class App {
         ed.tool = "landmark";
       },
     })));
+  }
+
+  /** Choices of the label tool: landmarks with no icon (see ICONLESS_KINDS). */
+  private labelItems(): MenuItem[] {
+    const ed = this.editor;
+    return ICONLESS_KINDS.map((kind) => ({
+      label: LABEL_NAMES[kind],
+      checked: ed.tool === "landmark" && ed.landmarkKind === kind,
+      action: () => {
+        ed.landmarkKind = kind;
+        ed.tool = "landmark";
+      },
+    }));
   }
 
   /** View > Hide districts: hidden on screen only, still saved. */
@@ -429,42 +468,44 @@ export class App {
     const drawing = ed.pending.length > 0;
     const cancel = " · Esc: cancel";
     const finish = " · Enter/double-click: finish" + cancel;
-    switch (ed.tool) {
+    // The waterway tool draws as the street tool of its shape.
+    const way = ed.tool === "waterway" ? "waterway" : "street";
+    const tool = ed.tool === "waterway" ? ed.waterwayShape : ed.tool;
+    switch (tool) {
       case "select":
         if (ed.selection?.kind === "group") {
           return `${ed.selection.refs.length} selected: drag to move · Ctrl+C: copy · Del: delete`
             + cancel;
         }
-        return "Click: select/rename · drag: move/reshape · right-drag: rotate · "
-          + "Ctrl+click: merge · drag on empty/Ctrl+A: group · Del: delete";
+        return "Click: select/rename · drag: move/reshape · arrows: move pointed handle · "
+          + "right-drag: rotate · Ctrl+click: merge · drag on empty/Ctrl+A: group · Del: delete";
       case "street":
-        return drawing ? "Street: click end" + cancel : "Street: click start";
+        return drawing ? `Straight ${way}: click end` + cancel : `Straight ${way}: click start`;
       case "ring":
-        return drawing ? "Ring: click opposite corner" + cancel : "Ring: click a corner";
+        return drawing ? `Ring ${way}: click opposite corner` + cancel : `Ring ${way}: click a corner`;
       case "station":
         return drawing ? "Railway station: click opposite corner" + cancel
           : "Railway station: click a corner";
       case "polyline":
       case "curve":
-      case "railway":
-      case "waterway": {
-        const what = ed.tool === "polyline" ? "Polyline street"
-          : ed.tool === "curve" ? "Curved street" : ed.tool === "railway" ? "Railway"
-            : ed.waterwayType === "river" ? "River" : "Canal";
-        if (what === "Canal") return drawing ? "Canal: click end" + cancel : "Canal: click start";
+      case "railway": {
+        const what = tool === "railway" ? "Railway"
+          : `${tool === "polyline" ? "Polyline" : "Curved"} ${way}`;
         return drawing ? `${what}: click points` + finish : `${what}: click start`;
       }
       case "sea":
-        if (!drawing) return "Sea: click the canvas edge";
-        return ed.seaShoreDone ? "Sea: click the sea side" + cancel
-          : "Sea: click points, end at the canvas edge" + cancel;
+        if (!drawing) return "Seashore: click the canvas edge";
+        return ed.seaShoreDone ? `Seashore: click the ${ed.map.openSea ? "land" : "sea"} side` + cancel
+          : "Seashore: click points, end at the canvas edge" + cancel;
       case "fringe": {
         const what = ed.fringeType === "quay" ? "Quay" : "Beach";
         return drawing ? `${what}: click the other end (clockwise round a basin)` + cancel
           : `${what}: click a shoreline`;
       }
       case "landmark":
-        return `Landmark (${ed.landmarkKind}): click to place`;
+        return isIconless(ed.landmarkKind)
+          ? `${LABEL_NAMES[ed.landmarkKind]}: click to place, then type it`
+          : `Landmark (${ed.landmarkKind}): click to place`;
       case "building":
       case "castle":
       case "square":
@@ -472,8 +513,8 @@ export class App {
       case "island": {
         const name = {
           building: "Building", castle: "Castle", square: "Square", basin: "Basin", island: "Island",
-        }[ed.tool];
-        const towers = ed.tool === "castle" ? `, ${TOWER_NAMES[ed.castleTowers]}` : "";
+        }[tool];
+        const towers = tool === "castle" ? `, ${TOWER_NAMES[ed.castleTowers]}` : "";
         const what = `${name} (${SHAPE_NAMES[ed.shapeKind]}${towers})`;
         if (ed.shapeKind !== "polygon" && ed.shapeKind !== "curved") {
           return drawing ? `${what}: click opposite corner` + cancel : `${what}: click a corner`;
@@ -481,11 +522,10 @@ export class App {
         return drawing ? `${what}: click vertices` + finish : `${what}: click first vertex`;
       }
       default: {
-        const what = ed.tool === "park" ? "Park" : ed.tool === "district" ? "District"
-          : ed.gridType === "rectangular" ? "Rectangular grid"
-            : ed.gridType === "radial" ? "Radial grid" : "Irregular grid";
+        const what = tool === "park" ? "Park" : tool === "district" ? "District"
+          : `${ed.gridType[0].toUpperCase()}${ed.gridType.slice(1)} ${ed.gridWater ? "waterway " : ""}grid`;
         // A district can share the marked vertices of others, and has none inside them.
-        const shared = ed.tool === "district" ? " (marked: shared; none inside districts)" : "";
+        const shared = tool === "district" ? " (marked: shared; none inside districts)" : "";
         return drawing ? `${what}: click vertices${shared}` + finish
           : `${what}: click first vertex${shared}`;
       }
@@ -504,6 +544,9 @@ export class App {
       this.editor.deleteSelected();
     } else if (e.key === "Enter") {
       this.editor.finishDrawing();
+    } else if (plain && !e.shiftKey && e.key in ARROW_KEYS) {
+      // Not scrolling the workspace, when a handle is moved.
+      if (this.editor.nudge(...ARROW_KEYS[e.key], e.repeat)) e.preventDefault();
     } else if (plain && (e.key === "+" || e.key === "=" || e.key === "-")) {
       this.editor.zoomBy(e.key === "-" ? -1 : 1); // "=" is "+" without Shift
     } else if (plain && !e.shiftKey && e.code in TOOL_KEYS) {
@@ -511,12 +554,14 @@ export class App {
       this.editor.tool = TOOL_KEYS[e.code];
     } else if (plain && !e.shiftKey && e.code === "KeyL") {
       showContextMenu(this.mouse.x, this.mouse.y, this.landmarkItems());
+    } else if (plain && !e.shiftKey && e.code === "KeyT") {
+      showContextMenu(this.mouse.x, this.mouse.y, this.labelItems());
     } else if (plain && !e.shiftKey && e.code === "KeyW") {
       showContextMenu(this.mouse.x, this.mouse.y, this.waterwayItems());
     } else if (plain && !e.shiftKey && e.code === "KeyF") {
       showContextMenu(this.mouse.x, this.mouse.y, this.fringeItems());
     } else if (plain && !e.shiftKey && e.code === "KeyG") {
-      showContextMenu(this.mouse.x, this.mouse.y, this.gridItems());
+      showContextMenu(this.mouse.x, this.mouse.y, this.gridItems(false));
     } else if (plain && !e.shiftKey && (e.code === "KeyB" || e.code === "KeyQ")) {
       const items = this.shapeItems(e.code === "KeyB" ? "building" : "square");
       showContextMenu(this.mouse.x, this.mouse.y, items);
@@ -536,7 +581,7 @@ export class App {
       this.editor.undo();
     } else if (e.ctrlKey && e.code === "KeyN") {
       e.preventDefault();
-      this.newMap();
+      void this.newMap();
     } else if (e.ctrlKey && e.code === "KeyO") {
       e.preventDefault();
       void this.open();
@@ -610,11 +655,16 @@ export class App {
     return !this.editor.dirty || window.confirm("The map has unsaved changes. Discard them?");
   }
 
-  newMap(): void {
+  /** A new map of the background chosen: land, or sea. It cannot be changed later. */
+  async newMap(): Promise<void> {
     if (!this.confirmDiscard()) return;
+    const values = await showForm("New map", [
+      { label: "Background", type: "select", value: LAND, options: [LAND, SEA] },
+    ]);
+    if (!values) return;
     this.fileName = null;
     this.fileHandle = null;
-    this.editor.setMap(new CityMap());
+    this.editor.setMap(new CityMap(undefined, undefined, values[0] === SEA));
   }
 
   async open(): Promise<void> {

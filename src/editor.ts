@@ -11,32 +11,39 @@ import {
   pointOnPath, projectOnPath, projectOnStreet, resizeBox, roadOutline, roadSides,
   rotatePoint, seaOutline, stationEnds, nearestShoreEnd, shoreRuns,
   lawnOutline, shapeBox, shapeFits, shapeOutline, sharedAreas, type ShoreRun, shorePoint,
-  streetCenter, wetPairs, joinLines,
+  streetCenter, wetPairs, joinLines, labelFontSize, streetPath,
 } from "./geometry";
+import { labelLength } from "./labels";
 import {
   type Basin, type BasinShape, type Building, type Castle, type CastleShape, type CastleTowers,
   CityMap, type District, fixedJunction, type Fringe,
   type FringeType,
-  type Grid, type GridType, innerIndexes, isBoxShape, type Island, isWater,
+  type Grid, type GridType, innerIndexes, isBoxShape, type Island, isIsland, isWater,
   LANDMARK_KINDS, LANDMARK_LABEL_OFFSET, LANDMARK_LABEL_RANGE, type LandmarkKind, type Layers,
   type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, pairKey, possibleLayers,
-  type Park, type Road, type Sea, type ShoreEnd,
-  setUpperStreet, type ShapeKind, type Square, type SquareType, type Station, type Street, upperIn,
-  type UpperOf, upperStreet, validLayers, wayLevels, wayName, type WaterwayType,
+  type Park, type Road, type Sea, type Shore, type ShoreEnd,
+  setUpperStreet, type ShapeKind, type Square, type SquareType, type Station, type Street,
+  type IconlessKind, isIconless, upperIn,
+  type UpperOf, upperStreet, validLayers, wayLevels, wayName,
 } from "./model";
 import { pointsAttr, renderMap, svgEl } from "./render";
 import { DISTRICT_COLORS, type MapStyle } from "./style";
 
 /**
  * street: a straight street; polyline: a street of straight segments; curve:
- * a curved street; ring: a ring street; waterway: a canal or river; fringe: a
- * quay or beach; grid: a street grid; station: a railway network.
+ * a curved street; ring: a ring street; waterway: a waterway of any of these
+ * shapes (see WaterwayShape); fringe: a quay or beach; grid: a street or
+ * waterway grid; station: a railway network; landmark:
+ * a landmark, or a label with no icon (see ICONLESS_KINDS).
  */
 export type Tool =
   | "select" | "street" | "polyline" | "curve" | "ring" | "railway" | "landmark" | "park"
   | "district"
   | "building" | "castle" | "square" | "waterway" | "basin" | "sea" | "island" | "fringe" | "grid"
   | "station";
+
+/** Shapes of waterways: the waterway tool draws as the street tool of the shape does. */
+export type WaterwayShape = "street" | "polyline" | "curve" | "ring";
 
 /** A point of a shoreline, as a shoreline end and on the map. */
 interface ShorePoint {
@@ -58,6 +65,14 @@ export const CLASH_MESSAGES = {
   square: "Squares cannot overlap.",
 } as const;
 type Shaped = keyof typeof CLASH_MESSAGES;
+
+export const LABEL_OVERLAP_MESSAGE = "There is no room for another label here: labels cannot overlap.";
+
+/** New water may not lie all on water, nor new land all on land (see Editor.wrongSurface). */
+export const SURFACE_MESSAGES = {
+  water: "Water cannot be drawn with all its points on water.",
+  land: "Land cannot be drawn with all its points on land.",
+} as const;
 
 function isShaped(kind: ObjectKind): kind is Shaped {
   return kind in CLASH_MESSAGES;
@@ -99,7 +114,8 @@ function shapedParts(o: ShapedLike): Point[][] {
 
 export type Selection =
   | ObjectRef
-  | { kind: "label"; of: ObjectKind; id: number }
+  /** An object's label; of a street or fringe, `index` picks one of its labels (see Street.labels), else all. */
+  | { kind: "label"; of: ObjectKind; id: number; index?: number }
   /** A junction, by the ids of its ways, ascending. */
   | { kind: "junction"; ids: number[] }
   /** Streets, railways, waterways and fringes picked by Ctrl+click, in that order. */
@@ -142,6 +158,8 @@ const STATION_RAILWAY_LENGTH = 80;
 export const MAX_STATION_RAILWAYS = 10;
 /** A point this close (screen px) to a node of the shown coordinate grid is moved onto it. */
 const GRID_SNAP = 8;
+/** Edit > Rotate in 15° steps: the step, radians. */
+const ROTATE_STEP = Math.PI / 12;
 /** Most the view zooms in: times the normal size. */
 export const MAX_ZOOM = 10;
 /** Each zoom in or out step scales the view by this. */
@@ -199,8 +217,8 @@ export class Editor {
   dirty = false;
   /** Points placed of the street, railway, park or district being drawn. */
   pending: Point[] = [];
-  /** Kind of landmark the landmark tool places. */
-  landmarkKind: LandmarkKind = "Monument";
+  /** Kind of landmark the landmark tool places: of an icon, or none. */
+  landmarkKind: LandmarkKind | IconlessKind = "Monument";
   /**
    * Shape the building, square, basin and island tools draw; a curved
    * polygon is chosen for basins and islands only.
@@ -208,12 +226,14 @@ export class Editor {
   shapeKind: BasinShape = "rectangle";
   /** What the castle tool puts at the corners. */
   castleTowers: CastleTowers = "bastion";
-  /** Kind of waterway the waterway tool draws. */
-  waterwayType: WaterwayType = "river";
+  /** Shape of waterway the waterway tool draws. */
+  waterwayShape: WaterwayShape = "curve";
   /** Type of fringe the fringe tool draws. */
   fringeType: FringeType = "quay";
-  /** Type of street grid the grid tool draws. */
+  /** Type of grid the grid tool draws. */
   gridType: GridType = "rectangular";
+  /** The grid tool draws waterway grids, or else street grids. */
+  gridWater = false;
   selection: Selection = null;
   /** Scale of the view: screen px per map px. Shapes scale; labels and icons do not. */
   zoom = 1;
@@ -221,6 +241,11 @@ export class Editor {
   coordinateGrid = false;
   /** Spacing of the coordinate grid, map px. */
   coordinateSpacing = 50;
+  /**
+   * Edit > Rotate in 15° steps: a right-drag turns an object by whole steps
+   * of ROTATE_STEP from where it was when the drag began.
+   */
+  rotateSteps = false;
   /** Called after every change of the map, the tool or the drawing state. */
   onChange: () => void = () => {};
   /**
@@ -246,6 +271,12 @@ export class Editor {
   private drag: Drag | null = null;
   /** Alt is held at the latest click or mouse move: no snapping to the coordinate grid. */
   private noGridSnap = false;
+  /**
+   * The control point under the mouse at its latest move, moved by the arrow
+   * keys (see nudge). It stays when the point moves away from under the
+   * resting mouse, so the keys go on moving it.
+   */
+  private hovered: { ref: ObjectRef; index: number } | null = null;
   /** The junctions of the map as drawn. */
   private junctions: Junction[] = [];
   /** The runs of the merged shorelines of the map as drawn (see shoreRuns). */
@@ -271,6 +302,7 @@ export class Editor {
     host.addEventListener("dblclick", () => this.finishDrawing());
     host.addEventListener("mousedown", (e) => this.onMouseDown(e));
     host.addEventListener("mousemove", (e) => this.onMouseMove(e));
+    host.addEventListener("mouseleave", () => { this.hovered = null; });
     host.addEventListener("contextmenu", (e) => this.onContextMenu(e));
     document.addEventListener("mousemove", (e) => this.onDragMove(e));
     document.addEventListener("mouseup", () => this.onDragEnd());
@@ -382,6 +414,7 @@ export class Editor {
       return shown(Math.min(x2 - x1, y2 - y1));
     };
     const view = new CityMap(map.width, map.height);
+    view.openSea = map.openSea;
     view.style = { ...map.style, fontSize: map.style.fontSize / zoom };
     view.streets = map.streets.filter((s) => shown(s.width));
     view.landmarks = map.landmarks.map((l) => ({ ...l, labelDx: l.labelDx / zoom, labelDy: l.labelDy / zoom }));
@@ -416,22 +449,24 @@ export class Editor {
     }
   }
 
-  /** The tool draws an open curve: a curved street, a railway or a river. */
+  /** The tool, or for the waterway tool the street tool drawing as it does. */
+  private get shapeTool(): Tool {
+    return this.currentTool === "waterway" ? this.waterwayShape : this.currentTool;
+  }
+
+  /** The tool draws an open curve: a curved street or waterway, or a railway. */
   private get drawsCurve(): boolean {
-    const tool = this.currentTool;
-    return tool === "curve" || tool === "railway"
-      || (tool === "waterway" && this.waterwayType === "river");
+    return this.shapeTool === "curve" || this.shapeTool === "railway";
   }
 
-  /** The tool draws an open line of many points: a curve or a polyline street. */
+  /** The tool draws an open line of many points: a curve or a polyline. */
   private get drawsOpenLine(): boolean {
-    return this.drawsCurve || this.currentTool === "polyline";
+    return this.drawsCurve || this.shapeTool === "polyline";
   }
 
-  /** The tool draws a straight line by 2 clicks: a straight street or a canal. */
+  /** The tool draws a straight line by 2 clicks: a straight street or waterway. */
   private get drawsLine(): boolean {
-    return this.currentTool === "street"
-      || (this.currentTool === "waterway" && this.waterwayType === "canal");
+    return this.shapeTool === "street";
   }
 
   private get drawsShape(): boolean {
@@ -441,17 +476,17 @@ export class Editor {
   }
 
   /**
-   * The tool draws a box shape by 2 corners: a ring, a railway station, or a
-   * building, castle, square, basin or island.
+   * The tool draws a box shape by 2 corners: a ring street or waterway, a
+   * railway station, or a building, castle, square, basin or island.
    */
   private get drawsBox(): boolean {
-    return this.currentTool === "ring" || this.currentTool === "station"
+    return this.shapeTool === "ring" || this.currentTool === "station"
       || (this.drawsShape && isBoxShape(this.shapeKind));
   }
 
   /** Shape of what the tool draws: a ring is an ellipse, a railway station a rectangle. */
   private get drawnShape(): BasinShape {
-    const tool = this.currentTool;
+    const tool = this.shapeTool;
     return tool === "ring" ? "ellipse" : tool === "station" ? "rectangle" : this.shapeKind;
   }
 
@@ -531,7 +566,7 @@ export class Editor {
    */
   private addJunctionAreas(view: CityMap): void {
     const { runs, quays } = fringeLayout(view.fringes, view.shores());
-    this.junctions = findJunctions(view.roads(), quays, view.islands);
+    this.junctions = findJunctions(view.roads(), quays, view.lands());
     this.runs = runs;
     this.wet = wetPairs(this.junctions);
     const areas = this.junctions
@@ -546,8 +581,9 @@ export class Editor {
     const sel = this.selection;
     let el: Element | null = null;
     if (sel?.kind === "label") {
-      // A ring has 2 labels alike: both are selected.
-      this.svg.querySelectorAll(`text.label[data-${sel.of}="${sel.id}"]`)
+      // A ring's label is 2 alike: both are selected.
+      const one = sel.index === undefined ? "" : `[data-label="${sel.index}"]`;
+      this.svg.querySelectorAll(`text.label[data-${sel.of}="${sel.id}"]${one}`)
         .forEach((l) => l.classList.add("selected"));
     } else if (sel?.kind === "junction") {
       // A curve may meet a street more than once: all these junctions are one.
@@ -603,7 +639,7 @@ export class Editor {
 
   // ---------- drawing ----------
 
-  /** Handle a click of the street tool, or waterway tool drawing a canal, at map (x, y). */
+  /** Handle a click of the street tool, or waterway tool drawing straight, at map (x, y). */
   streetClick(x: number, y: number): void {
     if (this.pending.length === 0) {
       this.pending = [[x, y]];
@@ -612,11 +648,22 @@ export class Editor {
     }
     const [sx, sy] = this.pending[0];
     if (Math.hypot(x - sx, y - sy) < MIN_STREET_LENGTH) return;
+    const points: Point[] = [[sx, sy], [x, y]];
+    if (this.waterWrong(points)) return;
     this.saveUndo();
-    if (this.currentTool === "waterway") this.map.addWaterway("canal", [[sx, sy], [x, y]]);
-    else this.map.addStreet([[sx, sy], [x, y]]);
+    this.drawn(this.map.addStreet(points));
     this.pending = [];
     this.changed();
+  }
+
+  /** The waterway tool would draw a waterway all on water: alerts (see wrongSurface). */
+  private waterWrong(points: Point[]): boolean {
+    return this.currentTool === "waterway" && this.wrongSurface(points, true);
+  }
+
+  /** The street just drawn: made a waterway if the waterway tool drew it. */
+  private drawn(street: Street): void {
+    if (this.currentTool === "waterway") this.map.asWaterway(street);
   }
 
   /**
@@ -629,6 +676,10 @@ export class Editor {
     const { width, height } = this.map;
     if (this.seaShoreDone) {
       const { points, clockwise, corners } = this.seaOf(this.pending, [x, y]);
+      // Its points but the ends, on the canvas edge: for a straight shoreline, its middle.
+      const [a, b] = [points[0], points[points.length - 1]];
+      const inner = points.length > 2 ? points.slice(1, -1) : [[(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] as Point];
+      if (this.wrongSurface(inner, !this.map.openSea)) return;
       this.saveUndo();
       this.map.addSea(points, clockwise, corners);
       this.pending = [];
@@ -645,7 +696,7 @@ export class Editor {
     this.curveClick(...p);
   }
 
-  /** Handle a click of the curve, polyline, railway or river tool: add a control point. */
+  /** Handle a click of the curve, polyline or railway tool, or such a waterway tool: add a control point. */
   curveClick(x: number, y: number): void {
     const last = this.pending.at(-1);
     if (last && Math.hypot(x - last[0], y - last[1]) < MIN_STREET_LENGTH) return;
@@ -726,17 +777,21 @@ export class Editor {
     });
   }
 
-  /** Place a landmark of the current kind at (x, y). */
-  placeLandmark(x: number, y: number): void {
+  /**
+   * Place a landmark of the current kind at (x, y). One with no icon opens
+   * the name editor, to type its label: at window point `at` if given.
+   */
+  placeLandmark(x: number, y: number, at?: Point): void {
     this.saveUndo();
-    this.map.addLandmark(this.landmarkKind, x, y);
+    const l = this.map.addLandmark(this.landmarkKind, x, y);
     this.changed();
+    if (isIconless(l.kind)) this.editName({ kind: "landmark", id: l.id }, at);
   }
 
   /**
-   * Handle a click of the ring or railway network tool, or the building,
-   * square or basin tool drawing a box shape: the first click places a
-   * corner, the second the opposite corner.
+   * Handle a click of the ring or railway network tool, the waterway tool
+   * drawing a ring, or the building, square or basin tool drawing a box
+   * shape: the first click places a corner, the second the opposite corner.
    */
   boxClick(x: number, y: number): void {
     if (this.pending.length === 0) {
@@ -751,12 +806,13 @@ export class Editor {
       void this.addStation(corners);
       return;
     }
-    if (this.currentTool !== "ring") {
+    if (this.shapeTool !== "ring") {
       this.addShape(corners);
       return;
     }
+    if (this.waterWrong(corners)) return;
     this.saveUndo();
-    this.map.addRing(corners);
+    this.drawn(this.map.addRing(corners));
     this.pending = [];
     this.changed();
   }
@@ -783,6 +839,7 @@ export class Editor {
         return;
       }
     }
+    if ((tool === "basin" || tool === "island") && this.wrongSurface(points, tool === "basin")) return;
     this.saveUndo();
     if (tool === "building") this.map.addBuilding(shape, points);
     else if (tool === "castle") this.map.addCastle(castle.shape, castle.towers, castle.points);
@@ -791,6 +848,30 @@ export class Editor {
     else this.map.addBasin(this.shapeKind, points);
     this.pending = [];
     this.changed();
+  }
+
+  /**
+   * New water (water true) may not have all its points on water, nor new
+   * land (an island, or a seashore's land) all on land, islands' included;
+   * lying partly on either is allowed. If it would, alerts and returns true.
+   */
+  private wrongSurface(points: Point[], water: boolean): boolean {
+    if (!points.every((p) => this.wetAt(p) === water)) return false;
+    window.alert(SURFACE_MESSAGES[water ? "water" : "land"]);
+    return true;
+  }
+
+  /**
+   * The point lies on water: the topmost water or land there (by id, see
+   * shoreLayers) is water. Where none is, on the background: the open sea
+   * is the bottom water.
+   */
+  private wetAt(p: Point): boolean {
+    let top: Shore | null = null;
+    for (const s of this.map.shores()) {
+      if ((!top || s.id > top.id) && pointInPolygon(p, roadOutline(s))) top = s;
+    }
+    return top !== null && !isIsland(top);
   }
 
   /** The building, castle, square or station of the map, as far as overlapping goes. */
@@ -998,12 +1079,12 @@ export class Editor {
 
   /**
    * Control point `index` of the object snaps to the coordinate grid when
-   * dragged: not a centre (but a landmark's position), nor a fringe's ends,
-   * nor a sea's shoreline ends.
+   * dragged, a centre too (the object moves so that its centre lands on a
+   * node): not a fringe's ends, nor a sea's shoreline ends.
    */
   private snapsToGrid(ref: ObjectRef, index: number): boolean {
     const n = this.controlPoints(ref).length;
-    if (ref.kind === "fringe" || (index === n - 1 && ref.kind !== "landmark")) return false;
+    if (ref.kind === "fringe") return false;
     return ref.kind !== "sea" || (index > 0 && index < n - 2);
   }
 
@@ -1027,21 +1108,49 @@ export class Editor {
   }
 
   /**
-   * Enter or double-click: make a curved or polyline street, railway or river
-   * of the control points placed (at least 2), or a park, district, street
-   * grid, or polygon or curved polygon building, square or basin of the
-   * vertices (at least 3).
+   * An arrow key pressed: move the control point under the mouse, of the
+   * selected object, a step in the direction (dx, dy, each -1, 0 or 1): one
+   * cell of the coordinate grid if it is shown, else 1 map px; so steps back
+   * return it where it was. A
+   * held key's repeats belong to the undo step of its first press. Returns
+   * false if no control point is under the mouse.
+   */
+  nudge(dx: number, dy: number, repeat: boolean): boolean {
+    const hovered = this.hovered;
+    const sel = this.selection;
+    if (this.currentTool !== "select" || !hovered || !sel || !("id" in sel) || sel.kind === "label"
+      || !sameRef(sel, hovered.ref)) {
+      return false;
+    }
+    const { ref, index } = hovered;
+    const at = this.controlPoints(ref)[index];
+    if (!at) return false;
+    const step = this.coordinateGrid && this.coordinateSpacing > 0 ? this.coordinateSpacing : 1;
+    if (!repeat) this.saveUndo();
+    this.clashed = null;
+    if (!this.moveControlPoint(ref, index, at, [at[0] + dx * step, at[1] + dy * step])) {
+      if (!repeat) this.undoStack.pop();
+      if (this.clashed && !repeat) window.alert(CLASH_MESSAGES[this.clashed]);
+      this.clashed = null;
+    }
+    return true;
+  }
+
+  /**
+   * Enter or double-click: make a curved or polyline street or waterway, or
+   * a railway, of the control points placed (at least 2), or a park,
+   * district, street or waterway grid, or polygon or curved polygon
+   * building, square or basin of the vertices (at least 3).
    */
   finishDrawing(): void {
     const tool = this.currentTool;
     const pts = this.pending;
     if (this.drawsOpenLine) {
       if (pts.length < 2) return;
+      if (this.waterWrong(pts)) return;
       this.saveUndo();
-      if (tool === "curve") this.map.addStreet(pts, innerIndexes(pts));
-      else if (tool === "polyline") this.map.addStreet(pts);
-      else if (tool === "railway") this.map.addRailway(pts);
-      else this.map.addWaterway("river", pts);
+      if (tool === "railway") this.map.addRailway(pts);
+      else this.drawn(this.map.addStreet(pts, this.drawsCurve ? innerIndexes(pts) : []));
     } else if (this.drawsShape && !this.drawsBox) {
       if (pts.length >= 3) this.addShape(pts);
       return;
@@ -1051,7 +1160,7 @@ export class Editor {
       this.saveUndo();
       if (tool === "park") this.map.addPark(pts);
       else if (tool === "district") this.map.addDistrict(pts);
-      else this.fitGrid(this.map.addGrid(this.gridType, pts));
+      else this.fitGrid(this.map.addGrid(this.gridType, pts, this.gridWater));
     } else {
       return;
     }
@@ -1073,7 +1182,7 @@ export class Editor {
     if (!raw) return;
     const p = this.drawingPoint(raw);
     if (this.drawsLine) this.streetClick(...p);
-    else if (this.currentTool === "landmark") this.placeLandmark(...p);
+    else if (this.currentTool === "landmark") this.placeLandmark(...p, [e.clientX, e.clientY]);
     else if (this.currentTool === "sea") this.seaClick(...p);
     else if (this.currentTool === "fringe") this.fringeClick(...p);
     else if (this.drawsOpenLine) this.curveClick(...p);
@@ -1082,6 +1191,7 @@ export class Editor {
   }
 
   private onMouseMove(e: MouseEvent): void {
+    this.hovered = this.handleAt(e.target) ?? null;
     if (!this.preview) return;
     this.noGridSnap = e.altKey;
     const p = this.toMapPoint(e.clientX, e.clientY);
@@ -1158,7 +1268,7 @@ export class Editor {
     const handle = this.handleAt(e.target);
     if (e.button === 2) {
       if (handle) {
-        this.startDrag(e, (from, to) => this.rotateControlPoint(handle.ref, handle.index, from, to));
+        this.startDrag(e, this.steppedRotation(handle.ref, handle.index));
       }
       return;
     }
@@ -1178,12 +1288,16 @@ export class Editor {
     } else if (e.ctrlKey && pick && this.family(pick)) {
       e.preventDefault();
       this.toggleInSelection(pick);
+    } else if (obj && label && this.isIconless(obj)) {
+      // A landmark with no icon is only its label: dragged, it moves whole, as by its icon.
+      this.startDrag(e, this.snappedMove(obj, 0), () => this.editName(obj));
     } else if (obj && label) {
       // Of a ring's 2 labels, the one clicked is edited.
       const rect = label.getBoundingClientRect();
       const at: Point = [rect.left + rect.width / 2, rect.top + rect.height / 2];
+      const index = Number(label.getAttribute("data-label") ?? 0); // of a street's labels
       this.startDrag(e, (_, to) => {
-        this.moveLabel(obj, ...to);
+        this.moveLabel(obj, ...to, index);
         return true;
       }, () => this.editName(obj, at));
     } else if (junction) {
@@ -1415,17 +1529,100 @@ export class Editor {
    * their origin, not its polygon.
    */
   rotateControlPoint(ref: ObjectRef, index: number, from: Point, to: Point): boolean {
+    const angle = this.turnAngle(ref, index, from, to);
+    return angle !== null && this.turnBy(ref, index, angle);
+  }
+
+  /**
+   * A right-drag of control point `index`: rotates the object as
+   * rotateControlPoint, or with Edit > Rotate in 15° steps by steps: a
+   * straight street or a shape drawn by its box comes to compass directions,
+   * whole steps from upright (see compassAngle); another turns by whole
+   * steps of the angle turned since the drag began.
+   */
+  private steppedRotation(ref: ObjectRef, index: number): Drag["move"] {
+    const start = this.compassAngle(ref) ?? 0; // its direction when the drag began
+    let dragged = 0; // the angle the mouse has turned by
+    let turned = 0; // the angle the object has turned by
+    return (from, to) => {
+      const angle = this.turnAngle(ref, index, from, to);
+      if (angle === null) return false;
+      if (!this.rotateSteps) return this.turnBy(ref, index, angle);
+      const next = Math.round((start + dragged + angle) / ROTATE_STEP) * ROTATE_STEP - start;
+      if (next !== turned && !this.turnBy(ref, index, next - turned)) return false;
+      dragged += angle;
+      turned = next;
+      return true;
+    };
+  }
+
+  /**
+   * The direction of a straight street (start to end) or of a shape drawn by
+   * its box (a ring, a railway station, a box-shaped building, castle,
+   * square, basin or island: its top side, left to right before turning), or
+   * of a rectangular street grid's streets (its angle; turned by its polygon
+   * or its anchor), radians clockwise on screen from the right. Null for
+   * others, which have no direction to align: curves, polylines, polygons,
+   * radial and irregular grids (their streets' directions vary). A braided
+   * grid's streets wind along its direction, so it aligns as a rectangular one.
+   */
+  private compassAngle(ref: ObjectRef): number | null {
+    let box: Point[] | null = null;
+    if (ref.kind === "grid") {
+      const g = this.map.get("grid", ref.id)!;
+      return g.type === "rectangular" || g.type === "braided" ? (g.angle * Math.PI) / 180 : null;
+    }
+    if (ref.kind === "street") {
+      const s = this.map.get("street", ref.id)!;
+      if (s.ring || s.points.length === 2) box = s.points;
+    } else if (ref.kind === "station") {
+      box = this.map.get("station", ref.id)!.points;
+    } else if (ref.kind === "building" || ref.kind === "castle" || ref.kind === "square"
+      || ref.kind === "basin" || ref.kind === "island") {
+      const shaped = this.map.get(ref.kind, ref.id)!;
+      if (isBoxShape(shaped.shape)) box = shaped.points;
+    }
+    if (!box) return null;
+    const [[x1, y1], [x2, y2]] = box;
+    return Math.atan2(y2 - y1, x2 - x1);
+  }
+
+  /**
+   * The centre control point `index` turns the object around: its last
+   * control point, or a grid's streets' origin for its anchor. Null if the
+   * object does not turn by it (see rotateControlPoint).
+   */
+  private turnCenter(ref: ObjectRef, index: number): Point | null {
     const points = this.controlPoints(ref);
     if (ref.kind === "landmark" || ref.kind === "sea" || ref.kind === "fringe"
-      || index === points.length - 1) return false;
+      || index === points.length - 1) return null;
     const grid = ref.kind === "grid" ? this.map.get("grid", ref.id)! : null;
-    const byAnchor = grid !== null && index === grid.points.length;
-    const center = byAnchor ? gridFrame(grid).origin : points[points.length - 1];
+    return grid !== null && index === grid.points.length ? gridFrame(grid).origin : points[points.length - 1];
+  }
+
+  /**
+   * The angle the mouse travel from-to turns control point `index` by around
+   * the object's centre, radians in (-π, π]. Null if the object does not
+   * turn by the point, or the mouse is too near the centre to tell.
+   */
+  private turnAngle(ref: ObjectRef, index: number, from: Point, to: Point): number | null {
+    const center = this.turnCenter(ref, index);
+    if (!center) return null;
     const [cx, cy] = center;
     if (Math.hypot(from[0] - cx, from[1] - cy) < 1 || Math.hypot(to[0] - cx, to[1] - cy) < 1) {
-      return false; // no direction this near the centre
+      return null; // no direction this near the centre
     }
     const angle = Math.atan2(to[1] - cy, to[0] - cx) - Math.atan2(from[1] - cy, from[0] - cx);
+    return angle > Math.PI ? angle - 2 * Math.PI : angle <= -Math.PI ? angle + 2 * Math.PI : angle;
+  }
+
+  /** Rotate the object by the angle, as rotateControlPoint by control point `index`. */
+  private turnBy(ref: ObjectRef, index: number, angle: number): boolean {
+    const grid = ref.kind === "grid" ? this.map.get("grid", ref.id)! : null;
+    const byAnchor = grid !== null && index === grid.points.length;
+    const center = this.turnCenter(ref, index);
+    // turnCenter refuses these kinds too: checked here for their types.
+    if (!center || ref.kind === "landmark" || ref.kind === "sea" || ref.kind === "fringe") return false;
     const turn = (p: Point) => rotatePoint(p, center, angle);
     if (ref.kind === "grid") {
       const g = grid!;
@@ -1458,23 +1655,24 @@ export class Editor {
   }
 
   /**
-   * Move the object's label to (x, y): a street's or fringe's label to the
-   * nearest point of it (either label of a ring: they are alike, the other
-   * follows on the opposite side), a landmark label no farther than
+   * Move the object's label to (x, y): a street's or fringe's label `index`
+   * to the nearest point of it (either half of a ring's label: they are
+   * alike, the other follows on the opposite side), not onto another of its
+   * labels (see labelsApart), a landmark label no farther than
    * LANDMARK_LABEL_RANGE from it on screen at normal size (the label keeps
    * its distance on screen at any zoom). One step of a drag: the drag saves
    * the undo state once, at its start.
    */
-  moveLabel(ref: ObjectRef, x: number, y: number): void {
+  moveLabel(ref: ObjectRef, x: number, y: number, index = 0): void {
     if (ref.kind === "grid") return; // nameless
-    if (ref.kind === "street") {
-      const s = this.map.get("street", ref.id)!;
-      s.labelPos = projectOnStreet(s, x, y);
-    } else if (ref.kind === "fringe") {
-      const f = this.map.get("fringe", ref.id)!;
-      const shores = this.map.shores();
-      const line = fringeLabelLine(f, fringeShores(f, this.runs, shores), shores);
-      f.labelPos = projectOnPath(line, x, y);
+    if (ref.kind === "street" || ref.kind === "fringe") {
+      const way = this.map.get(ref.kind, ref.id)!;
+      const labels = way.labels.slice();
+      labels[index] = this.labelPosAt(way, [x, y]);
+      if (this.labelsApart(way, labels)) way.labels = labels;
+      this.selection = { kind: "label", of: ref.kind, id: ref.id, index };
+      this.changed();
+      return;
     } else if (ref.kind === "landmark") {
       const l = this.map.get("landmark", ref.id)!;
       const [dx, dy] = [(x - l.x) * this.zoom, (y - l.y) * this.zoom];
@@ -1495,7 +1693,8 @@ export class Editor {
    * Select the object's label and open a text box to edit the name: at window
    * point `at` if given (the label clicked, or where a nameless object, with
    * no label, was right-clicked), otherwise over its label. An empty name
-   * makes the object nameless.
+   * makes the object nameless; a landmark with no icon, which is only its
+   * label, is deleted.
    */
   editName(ref: ObjectRef, at?: Point): void {
     this.endNameEdit?.(true);
@@ -1520,7 +1719,13 @@ export class Editor {
       this.endNameEdit = null;
       input.remove();
       const name = input.value.trim();
-      if (commit && name !== obj.name) this.setName(obj, name);
+      if (!commit || name === obj.name) return;
+      if (!name && this.isIconless(ref)) {
+        this.select(ref);
+        this.deleteSelected();
+      } else {
+        this.setName(obj, name);
+      }
     };
     this.endNameEdit = end;
     input.addEventListener("keydown", (e) => {
@@ -1552,7 +1757,9 @@ export class Editor {
       showContextMenu(e.clientX, e.clientY, this.junctionMenu(j));
     } else if (obj) {
       this.select(obj);
-      showContextMenu(e.clientX, e.clientY, this.objectMenu(obj, [e.clientX, e.clientY]));
+      const label = e.target instanceof Element ? e.target.closest("text.label[data-label]") : null;
+      showContextMenu(e.clientX, e.clientY, this.objectMenu(obj, [e.clientX, e.clientY],
+        label ? Number(label.getAttribute("data-label")) : undefined));
     } else {
       this.select(null);
     }
@@ -1560,47 +1767,135 @@ export class Editor {
 
   /**
    * The object's menu; a nameless object other than a railway, which has no
-   * name, offers "Add label" first, opening the name editor at window point `at`.
+   * name, offers "Add label" first, opening the name editor at window point
+   * `at`. A named street, waterway, quay or beach offers "Add label" too:
+   * another label of its name, at the point of it nearest `at`; and,
+   * right-clicked on one of its labels (`label`, its index), if it has more,
+   * "Remove label".
    */
-  private objectMenu(ref: ObjectRef, at: Point): MenuItem[] {
+  private objectMenu(ref: ObjectRef, at: Point, label?: number): MenuItem[] {
     const obj = this.map.get(ref.kind, ref.id)!;
     if (ref.kind === "grid") return this.gridMenu(obj as Grid);
     const items = this.objectItems(ref);
-    if (!("name" in obj) || obj.name || ("type" in obj && obj.type === "railway")) return items;
-    return [{ label: "Add label", action: () => this.editName(ref, at) }, ...items];
+    if (!("name" in obj) || ("type" in obj && obj.type === "railway")) return items;
+    if (!obj.name) return [{ label: "Add label", action: () => this.editName(ref, at) }, ...items];
+    if (ref.kind !== "street" && ref.kind !== "fringe") return items;
+    const way = obj as Street | Fringe;
+    const labels: MenuItem[] = [{
+      label: "Add label",
+      action: () => {
+        const p = this.toMapPoint(...at);
+        if (p) this.addLabel(way, p);
+      },
+    }];
+    if (label !== undefined && way.labels.length > 1) {
+      labels.push({ label: "Remove label", action: () => this.removeLabel(way, label) });
+    }
+    return [...labels, ...items];
   }
 
   /**
-   * A street grid's menu: its numbers of streets (an irregular grid: its block
-   * size and dead end fraction), the width of its streets, whether they are
-   * pedestrian, their randomness;
-   * Separate, which leaves its streets as streets of their own.
+   * Another label of the street's or fringe's name, at the point of it
+   * nearest p; refused, with a message, if it would overlap one of its labels.
+   */
+  addLabel(way: Street | Fringe, p: Point): void {
+    const labels = [...way.labels, this.labelPosAt(way, p)];
+    if (!this.labelsApart(way, labels)) {
+      window.alert(LABEL_OVERLAP_MESSAGE);
+      return;
+    }
+    this.saveUndo();
+    way.labels = labels;
+    this.selection = { kind: "label", of: this.wayKind(way), id: way.id, index: labels.length - 1 };
+    this.changed();
+  }
+
+  /** Remove label `index` of the street or fringe, unless it is its only one. */
+  removeLabel(way: Street | Fringe, index: number): void {
+    if (way.labels.length < 2) return;
+    this.saveUndo();
+    way.labels = way.labels.filter((_, i) => i !== index);
+    this.selection = { kind: this.wayKind(way), id: way.id };
+    this.changed();
+  }
+
+  /** The object is a landmark with no icon: only its label (see ICONLESS_KINDS). */
+  private isIconless(ref: ObjectRef): boolean {
+    return ref.kind === "landmark" && isIconless(this.map.get("landmark", ref.id)!.kind);
+  }
+
+  private wayKind(way: Street | Fringe): "street" | "fringe" {
+    return "controls" in way ? "street" : "fringe";
+  }
+
+  /** The line a fringe's labels lie along (see geometry.fringeLabelLine). */
+  private fringeLabelPath(f: Fringe): Point[] {
+    const shores = this.map.shores();
+    return fringeLabelLine(f, fringeShores(f, this.runs, shores), shores);
+  }
+
+  /** The position (see Street.labels) of the point of the street or fringe nearest p. */
+  private labelPosAt(way: Street | Fringe, [x, y]: Point): number {
+    return "controls" in way ? projectOnStreet(way, x, y) : projectOnPath(this.fringeLabelPath(way), x, y);
+  }
+
+  /**
+   * No two of the street's or fringe's labels at these positions overlap:
+   * their centres lie at least a label's length apart along it (the halves
+   * of a ring's label, half the ring apart, are one label). A nameless
+   * one's do not.
+   */
+  private labelsApart(way: Street | Fringe, labels: number[]): boolean {
+    const ring = "controls" in way && way.ring;
+    const line = "controls" in way ? streetPath(way) : this.fringeLabelPath(way);
+    const size = labelLength(way.name, labelFontSize(way.width, this.map.style.fontSize)) / pathLength(line);
+    const at = labels.flatMap((p, k) => (ring ? [p, (p + 0.5) % 1] : [p]).map((q) => ({ q, k })));
+    return at.every((a, i) => at.slice(i + 1).every((b) => {
+      const d = Math.abs(a.q - b.q);
+      return a.k === b.k || (ring ? Math.min(d, 1 - d) : d) >= size - 1e-9;
+    }));
+  }
+
+  /**
+   * A street or waterway grid's menu: its numbers of streets (an irregular
+   * grid: its block size and dead end fraction; a braided grid: number of
+   * streets and of turns), the width of its streets (a braided grid's
+   * widest), whether they are pedestrian (not for a waterway grid), their
+   * randomness (a braided grid: its winding instead); Separate, which leaves
+   * its streets as streets of their own.
    */
   private gridMenu(g: Grid): MenuItem[] {
-    const count = (label: string, i: 0 | 1, max = MAX_GRID_STREETS): MenuItem => ({
-      label: `${label}…`,
-      action: () => this.askGridNumber(g, label, g.counts[i], max, (n) => {
-        g.counts[i] = n;
-      }),
+    const ask = (label: string, value: number, max: number, set: (n: number) => void): MenuItem => ({
+      label: `${label}…`, action: () => this.askGridNumber(g, label, value, max, set),
     });
+    const count = (label: string, i: 0 | 1, max = MAX_GRID_STREETS): MenuItem =>
+      ask(label, g.counts[i], max, (n) => {
+        g.counts[i] = n;
+      });
+    const ways = g.water ? "waterways" : "streets";
+    const braided = g.type === "braided";
     const counts = g.type === "rectangular"
-      ? [count("Number of horizontal streets", 0), count("Number of vertical streets", 1)]
+      ? [count(`Number of horizontal ${ways}`, 0), count(`Number of vertical ${ways}`, 1)]
       : g.type === "radial"
         ? [count("Number of radii", 0), count("Number of rings", 1)]
-        : [count("Block size", 0, MAX_GRID_BLOCK), count("Dead end fraction", 1, 100)];
+        : braided ? [count(`Number of ${ways}`, 0), count("Number of turns", 1)]
+          : [count("Block size", 0, MAX_GRID_BLOCK), count("Dead end fraction", 1, 100)];
+    const pedestrian: MenuItem[] = g.water ? [] : [{
+      label: "Pedestrian", checked: g.pedestrian,
+      action: () => this.setGridPedestrian(g, !g.pedestrian),
+    }];
+    const width = `${braided ? "Max " : ""}${g.water ? "waterway" : "street"} width…`;
     return [
       ...counts,
-      { label: "Street width…", action: () => this.askStreetWidth(g) },
-      {
-        label: "Pedestrian", checked: g.pedestrian,
-        action: () => this.setGridPedestrian(g, !g.pedestrian),
-      },
-      {
-        label: "Randomness…",
-        action: () => this.askGridNumber(g, "Randomness", g.randomness, 100, (n) => {
+      { label: width[0].toUpperCase() + width.slice(1), action: () => this.askStreetWidth(g) },
+      ...pedestrian,
+      braided
+        ? ask("Winding", g.winding, 100, (n) => {
+          g.winding = n;
+        })
+        : ask("Randomness", g.randomness, 100, (n) => {
           g.randomness = n;
         }),
-      },
       { label: "Separate", action: () => this.separateGrid(g) },
       { label: "Delete grid", action: () => this.deleteSelected() },
     ];
@@ -1636,7 +1931,9 @@ export class Editor {
     old.slice(places.length).forEach((s) => this.map.deleteStreet(s.id));
     g.streets = places.map((place, i) => {
       const s = old[i] ?? this.map.addStreet(place.points, place.controls);
-      Object.assign(s, place, { name: "", type: g.pedestrian ? "pedestrian" : "auto" });
+      Object.assign(s, place, {
+        name: "", type: g.water ? "water" : g.pedestrian ? "pedestrian" : "auto",
+      });
       return s.id;
     });
   }
@@ -1918,7 +2215,7 @@ export class Editor {
         s.controls = s.controls.map((i) => n - 1 - i).reverse();
       }
     }
-    (kept as Street | Fringe).labelPos = 0.5;
+    (kept as Street | Fringe).labels = [0.5];
     const gone = new Set(others.map((o) => o.id));
     for (const w of [...this.map.roads(), ...this.map.fringes]) {
       if (w === kept || !w.over.some((id) => gone.has(id))) continue;
@@ -2025,8 +2322,8 @@ export class Editor {
     const street = ref.kind === "street" ? this.map.get("street", ref.id)! : null;
     const fringe = ref.kind === "fringe" ? this.map.get("fringe", ref.id)! : null;
     const special = street && (street.type === "railway" || isWater(street));
-    const what = special ? street.type : fringe ? fringe.type
-      : ref.kind === "station" ? "railway network" : ref.kind;
+    const what = special ? (street.type === "railway" ? "railway" : "waterway") : fringe ? fringe.type
+      : ref.kind === "station" ? "railway network" : this.isIconless(ref) ? "label" : ref.kind;
     const del: MenuItem = { label: `Delete ${what}`, action: () => this.deleteSelected() };
     if (street?.type === "railway") return [del];
     const banded = fringe ?? (street && isWater(street) ? street : null);
@@ -2251,6 +2548,7 @@ export class Editor {
     this.map.width = width;
     this.map.height = height;
     for (const sea of this.map.seas) fitSea(sea, width, height);
+    if (this.map.openSea) fitSea(this.map.openSea, width, height);
     this.changed();
   }
 

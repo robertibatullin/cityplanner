@@ -11,7 +11,7 @@ describe("SVG file format", () => {
     m.addStreet([[10, 20], [300, 40.5]]).type = "pedestrian";
     const s2 = m.addStreet([[50, 50], [50, 400]], [], 8);
     s2.name = 'Main & "Old" <Street>';
-    s2.labelPos = 0.125;
+    s2.labels = [0.125, 0.75];
     s2.over = [1, 7];
     m.addStreet([[0, 0], [100, 50], [200, 0.5]], [1]).name = "Curve";
     m.addStreet([[0, 0], [100, 50], [200, 0.5], [300, 50]], [2]).name = "Mixed";
@@ -25,7 +25,7 @@ describe("SVG file format", () => {
 
   it("round-trips rings, with 2 labels, and nameless objects, which have none", () => {
     const m = new CityMap();
-    m.addRing([[100, 100], [300, 100], [300, 200], [100, 200]]).labelPos = 0.3;
+    m.addRing([[100, 100], [300, 100], [300, 200], [100, 200]]).labels = [0.3];
     m.addStreet([[0, 0], [100, 0]]).name = "";
     m.addPark([[0, 0], [50, 0], [0, 50]]).name = "";
 
@@ -36,6 +36,15 @@ describe("SVG file format", () => {
     const doc = new DOMParser().parseFromString(text, "image/svg+xml");
     expect(Array.from(doc.querySelectorAll("text.label"), (t) => t.textContent!.trim()))
       .toEqual(["Street #1", "Street #1"]);
+  });
+
+  it("round-trips landmarks with no icon: area names and labels", () => {
+    const m = new CityMap();
+    m.addLandmark("Area", 10.5, 20).name = 'Old "Town" & <Port>';
+    m.addLandmark("Label", 300, 400);
+    m.addLandmark("Church", 50, 50);
+
+    expect(parseMap(serializeMap(m)).landmarks).toEqual(m.landmarks);
   });
 
   it("round-trips street grids, their streets drawn as streets", () => {
@@ -54,8 +63,8 @@ describe("SVG file format", () => {
   it("round-trips waterways, basins and seas", () => {
     const m = new CityMap(900, 600);
     const s = m.addStreet([[0, 300], [900, 300]]);
-    m.addWaterway("canal", [[100, 0], [100, 600]]).over = [s.id];
-    m.addWaterway("river", [[300, 0], [350, 300], [300, 600]]);
+    m.addWaterway([[100, 0], [100, 600]]).over = [s.id];
+    m.addWaterway([[300, 0], [350, 300], [300, 600]], [1]);
     const b = m.addBasin("curved", [[500, 100], [600, 100], [600, 200]]);
     b.labelDx = 4;
     m.addBasin("capsule", [[500, 400], [600, 400], [600, 450], [500, 450]]);
@@ -85,10 +94,10 @@ describe("SVG file format", () => {
 
   it("round-trips quays and beaches", () => {
     const m = new CityMap(900, 600);
-    const river = m.addWaterway("river", [[300, 0], [350, 300], [300, 600]]);
+    const river = m.addWaterway([[300, 0], [350, 300], [300, 600]], [1]);
     const quay = addFringe(m, "quay",
       { water: river.id, side: 1, pos: 0.123456 }, { water: river.id, side: 1, pos: 0.6 });
-    quay.labelPos = 0.25;
+    quay.labels = [0.25, 0.75];
     const basin = m.addBasin("rectangle", [[500, 100], [600, 100], [600, 200], [500, 200]]);
     addFringe(m, "beach", { water: basin.id, side: 0, pos: 0.9 }, { water: basin.id, side: 0, pos: 0.2 })
       .width = 35;
@@ -104,12 +113,13 @@ describe("SVG file format", () => {
     const doc = new DOMParser().parseFromString(text, "image/svg+xml");
     const colors = Array.from(doc.querySelectorAll("text.label[data-fringe]"),
       (el) => el.getAttribute("fill"));
-    expect(colors).toEqual([DEFAULT_STYLE.labelColor, DEFAULT_STYLE.beachStroke]);
+    // The quay's 2 labels, the beach's 1.
+    expect(colors).toEqual([DEFAULT_STYLE.labelColor, DEFAULT_STYLE.labelColor, DEFAULT_STYLE.beachStroke]);
   });
 
   it("reads fringes of older files, kept along one water", () => {
     const m = new CityMap(900, 600);
-    const canal = m.addWaterway("canal", [[0, 300], [900, 300]]);
+    const canal = m.addWaterway([[0, 300], [900, 300]]);
     const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
     const g = doc.createElementNS(SVG_NS, "g");
     // The ends in either order on an open shoreline.
@@ -127,13 +137,13 @@ describe("SVG file format", () => {
 
   it("draws a quay broken where water added across it covers its shoreline", () => {
     const m = new CityMap();
-    const canal = m.addWaterway("canal", [[0, 100], [400, 100]]);
+    const canal = m.addWaterway([[0, 100], [400, 100]]);
     const quay = addFringe(m, "quay",
       { water: canal.id, side: 0, pos: 0 }, { water: canal.id, side: 0, pos: 1 });
     const doc = () => new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
     const outer = () => doc().querySelectorAll(`g.fringe polyline[data-fringe="${quay.id}"]`);
     expect(outer()).toHaveLength(1);
-    m.addWaterway("canal", [[200, 0], [200, 300]]);
+    m.addWaterway([[200, 0], [200, 300]]);
     expect(outer()).toHaveLength(2);
     // Deleting the water deletes its fringes.
     m.deleteStreet(canal.id);
@@ -143,10 +153,10 @@ describe("SVG file format", () => {
   it("draws a quay over water added across it by a bridge", () => {
     const m = new CityMap();
     // Its quay on the lower bank of the canal, from y = 110 to 130.
-    const canal = m.addWaterway("canal", [[0, 100], [400, 100]]);
+    const canal = m.addWaterway([[0, 100], [400, 100]]);
     const quay = addFringe(m, "quay",
       { water: canal.id, side: 0, pos: 0 }, { water: canal.id, side: 0, pos: 1 });
-    const cross = m.addWaterway("canal", [[200, 0], [200, 300]]); // x from 190 to 210
+    const cross = m.addWaterway([[200, 0], [200, 300]]); // x from 190 to 210
     const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
     // One band, its outer side, and its shoreline side over the crossing canal.
     expect(doc.querySelectorAll(`g.fringe polygon[data-fringe="${quay.id}"]`)).toHaveLength(1);
@@ -164,7 +174,7 @@ describe("SVG file format", () => {
     const m = new CityMap();
     // Canal from y=90 to y=110; side 0 (left of its direction) is the lower
     // shoreline: its quay runs from y=110 to 130.
-    const canal = m.addWaterway("canal", [[0, 100], [400, 100]]);
+    const canal = m.addWaterway([[0, 100], [400, 100]]);
     addFringe(m, "quay", { water: canal.id, side: 0, pos: 0 }, { water: canal.id, side: 0, pos: 1 });
     const land = m.addStreet([[50, 300], [50, 120]]); // ends on the quay
     const bridge = m.addStreet([[300, 300], [300, 0]]); // crosses the canal
@@ -179,8 +189,8 @@ describe("SVG file format", () => {
   it("draws shorelines merged where water meets, tunnels dashed", () => {
     const m = new CityMap();
     const s = m.addStreet([[0, 100], [400, 100]]);
-    const canal = m.addWaterway("canal", [[100, 0], [100, 400]]);
-    m.addWaterway("canal", [[0, 200], [400, 200]]);
+    const canal = m.addWaterway([[100, 0], [100, 400]]);
+    m.addWaterway([[0, 200], [400, 200]]);
     const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
     const shores = (id: number) => doc.querySelectorAll(`g.shorelines [data-street="${id}"]`);
     // Each side of the first canal is cut by the street's bridge and the second canal.
@@ -201,7 +211,7 @@ describe("SVG file format", () => {
   it("draws water over parks, shorelines not hidden by them", () => {
     const m = new CityMap();
     m.addPark([[0, 0], [400, 0], [400, 400], [0, 400]]);
-    const canal = m.addWaterway("canal", [[200, -50], [200, 450]]);
+    const canal = m.addWaterway([[200, -50], [200, 450]]);
     const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
     const layers = Array.from(doc.documentElement.children, (el) => el.getAttribute("class"));
     expect(layers.indexOf("parks")).toBeLessThan(layers.indexOf("water"));
@@ -267,7 +277,7 @@ describe("SVG file format", () => {
     const lines = () => new DOMParser().parseFromString(serializeMap(m), "image/svg+xml")
       .querySelectorAll(`g.fringe polyline[data-fringe="${quay.id}"]`);
     expect(lines()).toHaveLength(1); // no bridge over the lake it lies in
-    m.addWaterway("canal", [[200, 0], [200, 200]]); // x from 190 to 210
+    m.addWaterway([[200, 0], [200, 200]]); // x from 190 to 210
     const [, bridge] = xsOf(lines());
     expect([Math.min(...bridge), Math.max(...bridge)]).toEqual([190, 210]);
   });
@@ -304,13 +314,13 @@ describe("SVG file format", () => {
     const old = `<svg xmlns="${SVG_NS}"><g class="street" data-id="1" data-name="A"
       data-x1="0" data-y1="0" data-x2="10" data-y2="0" data-width="5"/></svg>`;
     expect(parseMap(old).streets[0]).toMatchObject({
-      labelPos: 0.5, over: [], type: "auto", controls: [], points: [[0, 0], [10, 0]],
+      labels: [0.5], over: [], type: "auto", controls: [], points: [[0, 0], [10, 0]],
     });
   });
 
   it("keeps the bridges of a quay; numbers fringes of older files on after streets", () => {
     const m = new CityMap();
-    m.addWaterway("canal", [[0, 200], [400, 200]]);
+    m.addWaterway([[0, 200], [400, 200]]);
     m.addStreet([[200, 0], [200, 180]]);
     const end = (pos: number) => ({ water: 1, side: 0, pos });
     const quay = m.addFringe("quay", { from: end(0.2), to: end(0.8), via: [[1, 0]] });
@@ -322,12 +332,12 @@ describe("SVG file format", () => {
     const old = serializeMap(m).replace('data-id="3"', 'data-id="1"'); // the canal's id
     const loaded = parseMap(old);
     expect(loaded.fringes[0].id).toBe(3);
-    expect(loaded.getRoad(1)!.type).toBe("canal");
+    expect(loaded.getRoad(1)!.type).toBe("water");
   });
 
   it("fills the crossing of a pedestrian street and a quay as auto", () => {
     const m = new CityMap();
-    m.addWaterway("canal", [[0, 200], [400, 200]]);
+    m.addWaterway([[0, 200], [400, 200]]);
     const s = m.addStreet([[200, 0], [200, 180]], [], 10); // ends on the quay
     s.type = "pedestrian";
     // On the upper bank, from y 190 up to 170; it runs right to left, with land on its right.
@@ -343,6 +353,21 @@ describe("SVG file format", () => {
     const old = `<svg xmlns="${SVG_NS}"><g class="street" data-id="1" data-width="5"
       data-curved="true" data-points="0,0 10,10 20,0 30,10"/></svg>`;
     expect(parseMap(old).streets[0].controls).toEqual([1, 2]);
+  });
+
+  it("reads canals and rivers of older files as waterways", () => {
+    const old = `<svg xmlns="${SVG_NS}">
+      <g class="street" data-id="1" data-width="10" data-type="canal" data-points="0,0 10,10"/>
+      <g class="street" data-id="2" data-width="20" data-type="river" data-points="0,0 10,10"/>
+    </svg>`;
+    expect(parseMap(old).streets.map((s) => s.type)).toEqual(["water", "water"]);
+  });
+
+  it("round-trips waterway grids", () => {
+    const m = new CityMap();
+    const g = m.addGrid("rectangular", [[0, 0], [200, 0], [200, 200], [0, 200]], true);
+    g.streets = [m.addWaterway([[0, 0], [100, 0]]).id];
+    expect(parseMap(serializeMap(m)).grids[0].water).toBe(true);
   });
 
   it("writes a standalone SVG picture", () => {
@@ -565,5 +590,19 @@ describe("SVG file format", () => {
     expect(bad('data-points="0,0"')).toThrow("data-points");
     expect(bad('data-points="0,0 1,1 2,0" data-controls="2"')).toThrow("data-controls"); // an end
     expect(bad('data-points="0,0 1,1" data-type="tram"')).toThrow("data-type");
+  });
+
+  it("keeps a sea background, with what its open sea passes over, and land seashores", () => {
+    const map = new CityMap(1200, 800, true);
+    map.addSea([[600, 0], [600, 800]], true, [[1200, 800], [1200, 0]]);
+    const street = map.addStreet([[300, 400], [900, 400]]);
+    map.openSea!.over = [street.id];
+    const back = parseMap(serializeMap(map));
+    expect(back.openSea).toMatchObject({ id: 0, points: [], over: [street.id] });
+    expect(back.openSea!.corners).toEqual([[0, 0], [1200, 0], [1200, 800], [0, 800]]);
+    expect(back.seas[0]).toMatchObject({ type: "land", name: "Land #1" });
+    // A map of land background, as files of older versions are.
+    const land = parseMap(serializeMap(new CityMap()));
+    expect(land.openSea).toBeNull();
   });
 });
