@@ -5,7 +5,7 @@ import {
 } from "../src/editor";
 import { findJunctions, fringeShores, shoreRuns } from "../src/geometry";
 import {
-  CityMap, isWater, LANDMARK_LABEL_RANGE, type ObjectRef, type ShoreEnd, upperStreet, wayName,
+  CityMap, DEFAULT_TITLE, isWater, LANDMARK_LABEL_RANGE, type ObjectRef, type ShoreEnd, upperStreet, wayName,
 } from "../src/model";
 import { DEFAULT_STYLE, DISTRICT_COLORS } from "../src/style";
 import { serializeMap } from "../src/svgio";
@@ -1051,6 +1051,46 @@ describe("Coordinate grid", () => {
     mouse("mouseup", 223, 160, {}, document.body);
   });
 
+  it("draws only the dragged object anew while dragging, the whole map once the drag ends", () => {
+    editor.map.addBuilding("rectangle", [[100, 100], [200, 100], [200, 160], [100, 160]]);
+    editor.map.addBuilding("rectangle", [[300, 100], [400, 100], [400, 160], [300, 160]]);
+    editor.tool = "select";
+    editor.select({ kind: "building", id: 1 });
+    const other = host.querySelector('polygon.building[data-building="2"]');
+    mouse("mousedown", 200, 160, {}, host.querySelector('circle.handle[data-handle="2"]')!);
+    mouse("mousemove", 230, 170, {}, document.body);
+    expect(editor.map.buildings[0].points[2]).toEqual([230, 170]);
+    // The map is not redrawn: the other building is the same element.
+    expect(host.querySelector('polygon.building[data-building="2"]')).toBe(other);
+    // The dragged one shows as it is now, over its old shape, hidden.
+    const shapes = host.querySelectorAll('polygon.building[data-building="1"]');
+    expect(shapes).toHaveLength(2);
+    expect(shapes[0].getAttribute("display")).toBe("none");
+    expect(shapes[1].closest(".drag-preview")).not.toBeNull();
+    expect(shapes[1].getAttribute("points")).toContain("230,170");
+    expect(host.querySelector('circle.handle[data-handle="2"]')!.getAttribute("cx")).toBe("230");
+    mouse("mousemove", 240, 180, {}, document.body);
+    expect(host.querySelectorAll(".drag-preview")).toHaveLength(1);
+    mouse("mouseup", 240, 180, {}, document.body);
+    expect(host.querySelector(".drag-preview")).toBeNull();
+    expect(host.querySelector('polygon.building[data-building="2"]')).not.toBe(other);
+    expect(host.querySelectorAll('polygon.building[data-building="1"]')).toHaveLength(1);
+  });
+
+  it("keeps a box square on Ctrl+drag of a corner, the opposite corner fixed", () => {
+    editor.map.addBuilding("ellipse", [[100, 100], [200, 100], [200, 160], [100, 160]]);
+    editor.tool = "select";
+    editor.select({ kind: "building", id: 1 });
+    const handle = (i: number) => host.querySelector(`circle.handle[data-handle="${i}"]`)!;
+    // The bottom right corner to (230, 170): sides 130 and 70, the longer one taken.
+    mouse("mousedown", 200, 160, { ctrlKey: true }, handle(2));
+    mouse("mousemove", 230, 170, {}, document.body);
+    expect(editor.map.buildings[0].points).toEqual([[100, 100], [230, 100], [230, 230], [100, 230]]);
+    mouse("mousemove", 180, 150, {}, document.body);
+    expect(editor.map.buildings[0].points).toEqual([[100, 100], [180, 100], [180, 180], [100, 180]]);
+    mouse("mouseup", 180, 150, {}, document.body);
+  });
+
   it("moves the pointed control point a grid cell by the arrow keys, else by 1 px", () => {
     editor.map.addStreet([[100, 100], [310, 100]]);
     editor.tool = "select";
@@ -1209,12 +1249,12 @@ describe("Railway network", () => {
 
   it("resizes its station by a corner: the railways' attached ends follow the sides", async () => {
     await drawNetwork();
-    editor.moveControlPoint(ref, 0, [300, 300], [290, 280]); // around the centre: 120 x 100
-    expect(station().points).toEqual([[290, 280], [410, 280], [410, 380], [290, 380]]);
-    expect(railways()[0].points).toEqual([[290, 330], [260, 330], [220, 330]]);
-    expect(railways()[1].points).toEqual([[410, 330], [440, 330], [480, 330]]);
+    editor.moveControlPoint(ref, 0, [300, 300], [290, 280]); // the opposite corner fixed: 110 x 80
+    expect(station().points).toEqual([[290, 280], [400, 280], [400, 360], [290, 360]]);
+    expect(railways()[0].points).toEqual([[290, 320], [260, 330], [220, 330]]);
+    expect(railways()[1].points).toEqual([[400, 320], [440, 330], [480, 330]]);
     // An attached end may not come too close to the next point.
-    expect(editor.moveControlPoint(ref, 0, [290, 280], [253, 280])).toBe(false);
+    expect(editor.moveControlPoint(ref, 0, [290, 280], [257, 300])).toBe(false);
   });
 
   it("reshapes each railway by its control point and free end", async () => {
@@ -1293,7 +1333,8 @@ describe("Railway network", () => {
     expect(alert).not.toHaveBeenCalled();
     expect(station().railways).toEqual([free.id, 2]);
     expect(railways()[0].points[0]).toEqual([300, 330]);
-    expect(railways()[0].points.at(-1)).toEqual([150, 300]);
+    // The free railway is shifted to the network's, not the network's off its station.
+    expect(railways()[0].points.at(-1)).toEqual([155, 300]);
     expect(editor.selection).toEqual(ref);
 
     const atStation = editor.map.addRailway([[400, 330], [400, 200]]);
@@ -1338,11 +1379,34 @@ describe("Building and square", () => {
     expect(host.querySelectorAll("circle.handle")).toHaveLength(5);
     const ref = { kind: "building", id: 1 } as const;
     expect(editor.moveControlPoint(ref, 2, [100, 60], [110, 80])).toBe(true);
-    expect(editor.map.buildings[0].points).toEqual([[-10, -20], [110, -20], [110, 80], [-10, 80]]);
-    expect(editor.moveControlPoint(ref, 2, [110, 80], [-50, 80])).toBe(false); // past the centre
-    editor.moveControlPoint(ref, 4, [50, 30], [60, 30]);
-    expect(editor.map.buildings[0].points[0]).toEqual([0, -20]);
-    expect(editor.rotateControlPoint(ref, 1, [120, -20], [120, 100])).toBe(true);
+    expect(editor.map.buildings[0].points).toEqual([[0, 0], [110, 0], [110, 80], [0, 80]]);
+    expect(editor.moveControlPoint(ref, 2, [110, 80], [-50, 80])).toBe(false); // past the opposite corner
+    editor.moveControlPoint(ref, 4, [55, 40], [65, 40]);
+    expect(editor.map.buildings[0].points[0]).toEqual([10, 0]);
+    expect(editor.rotateControlPoint(ref, 1, [120, 0], [120, 100])).toBe(true);
+  });
+
+  it("an L-, T- or H-shaped building has handles at its inner corners too", () => {
+    editor.tool = "building";
+    editor.shapeKind = "hshape";
+    editor.boxClick(0, 0);
+    editor.boxClick(90, 90);
+    const ref = { kind: "building", id: 1 } as const;
+    expect(editor.map.buildings[0].points.slice(4)).toEqual([[60, 30], [60, 60]]);
+    editor.tool = "select";
+    editor.select(ref);
+    expect(host.querySelectorAll("circle.handle")).toHaveLength(7);
+    // The bottom notch made of no depth: |_|. Not above the top one's.
+    expect(editor.moveControlPoint(ref, 5, [60, 60], [60, 90])).toBe(true);
+    expect(editor.map.buildings[0].points[5]).toEqual([60, 90]);
+    expect(editor.moveControlPoint(ref, 5, [60, 90], [60, 20])).toBe(false);
+    // Either inner corner sets both notches' width: the other follows across.
+    expect(editor.moveControlPoint(ref, 4, [60, 30], [70, 30])).toBe(true);
+    expect(editor.map.buildings[0].points.slice(4)).toEqual([[70, 30], [70, 90]]);
+    expect(editor.moveControlPoint(ref, 4, [70, 30], [60, 30])).toBe(true);
+    // Resized, the inner corners keep their places in the box.
+    expect(editor.moveControlPoint(ref, 2, [90, 90], [180, 90])).toBe(true);
+    expect(editor.map.buildings[0].points.slice(4)).toEqual([[120, 30], [120, 90]]);
   });
 
   it("a building gets a landmark icon from its context menu, its label moved below", () => {
@@ -1977,18 +2041,18 @@ describe("Ring street", () => {
     expect(host.querySelectorAll("text.label")).toHaveLength(2);
   });
 
-  it("has handles at its box corners and centre; a corner resizes it around the centre", () => {
+  it("has handles at its box corners and centre; a corner resizes it, the opposite one fixed", () => {
     editor.tool = "select";
     editor.select({ kind: "street", id: 1 });
     expect(host.querySelectorAll("circle.handle")).toHaveLength(5);
     expect(editor.moveControlPoint({ kind: "street", id: 1 }, 2, [300, 200], [320, 230]))
       .toBe(true);
-    expect(editor.map.streets[0].points).toEqual([[80, 70], [320, 70], [320, 230], [80, 230]]);
-    // Not past the centre.
-    expect(editor.moveControlPoint({ kind: "street", id: 1 }, 2, [320, 230], [200, 150]))
+    expect(editor.map.streets[0].points).toEqual([[100, 100], [320, 100], [320, 230], [100, 230]]);
+    // Not past the opposite corner.
+    expect(editor.moveControlPoint({ kind: "street", id: 1 }, 2, [320, 230], [90, 150]))
       .toBe(false);
-    editor.moveControlPoint({ kind: "street", id: 1 }, 4, [200, 150], [210, 150]);
-    expect(editor.map.streets[0].points[0]).toEqual([90, 70]);
+    editor.moveControlPoint({ kind: "street", id: 1 }, 4, [210, 165], [220, 165]);
+    expect(editor.map.streets[0].points[0]).toEqual([110, 100]);
   });
 
   it("is a street in its menu", () => {
@@ -2642,5 +2706,50 @@ describe("Landmark with no icon", () => {
     expect(menuButtons().map((b) => b.textContent)).toEqual(["Delete label"]);
     menuButtons()[0].click();
     expect(editor.map.landmarks).toEqual([]);
+  });
+});
+
+describe("Border and title", () => {
+  it("are added and set by their dialogs, from the defaults, one undo step each", async () => {
+    editor.askBorder = async (b) => ({ width: b.width + 5 });
+    await editor.editBorder();
+    expect(editor.map.border).toEqual({ width: 15 });
+    editor.askTitle = async (t) => ({ ...t, text: "Riverton", horizontal: "left" });
+    await editor.editTitle();
+    expect(editor.map.title).toMatchObject({ text: "Riverton", horizontal: "left", vertical: "top" });
+    expect(host.querySelector("g.title text")!.textContent).toBe("Riverton");
+    editor.undo();
+    expect(editor.map.title).toBeNull();
+    expect(editor.map.border).toEqual({ width: 15 });
+  });
+
+  it("are not changed if cancelled; the title is deleted by emptying its text", async () => {
+    editor.map.title = { ...DEFAULT_TITLE };
+    editor.askTitle = async () => null;
+    await editor.editTitle();
+    expect(editor.map.title).toEqual(DEFAULT_TITLE);
+    editor.askTitle = async (t) => ({ ...t, text: "  " });
+    await editor.editTitle();
+    expect(editor.map.title).toBeNull();
+  });
+
+  it("have menus to change or delete them", () => {
+    editor.map.border = { width: 10 };
+    editor.map.title = { ...DEFAULT_TITLE };
+    editor.tool = "select";
+    rightClick(host.querySelector("g.title text")!);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Title settings…", "Delete title"]);
+    menuButtons()[1].click();
+    expect(editor.map.title).toBeNull();
+    rightClick(host.querySelector("path.border")!);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Border width…", "Delete border"]);
+    menuButtons()[1].click();
+    expect(editor.map.border).toBeNull();
+  });
+
+  it("zooms the title's font with the map, unlike labels", () => {
+    editor.map.title = { ...DEFAULT_TITLE, fontSize: 30 };
+    editor.zoomBy(2);
+    expect(host.querySelector("g.title text")!.getAttribute("font-size")).toBe("30");
   });
 });

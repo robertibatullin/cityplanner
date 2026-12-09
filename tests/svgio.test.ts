@@ -482,6 +482,25 @@ describe("SVG file format", () => {
 
   const BOX: [number, number][] = [[100, 100], [200, 100], [200, 160], [100, 160]];
 
+  it("round-trips the border and the title, drawn over everything", () => {
+    const m = new CityMap();
+    m.addStreet([[0, 0], [100, 0]]);
+    expect(parseMap(serializeMap(m))).toMatchObject({ border: null, title: null });
+    m.border = { width: 12 };
+    m.title = {
+      text: "Old Town & Port", vertical: "bottom", horizontal: "right", enclosed: false,
+      fontSize: 40, color: "#aa0000",
+    };
+    const loaded = parseMap(serializeMap(m));
+    expect(loaded.border).toEqual(m.border);
+    expect(loaded.title).toEqual(m.title);
+    const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
+    const layers = Array.from(doc.documentElement.children).map((el) => el.getAttribute("class"));
+    expect(layers.slice(-2)).toEqual(["border", "title"]);
+    expect(doc.querySelector("g.title text")!.textContent).toBe("Old Town & Port");
+    expect(doc.querySelector("g.title rect")).toBeNull(); // not enclosed
+  });
+
   it("round-trips buildings and squares", () => {
     const m = new CityMap();
     m.addStreet([[0, 0], [100, 0]]);
@@ -489,6 +508,8 @@ describe("SVG file format", () => {
     b.icon = "Church";
     b.labelDy = 12.5;
     m.addBuilding("polygon", [[0, 300], [50, 300], [20, 350]]);
+    m.addBuilding("lshape", [...BOX, [120, 130]]);
+    m.addBuilding("hshape", [...BOX, [130, 110], [130, 150]]);
     const q = m.addSquare("capsule", [[300, 100], [400, 100], [400, 140], [300, 140]]);
     q.type = "pedestrian";
     q.over = [1];
@@ -562,6 +583,13 @@ describe("SVG file format", () => {
     expect(shapes).toHaveLength(2);
     expect(shapes[0].getAttribute("stroke")).toBe(m.style.streetStroke);
     expect(shapes[1].getAttribute("transform")).toBe("translate(150 130)");
+    // An H-shape's in the centre of its outline: a U, its 40 x 40 notch at the top.
+    const u = m.addBuilding("hshape", [...BOX, [130, 140], [130, 160]]);
+    u.icon = "Museum";
+    const icon = parse(m).querySelector(`g.buildings path[data-building="${u.id}"]`)!;
+    const [x, y] = icon.getAttribute("transform")!.match(/[\d.]+/g)!.map(Number);
+    expect(x).toBeCloseTo(150);
+    expect(y).toBeCloseTo((6000 * 130 - 1600 * 120) / 4400);
   });
 
   it("gives files without a style the default one", () => {

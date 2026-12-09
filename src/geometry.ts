@@ -11,8 +11,8 @@
  */
 
 import {
-  type BasinShape, type Castle, type Fringe, type Grid, innerIndexes, isBoxShape, isIsland,
-  isWater,
+  type AnyShape, type BasinShape, type Castle, type Fringe, type Grid, innerCorners, innerIndexes,
+  isBoxShape, isIsland, isWater,
   pairKey, type Park, type Road, roadKind, type Sea, type Shore, type ShoreEnd, type Street, type Way,
 } from "./model";
 
@@ -122,7 +122,8 @@ export function turnRadius(s: Pick<Street, "type" | "width">): number {
 /**
  * The lines joined into one, end to end: starting from the first, the line
  * with an end nearest to an end of those joined so far comes next. Ends
- * closer than minLength become one point. Others are joined as a road turns:
+ * closer than minLength become one point: the next line is shifted, not
+ * turned, to start where those joined so far end. Others are joined as a road turns:
  * each line runs on straight along its tangent at that end toward where the
  * two tangents meet, the corner rounded off by a circular arc of the radius
  * given, or smaller, as large as fits between the ends. If the tangents do
@@ -162,8 +163,10 @@ function joinTwo(a: StreetLine, b: StreetLine, minLength: number, radius: number
   const [p, e] = a.points.slice(-2);
   const [s, q] = b.points;
   if (dist(e, s) < minLength) {
+    // Shifted whole so as to start at e: no segment turns.
+    const [dx, dy] = [e[0] - s[0], e[1] - s[1]];
     return {
-      points: [...a.points, ...b.points.slice(1)],
+      points: [...a.points, ...b.points.slice(1).map(([x, y]): Point => [x + dx, y + dy])],
       controls: [...a.controls, ...b.controls.map((i) => i + n - 1)],
     };
   }
@@ -496,8 +499,15 @@ export function fitSea(sea: Sea, width: number, height: number): void {
   sea.corners = edgeCorners(sea.points[last], sea.points[0], sea.clockwise, width, height);
 }
 
-/** Centre of a park, district, building, square, basin or sea, its label placed from. */
+/**
+ * Centre of a park, district, building, square, basin or sea, its label placed
+ * from: of its points' polygon; of a shape with inner corners (see
+ * BUILDING_SHAPES), of its outline.
+ */
 export function areaCenter(a: Park | Sea): Point {
+  if ("shape" in a && innerCorners(a.shape as AnyShape) > 0) {
+    return polygonCenter(shapeOutline(a.shape as AnyShape, a.points));
+  }
   return polygonCenter("corners" in a ? seaOutline(a) : a.points);
 }
 
@@ -605,6 +615,17 @@ function boxPoint({ c, u }: { c: Point; u: Point }, x: number, y: number): Point
   return [c[0] + x * u[0] - y * u[1], c[1] + x * u[1] + y * u[0]];
 }
 
+/** The map point's place in the box: local x right, y down before rotation (see boxPoint). */
+function boxLocal({ c, u }: { c: Point; u: Point }, [x, y]: Point): Point {
+  const [qx, qy] = [x - c[0], y - c[1]];
+  return [qx * u[0] + qy * u[1], -qx * u[1] + qy * u[0]];
+}
+
+/** Local signs of box corner `index`: TL (-,-), TR (+,-), BR (+,+), BL (-,+). */
+function cornerSigns(index: number): Point {
+  return [index === 1 || index === 2 ? 1 : -1, index >= 2 ? 1 : -1];
+}
+
 /** Corners TL, TR, BR, BL of the box with centre c, x axis u and half sizes hw, hh. */
 function boxCorners(c: Point, u: Point, hw: number, hh: number): Point[] {
   const f = { c, u };
@@ -639,46 +660,103 @@ export function boxFromDiagonal([ax, ay]: Point, [bx, by]: Point): Point[] {
 }
 
 /** Least width of a shape's box per height: a capsule as wide as high, a D-shape half. */
-function minWidthRatio(shape: BasinShape): number {
+function minWidthRatio(shape: AnyShape): number {
   return shape === "capsule" ? 1 : shape === "dshape" ? 0.5 : 0;
 }
 
 /**
- * The box a shape is drawn in from corner a toward corner b, widened toward
- * b if the shape needs it (see minWidthRatio).
+ * The points of a box shape drawn from corner a toward corner b: its box's
+ * corners, the box widened toward b if the shape needs it (see
+ * minWidthRatio), then its inner corners, if any (see BUILDING_SHAPES): each
+ * a third of the box in from the sides it is nearest.
  */
-export function shapeBox(shape: BasinShape, a: Point, [bx, by]: Point): Point[] {
+export function shapeBox(shape: AnyShape, a: Point, [bx, by]: Point): Point[] {
   const minWidth = minWidthRatio(shape) * Math.abs(by - a[1]);
   if (Math.abs(bx - a[0]) < minWidth) {
     bx = a[0] + (bx < a[0] ? -minWidth : minWidth);
   }
-  return boxFromDiagonal(a, [bx, by]);
-}
-
-/** The box is wide enough for the shape (see minWidthRatio). */
-export function shapeFits(shape: BasinShape, corners: Point[]): boolean {
-  if (shape === "polygon" || shape === "curved") return true;
-  const { hw, hh } = boxFrame(corners);
-  return hw >= minWidthRatio(shape) * hh - 1e-9;
+  const corners = boxFromDiagonal(a, [bx, by]);
+  const frame = boxFrame(corners);
+  const [x, y] = [frame.hw / 3, frame.hh / 3];
+  const inner: Point[] = shape === "lshape" ? [[-x, y]]
+    : shape === "tshape" ? [[x, -y]]
+    : shape === "hshape" ? [[x, -y], [x, y]] : [];
+  return [...corners, ...inner.map(([lx, ly]) => boxPoint(frame, lx, ly))];
 }
 
 /**
- * The box with corner `index` moved by (dx, dy), and the others moved so that
- * it stays a box of the same centre and direction. Null if a side would get
- * shorter than minSize: a corner is not dragged past the centre.
+ * The box is wide enough for the shape (see minWidthRatio), and its inner
+ * corners, if any, are where the shape has them (see BUILDING_SHAPES): inside
+ * the box, a T- or H-shape's off its middle line, an H-shape's first above
+ * its second, which may be on the top or bottom side.
  */
-export function resizeBox(corners: Point[], index: number, [dx, dy]: Point, minSize: number):
+export function shapeFits(shape: AnyShape, points: Point[]): boolean {
+  if (shape === "polygon" || shape === "curved") return true;
+  const frame = boxFrame(points);
+  const { hw, hh } = frame;
+  if (hw < minWidthRatio(shape) * hh - 1e-9) return false;
+  const inner = points.slice(4).map((p) => boxLocal(frame, p));
+  const eps = 1e-9;
+  if (inner.some(([x]) => Math.abs(x) >= hw - eps)) return false;
+  if (shape === "lshape") return inner.every(([, y]) => Math.abs(y) < hh - eps);
+  if (inner.some(([x]) => Math.abs(x) <= eps)) return false;
+  if (shape === "tshape") return inner.every(([, y]) => Math.abs(y) < hh - eps);
+  if (shape === "hshape") {
+    const [[, top], [, bottom]] = inner;
+    return top >= -hh - eps && top < bottom && bottom <= hh + eps;
+  }
+  return true;
+}
+
+/**
+ * The shape's points after its point `moved` has moved: an H-shape's other
+ * inner corner moved across to the same x in the box, so that its notches
+ * stay as wide, its side wings alike (see BUILDING_SHAPES). Others as they are.
+ */
+export function alignInnerCorners(shape: AnyShape, points: Point[], moved: number): Point[] {
+  if (shape !== "hshape" || moved < 4) return points;
+  const frame = boxFrame(points);
+  const other = moved === 4 ? 5 : 4;
+  const [x] = boxLocal(frame, points[moved]);
+  const [, y] = boxLocal(frame, points[other]);
+  return points.map((p, i) => (i === other ? boxPoint(frame, x, y) : p));
+}
+
+/**
+ * The box with corner `index` moved by (dx, dy) and the opposite corner
+ * fixed, keeping its direction. Points after the 4 corners (inner corners:
+ * see BUILDING_SHAPES) keep their places relative to the box. Null if a side
+ * would get shorter than minSize: a corner is not dragged past the opposite one.
+ */
+export function resizeBox(points: Point[], index: number, [dx, dy]: Point, minSize: number):
   Point[] | null {
-  const { c, u } = boxFrame(corners);
-  const [x, y] = corners[index];
-  const [qx, qy] = [x + dx - c[0], y + dy - c[1]];
-  // Corner index has local signs TL (-,-), TR (+,-), BR (+,+), BL (-,+).
-  const sx = index === 1 || index === 2 ? 1 : -1;
-  const sy = index >= 2 ? 1 : -1;
-  const hw = sx * (qx * u[0] + qy * u[1]);
-  const hh = sy * (-qx * u[1] + qy * u[0]);
-  if (2 * hw < minSize || 2 * hh < minSize) return null;
-  return boxCorners(c, u, hw, hh);
+  const frame = boxFrame(points);
+  const { u } = frame;
+  const opposite = points[(index + 2) % 4];
+  const [sx, sy] = cornerSigns(index);
+  const [x, y] = points[index];
+  const [qx, qy] = boxLocal({ c: opposite, u }, [x + dx, y + dy]);
+  const [w, h] = [sx * qx, sy * qy];
+  if (w < minSize || h < minSize) return null;
+  const next = { c: boxPoint({ c: opposite, u }, (sx * w) / 2, (sy * h) / 2), u, hw: w / 2, hh: h / 2 };
+  return [...boxCorners(next.c, u, next.hw, next.hh), ...points.slice(4).map((p) => {
+    const [lx, ly] = boxLocal(frame, p);
+    return boxPoint(next, (lx * next.hw) / frame.hw, (ly * next.hh) / frame.hh);
+  })];
+}
+
+/**
+ * Where corner `index` of the box goes for the box to be a square, its
+ * direction kept and the opposite corner fixed, as near p as the longer
+ * side p would give makes it.
+ */
+export function squareCorner(points: Point[], index: number, p: Point): Point {
+  const { u } = boxFrame(points);
+  const opposite = { c: points[(index + 2) % 4], u };
+  const [sx, sy] = cornerSigns(index);
+  const [qx, qy] = boxLocal(opposite, p);
+  const side = Math.max(sx * qx, sy * qy);
+  return boxPoint(opposite, sx * side, sy * side);
 }
 
 /**
@@ -699,14 +777,32 @@ function roundedBox(hw: number, hh: number, rl: number, rr: number): Point[] {
   });
 }
 
-/** Outline polygon of a building, square or basin: see SHAPE_KINDS and BASIN_SHAPES. */
-export function shapeOutline(shape: BasinShape, points: Point[]): Point[] {
+/**
+ * Outline polygon of a building, square or basin: see SHAPE_KINDS,
+ * BUILDING_SHAPES and BASIN_SHAPES.
+ */
+export function shapeOutline(shape: AnyShape, points: Point[]): Point[] {
   if (shape === "polygon" || shape === "rectangle") return points;
   if (shape === "curved") return closedCurvePoints(points);
   const frame = boxFrame(points);
   const { hw, hh } = frame;
+  const inner = points.slice(4).map((p) => boxLocal(frame, p));
   let local: Point[];
-  if (shape === "ellipse") {
+  if (shape === "lshape") {
+    const [[x, y]] = inner;
+    local = [[-hw, -hh], [x, -hh], [x, y], [hw, y], [hw, hh], [-hw, hh]];
+  } else if (shape === "tshape") {
+    const [[x, y]] = inner;
+    const a = Math.abs(x);
+    local = [[-hw, -hh], [hw, -hh], [hw, y], [a, y], [a, hh], [-a, hh], [-a, y], [-hw, y]];
+  } else if (shape === "hshape") {
+    const [[x, top], [, bottom]] = inner; // the notches are as wide (see alignInnerCorners)
+    const a = Math.abs(x);
+    local = [
+      [-hw, -hh], [-a, -hh], [-a, top], [a, top], [a, -hh], [hw, -hh],
+      [hw, hh], [a, hh], [a, bottom], [-a, bottom], [-a, hh], [-hw, hh],
+    ];
+  } else if (shape === "ellipse") {
     local = Array.from({ length: 4 * QUARTER_SEGMENTS }, (_, k): Point => {
       const a = (k * Math.PI) / (2 * QUARTER_SEGMENTS);
       return [hw * Math.cos(a), hh * Math.sin(a)];

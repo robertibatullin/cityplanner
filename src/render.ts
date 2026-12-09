@@ -8,7 +8,7 @@
  * and square side lines, shorelines, railways, tunnels, buildings (and
  * railway stations), landmarks,
  * districts (see-through fills), labels, street grids (not drawn: their
- * streets are drawn as streets). Streets and squares are split into fills and
+ * streets are drawn as streets), the border, the title. Streets and squares are split into fills and
  * side lines so that no fill covers another street's side lines. Pedestrian
  * fills lie under the others: a crossing of an auto and a pedestrian street is
  * auto. All labels are on top, street and waterway labels last.
@@ -42,7 +42,7 @@
  * <g class="landmark">, <polygon class="park">, <polygon class="district">,
  * <polygon class="building">, <polygon class="castle">, <polygon class="square">,
  * <polygon class="basin">, <polygon class="sea">, <polygon class="island">, <g class="fringe">,
- * <polygon class="grid">, <polygon class="station">.
+ * <polygon class="grid">, <polygon class="station">, <path class="border">, <g class="title">.
  * Every shape and label of an object carries data-<kind> with the object's
  * id; the main shape comes first. The map style is kept in data-* attributes
  * of the root <svg>.
@@ -51,23 +51,24 @@
 import {
   areaCenter, type Band, bandOutline, bandPieces, boundingBox, boxesOverlap, castleParts,
   castleWalls, convexPieces, type CurvedLabelPlacement,
-  curvedLabelPlacement, findJunctions, fringeLabelLine, fringeLayout, isStraight, junctionAreas,
+  curvedLabelPlacement, findJunctions, fringeLabelLine, type Junction, fringeLayout, isStraight, junctionAreas,
   lawnOutline, type LineLayer, offsetPolyline, partsByLayer, type QuayPieces, wetPairs,
-  labelPlacement, pathLabelPlacement, pathLength, type Point, pointInPolygon, polygonCenter, polylineOutside, roadOutline,
+  labelPlacement, pathLabelPlacement, pathLength, type Point, pointInPolygon, polylineOutside, roadOutline,
   roadPieces, roadSides, seaOutline, shapeOutline, sharedAreas, sharedParts, streetOutline, streetPath,
 } from "./geometry";
 import {
   declutterLabels, type LabelArea, labelBox, labelLength, MIN_LABEL_SIZE, pathLabelBoxes,
 } from "./labels";
 import {
-  type Basin, type BasinShape, type Building, type Castle, type CityMap, type District, type Fringe, type Grid,
+  type AnyShape, type Basin, type Border, type Building, type Castle, type CityMap, type Title, type District, type Fringe, type Grid,
   type Island, isIconless, isIsland, isSquare,
   isWater, type Landmark, type LandmarkKind, pairKey, type Park, type Road, roadKind, type Sea,
   type Shore, type ShoreEnd, type Square, type SquareType, type Station, type Street, type UpperOf,
   upperStreet,
 } from "./model";
 import {
-  AREA_FONT_SCALE, AREA_LABEL_COLOR, AREA_LETTER_SPACING, CASTLE_WALL_COLOR, CASTLE_WALL_WIDTH, DISTRICT_COLORS, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING, DISTRICT_STROKE_WIDTH,
+  AREA_FONT_SCALE, AREA_LABEL_COLOR, AREA_LETTER_SPACING, BORDER_COLOR, BORDER_FILL, BORDER_STROKE_WIDTH, TITLE_FRAME_WIDTH,
+  TITLE_MARGIN, TITLE_PADDING, CASTLE_WALL_COLOR, CASTLE_WALL_WIDTH, DISTRICT_COLORS, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING, DISTRICT_STROKE_WIDTH,
   FONT_FAMILY, type MapStyle, RAILWAY_LINE_WIDTH, RAILWAY_TIE_LENGTH, RAILWAY_TIE_SPACING,
   RAILWAY_TIE_WIDTH, STREET_STROKE_WIDTH, TUNNEL_DASHES,
 } from "./style";
@@ -133,13 +134,32 @@ const LABEL_RANKS = {
   landmark: 0,
 };
 
+/** What the map's picture is laid out by, and the editor works with: computed once per drawing. */
+export interface MapLayout {
+  /** The fringes' shorelines and bands (see fringeLayout). */
+  fringes: ReturnType<typeof fringeLayout>;
+  /** All junctions, quays' included (see findJunctions). */
+  junctions: Junction[];
+  /** Pairs of ways meeting in water (see wetPairs). */
+  wet: Set<string>;
+}
+
+export function mapLayout(map: CityMap): MapLayout {
+  const fringes = fringeLayout(map.fringes, map.shores());
+  const junctions = findJunctions(map.roads(), fringes.quays, map.lands());
+  return { fringes, junctions, wet: wetPairs(junctions) };
+}
+
 /**
- * The picture of the map. Given the zoom, as the editor shows it at that
+ * The picture of the map, laid out by its layout (see mapLayout). Given the
+ * zoom, as the editor shows it at that
  * zoom: labels are left out that would overlap more important ones, or that
  * are longer than their streets, or whose text fitted into a street is
  * smaller than MIN_LABEL_SIZE on screen (see labels.ts).
  */
-export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGElement {
+export function renderMap(
+  doc: Document, map: CityMap, zoom?: number, layout = mapLayout(map),
+): SVGSVGElement {
   const st = map.style;
   const svg = svgEl(doc, "svg", {
     width: map.width,
@@ -155,7 +175,7 @@ export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGEle
   }));
 
   const lands = map.lands();
-  const wet = wetPairs(findJunctions(map.roads(), [], lands));
+  const { wet } = layout;
   const upper: UpperOf = (a, b) => upperStreet(a, b, wet.has(pairKey(a, b)));
   const { hiders, patches, tunnels } = streetOverlaps(map.roads(), upper);
   for (const i of lands) hiders.set(i.id, []);
@@ -163,7 +183,7 @@ export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGEle
   const allShores = map.shores();
   // Streets and squares, not railways nor water.
   const roads = map.roads().filter((r) => r.type !== "railway" && !isWater(r));
-  const { runs, shores, bands, quays } = fringeLayout(map.fringes, allShores);
+  const { runs, shores, bands, quays } = layout.fringes;
   const underQuays = meetQuays(quays, bands, map.roads(), hiders, patches, upper);
   const bridges = quayBridges(map, bands, allShores, hiders);
   /**
@@ -383,7 +403,59 @@ export function renderMap(doc: Document, map: CityMap, zoom?: number): SVGSVGEle
   if (defs.childElementCount > 0) svg.append(defs);
   svg.append(parks, water, castles, fringes, fills, sides, shorelines, railways, tunnelSides,
     buildings, landmarks, districts, labels, grids);
+  if (map.border) svg.append(renderBorder(doc, map, map.border));
+  if (map.title) svg.append(renderTitle(doc, map, map.title));
   return svg;
+}
+
+/**
+ * The border: a white band along the canvas edges, inside them, outlined on
+ * both sides; the outer line inside the canvas too.
+ */
+function renderBorder(doc: Document, map: CityMap, b: Border): SVGPathElement {
+  const rect = (inset: number) => {
+    const [x1, y1, x2, y2] = [inset, inset, map.width - inset, map.height - inset].map(fmt);
+    return `M${x1} ${y1}H${x2}V${y2}H${x1}Z`;
+  };
+  return svgEl(doc, "path", {
+    class: "border", "data-border": "1", "data-width": b.width,
+    d: rect(BORDER_STROKE_WIDTH / 2) + rect(b.width),
+    fill: BORDER_FILL, "fill-rule": "evenodd",
+    stroke: BORDER_COLOR, "stroke-width": BORDER_STROKE_WIDTH,
+  });
+}
+
+/**
+ * The title: its text, in a framed box filled in the land color if enclosed,
+ * TITLE_MARGIN font sizes in from the canvas edges it is placed by (and from
+ * the border), its box TITLE_PADDING font sizes round the text, enclosed or not.
+ */
+function renderTitle(doc: Document, map: CityMap, t: Title): SVGGElement {
+  const g = svgEl(doc, "g", {
+    class: "title", "data-title": "1", "data-text": t.text,
+    "data-vertical": t.vertical, "data-horizontal": t.horizontal,
+    "data-enclosed": String(t.enclosed), "data-font-size": t.fontSize, "data-color": t.color,
+  });
+  const pad = TITLE_PADDING * t.fontSize;
+  const [w, h] = [labelLength(t.text, t.fontSize) + 2 * pad, t.fontSize + 2 * pad];
+  const inset = (map.border?.width ?? 0) + TITLE_MARGIN * t.fontSize;
+  const x = t.horizontal === "left" ? inset
+    : t.horizontal === "right" ? map.width - inset - w : (map.width - w) / 2;
+  const y = t.vertical === "top" ? inset : map.height - inset - h;
+  if (t.enclosed) {
+    g.append(svgEl(doc, "rect", {
+      "data-title": "1", x, y, width: w, height: h,
+      fill: map.style.landColor, stroke: BORDER_COLOR, "stroke-width": TITLE_FRAME_WIDTH,
+    }));
+  }
+  const text = svgEl(doc, "text", {
+    "data-title": "1", x: x + w / 2, y: y + h / 2,
+    "text-anchor": "middle", "dominant-baseline": "central",
+    "font-family": FONT_FAMILY, "font-size": t.fontSize, fill: t.color,
+  });
+  text.textContent = t.text;
+  g.append(text);
+  return g;
 }
 
 /** A street grid's main shape: its polygon, not drawn; its streets are drawn as streets. */
@@ -748,7 +820,7 @@ function renderBuilding(doc: Document, b: Building, st: MapStyle): SVGElement[] 
     "stroke-width": STREET_STROKE_WIDTH, "stroke-linejoin": "round",
   })];
   if (b.icon) {
-    const [cx, cy] = polygonCenter(b.points);
+    const [cx, cy] = areaCenter(b); // as its label is placed from
     shapes.push(svgEl(doc, "path", {
       "data-building": String(b.id), d: LANDMARK_ICONS[b.icon],
       transform: `translate(${fmt(cx)} ${fmt(cy)})`,
@@ -942,7 +1014,7 @@ function areaAttrs(kind: string, a: Park): Record<string, string | number> {
 
 /** A building's, square's or basin's polygon shows its outline; data-points holds its points. */
 function shapedAttrs(
-  kind: string, a: Park & { shape: BasinShape },
+  kind: string, a: Park & { shape: AnyShape },
 ): Record<string, string | number> {
   return {
     ...areaAttrs(kind, a),

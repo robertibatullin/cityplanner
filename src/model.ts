@@ -115,18 +115,41 @@ export type ShapeKind = (typeof SHAPE_KINDS)[number];
 export const BASIN_SHAPES = [...SHAPE_KINDS, "curved"] as const;
 export type BasinShape = (typeof BASIN_SHAPES)[number];
 
-export const SHAPE_NAMES: Record<BasinShape, string> = {
+/**
+ * Shapes of buildings: those of squares, and box shapes with one or two inner
+ * corners (see innerCorners), kept after the 4 box corners. Before rotation:
+ * an L-shape is its box with the part right of and above its inner corner
+ * cut out; a T-shape, its box with the parts below its inner corner and
+ * outside its x on either side cut out (symmetrical: the inner corner sets
+ * both); an H-shape, its box with a notch from the top down to its first
+ * inner corner and one from the bottom up to its second, both between the
+ * inner corners' x on either side: its side wings are alike, and both inner
+ * corners lie at one x (a notch may be of no depth, as in |_|).
+ */
+export const BUILDING_SHAPES = [...SHAPE_KINDS, "lshape", "tshape", "hshape"] as const;
+export type BuildingShape = (typeof BUILDING_SHAPES)[number];
+
+/** Any shape of a building, square, basin or island. */
+export type AnyShape = BasinShape | BuildingShape;
+
+export const SHAPE_NAMES: Record<AnyShape, string> = {
   rectangle: "Rectangle", ellipse: "Ellipse", capsule: "Capsule", dshape: "D-shape",
   octagon: "Octagon", polygon: "Polygon", curved: "Curved polygon",
+  lshape: "L-shape", tshape: "T-shape", hshape: "H-shape",
 };
 
 /** A shape kept by the corners of its box, not by its vertices. */
-export function isBoxShape(shape: BasinShape): boolean {
+export function isBoxShape(shape: AnyShape): boolean {
   return shape !== "polygon" && shape !== "curved";
 }
 
+/** How many inner corners a box shape keeps after its box corners (see BUILDING_SHAPES). */
+export function innerCorners(shape: AnyShape): number {
+  return shape === "hshape" ? 2 : shape === "lshape" || shape === "tshape" ? 1 : 0;
+}
+
 export interface Building extends Park {
-  shape: ShapeKind;
+  shape: BuildingShape;
   /** Landmark icon in the centre of the building, if any. */
   icon: LandmarkKind | null;
 }
@@ -363,6 +386,36 @@ export function isWater(r: Way): boolean {
 export function fixedJunction(a: Way, b: Way): boolean {
   return (isWater(a) && (isWater(b) || isSquare(b))) || (isWater(b) && isSquare(a));
 }
+
+/** A frame along the canvas edges, inside them, over everything but the title. */
+export interface Border {
+  /** Map px. */
+  width: number;
+}
+
+export const DEFAULT_BORDER: Border = { width: 10 };
+
+export const TITLE_VERTICAL = ["top", "bottom"] as const;
+export const TITLE_HORIZONTAL = ["left", "center", "right"] as const;
+
+/**
+ * The map's title, over everything: kept by its placement, not by a point.
+ * It lies at the canvas edges it is placed by, inside the border, if any.
+ */
+export interface Title {
+  text: string;
+  vertical: (typeof TITLE_VERTICAL)[number];
+  horizontal: (typeof TITLE_HORIZONTAL)[number];
+  /** Drawn in a framed box. */
+  enclosed: boolean;
+  /** Map px: zoomed with the map, unlike labels. */
+  fontSize: number;
+  color: string;
+}
+
+export const DEFAULT_TITLE: Title = {
+  text: "Title", vertical: "top", horizontal: "center", enclosed: true, fontSize: 36, color: "#222222",
+};
 
 export interface MapObjects {
   street: Street;
@@ -607,6 +660,9 @@ export class CityMap {
    * editor. Null on a map of land background. Set when the map is made.
    */
   openSea: Sea | null = null;
+  /** The map's border and title, one at most of each (see Border and Title). */
+  border: Border | null = null;
+  title: Title | null = null;
 
   constructor(width = DEFAULT_MAP_WIDTH, height = DEFAULT_MAP_HEIGHT, seaBackground = false) {
     this.width = width;
@@ -637,6 +693,8 @@ export class CityMap {
     copy.grids = structuredClone(this.grids);
     copy.stations = structuredClone(this.stations);
     copy.openSea = structuredClone(this.openSea);
+    copy.border = structuredClone(this.border);
+    copy.title = structuredClone(this.title);
     return copy;
   }
 
@@ -784,8 +842,8 @@ export class CityMap {
     return district;
   }
 
-  /** points: see SHAPE_KINDS. */
-  addBuilding(shape: ShapeKind, points: Point[]): Building {
+  /** points: see SHAPE_KINDS and BUILDING_SHAPES. */
+  addBuilding(shape: BuildingShape, points: Point[]): Building {
     const id = nextId(this.buildings);
     const building: Building = {
       id, name: `Building #${id}`, shape, points, labelDx: 0, labelDy: 0, icon: null,

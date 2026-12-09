@@ -71,6 +71,15 @@ export const DISTRICT_LETTER_SPACING = 0.25;
 export const AREA_FONT_SCALE = 1.25;
 /** Area name letter spacing, relative to its font size. */
 export const AREA_LETTER_SPACING = 0.12;
+/** The map's border: a white band outlined in BORDER_COLOR, as is the title's frame. */
+export const BORDER_FILL = "#ffffff";
+export const BORDER_COLOR = "#000000";
+export const BORDER_STROKE_WIDTH = 2;
+export const TITLE_FRAME_WIDTH = 2;
+/** Space between the title's box and the canvas edges (or border), in its font sizes. */
+export const TITLE_MARGIN = 0.5;
+/** Space round the title's text in its box, in its font sizes. */
+export const TITLE_PADDING = 0.4;
 /** Color of an area name that lies in no district. */
 export const AREA_LABEL_COLOR = "#000000";
 

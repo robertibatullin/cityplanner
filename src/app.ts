@@ -4,8 +4,9 @@ import { type MenuItem, showContextMenu } from "./contextMenu";
 import { Editor, MAX_STATION_RAILWAYS, type Tool, type WaterwayShape } from "./editor";
 import { canChooseSaveTarget, chooseSaveTarget, downloadFile, openFile, writeFile } from "./files";
 import {
-  BASIN_SHAPES, type BasinShape, CASTLE_SHAPES, CASTLE_TOWERS, type CastleTowers, CityMap,
+  type AnyShape, BASIN_SHAPES, BUILDING_SHAPES, CASTLE_SHAPES, CASTLE_TOWERS, type CastleTowers, CityMap,
   type FringeType, type GridType, ICONLESS_KINDS, type IconlessKind, isIconless, LANDMARK_KINDS, SHAPE_KINDS, SHAPE_NAMES,
+  type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
 } from "./model";
 import type { MapStyle } from "./style";
 import { parseMap, serializeMap } from "./svgio";
@@ -64,7 +65,7 @@ const COLOR_FIELDS: [keyof MapStyle, string, string][] = [
 
 interface FormField {
   label: string;
-  type: "color" | "number" | "select";
+  type: "color" | "number" | "select" | "text";
   value: string | number;
   min?: number;
   max?: number;
@@ -72,6 +73,14 @@ interface FormField {
   options?: string[];
   /** Caption of the box the field is shown in, with the fields of the same group next to it. */
   group?: string;
+}
+
+/** Choices of the title's frame (see Title.enclosed). */
+const ENCLOSED = "Enclosed";
+const NOT_ENCLOSED = "Not enclosed";
+
+function capitalized(word: string): string {
+  return word[0].toUpperCase() + word.slice(1);
 }
 
 /** The menu items in alphabetical order of their labels. */
@@ -202,6 +211,33 @@ export class App {
         },
       ]);
       return values && { sides: values[0] === BOTH_SIDES ? 2 : 1, count: Number(values[1]) };
+    };
+    this.editor.askBorder = async (border) => {
+      const values = await showForm("Border", [
+        { label: "Width (px)", type: "number", value: border.width, min: 1, max: 1000 },
+      ]);
+      return values && { width: Number(values[0]) };
+    };
+    this.editor.askTitle = async (title) => {
+      const values = await showForm("Title", [
+        { label: "Text", type: "text", value: title.text },
+        { label: "Vertical placement", type: "select", value: capitalized(title.vertical),
+          options: TITLE_VERTICAL.map(capitalized) },
+        { label: "Horizontal placement", type: "select", value: capitalized(title.horizontal),
+          options: TITLE_HORIZONTAL.map(capitalized) },
+        { label: "Frame", type: "select", value: title.enclosed ? ENCLOSED : NOT_ENCLOSED,
+          options: [ENCLOSED, NOT_ENCLOSED] },
+        { label: "Font size (px)", type: "number", value: title.fontSize, min: 4, max: 1000 },
+        { label: "Font color", type: "color", value: title.color },
+      ]);
+      return values && {
+        text: values[0],
+        vertical: values[1].toLowerCase() as Title["vertical"],
+        horizontal: values[2].toLowerCase() as Title["horizontal"],
+        enclosed: values[3] === ENCLOSED,
+        fontSize: Number(values[4]),
+        color: values[5],
+      };
     };
 
     const menubar = byId("menubar");
@@ -348,6 +384,8 @@ export class App {
         submenu: this.shapeItems("square"),
       },
       { label: "Water", checked: water.some((item) => item.checked), submenu: water },
+      { label: "Border…", action: () => void ed.editBorder() },
+      { label: "Title…", action: () => void ed.editTitle() },
     ]);
   }
 
@@ -384,7 +422,8 @@ export class App {
   /** Choices of the building, square, basin or island tool: one per shape. */
   private shapeItems(t: "building" | "square" | "basin" | "island"): MenuItem[] {
     const ed = this.editor;
-    const shapes: readonly BasinShape[] = t === "basin" || t === "island" ? BASIN_SHAPES : SHAPE_KINDS;
+    const shapes: readonly AnyShape[] = t === "basin" || t === "island" ? BASIN_SHAPES
+      : t === "building" ? BUILDING_SHAPES : SHAPE_KINDS;
     return byLabel(shapes.map((shape) => ({
       label: SHAPE_NAMES[shape],
       checked: ed.tool === t && ed.shapeKind === shape,

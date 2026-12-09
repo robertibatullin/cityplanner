@@ -2,20 +2,20 @@
 
 import { type MenuItem, showContextMenu } from "./contextMenu";
 import {
-  areaCenter, bastionOutline, boundingBox, boxesOverlap, castleParts, closedCurvePoints, convexPieces, curvePoints,
-  edgeCorners, edgeDistance, findJunctions, fitSea, fringeCourse, fringeLabelLine, fringeLayout,
-  fringeShores,
+  alignInnerCorners, areaCenter, bastionOutline, boundingBox, boxesOverlap, castleParts, closedCurvePoints, convexPieces, curvePoints,
+  edgeCorners, edgeDistance, fitSea, fringeCourse, fringeLabelLine, fringeShores,
   gridAnchor, gridFrame, gridStreets,
   type Junction, junctionKey, minWidth, nearestEdgePoint, pathLength, type Point, pointInPolygon,
   polygonCenter,
   pointOnPath, projectOnPath, projectOnStreet, resizeBox, roadOutline, roadSides,
-  rotatePoint, seaOutline, stationEnds, nearestShoreEnd, shoreRuns,
+  rotatePoint, seaOutline, squareCorner, stationEnds, nearestShoreEnd, shoreRuns,
   lawnOutline, shapeBox, shapeFits, shapeOutline, sharedAreas, type ShoreRun, shorePoint,
-  streetCenter, wetPairs, joinLines, splitLine, turnRadius, labelFontSize, streetPath,
+  streetCenter, joinLines, splitLine, turnRadius, labelFontSize, streetPath,
 } from "./geometry";
 import { labelLength } from "./labels";
 import {
-  type Basin, type BasinShape, type Building, type Castle, type CastleShape, type CastleTowers,
+  type AnyShape, type Basin, type BasinShape, type Border, type Building, type BuildingShape, type Castle,
+  DEFAULT_BORDER, DEFAULT_TITLE, type Title, type CastleShape, type CastleTowers,
   CityMap, type District, fixedJunction, type Fringe,
   type FringeType,
   type Grid, type GridType, innerIndexes, isBoxShape, type Island, isIsland, isWater,
@@ -26,7 +26,7 @@ import {
   type IconlessKind, isIconless, upperIn,
   type UpperOf, upperStreet, validLayers, wayLevels, wayName,
 } from "./model";
-import { pointsAttr, renderMap, svgEl } from "./render";
+import { type MapLayout, mapLayout, pointsAttr, renderMap, svgEl } from "./render";
 import { DISTRICT_COLORS, type MapStyle } from "./style";
 
 /**
@@ -226,9 +226,10 @@ export class Editor {
   landmarkKind: LandmarkKind | IconlessKind = "Monument";
   /**
    * Shape the building, square, basin and island tools draw; a curved
-   * polygon is chosen for basins and islands only.
+   * polygon is chosen for basins and islands only, an L-, T- or H-shape for
+   * buildings only.
    */
-  shapeKind: BasinShape = "rectangle";
+  shapeKind: AnyShape = "rectangle";
   /** What the castle tool puts at the corners. */
   castleTowers: CastleTowers = "bastion";
   /** Shape of waterway the waterway tool draws. */
@@ -265,6 +266,10 @@ export class Editor {
    * the application.
    */
   askStation: () => Promise<{ sides: 1 | 2; count: number } | null> = async () => null;
+  /** Asks the border's settings, starting from these; null if cancelled. Set by the application. */
+  askBorder: (border: Border) => Promise<Border | null> = async () => null;
+  /** Asks the title's settings, starting from these; null if cancelled. Set by the application. */
+  askTitle: (title: Title) => Promise<Title | null> = async () => null;
 
   private readonly host: HTMLElement;
   private currentTool: Tool = "street";
@@ -274,6 +279,10 @@ export class Editor {
   /** The curve so far, when drawing a curved street or railway. */
   private previewCurve: SVGPolylineElement | null = null;
   private drag: Drag | null = null;
+  /** The map has changed during the current drag since it was drawn (see changed). */
+  private stale = false;
+  /** During a drag, the dragged objects drawn as they are now (see showDragged). */
+  private dragPreview: SVGGElement | null = null;
   /** Alt is held at the latest click or mouse move: no snapping to the coordinate grid. */
   private noGridSnap = false;
   /**
@@ -338,10 +347,13 @@ export class Editor {
   }
 
   redraw(): void {
+    this.stale = false;
+    this.dragPreview = null;
     const view = this.viewMap();
-    this.svg = renderMap(document, view, this.zoom);
+    const layout = mapLayout(view);
+    this.svg = renderMap(document, view, this.zoom, layout);
     this.addDistrictAreas(view);
-    this.addJunctionAreas(view);
+    this.addJunctionAreas(layout);
     this.markSelection();
     this.addHandles();
     this.addSnapVertices();
@@ -406,9 +418,13 @@ export class Editor {
    * and icons, so that they meet nothing either; and fringes along water left
    * out. A landmark's label keeps its distance from the icon on screen. Its
    * objects are the map's, not copies (but landmarks): it is only drawn, never changed.
+   * Given `only`, it has only those objects, and the fringes along their water
+   * (see showDragged): no open sea, border or title.
    */
-  private viewMap(): CityMap {
+  private viewMap(only?: ObjectRef[]): CityMap {
     const { map, zoom } = this;
+    const kept = (kind: ObjectKind) => (o: { id: number }) =>
+      !only || only.some((r) => r.kind === kind && r.id === o.id);
     // Zooming out, a shape is hidden once it shrinks below MIN_SHOWN_SIZE; one that small
     // at normal size shows until then.
     const shown = (size: number) => size * zoom >= Math.min(MIN_SHOWN_SIZE, size);
@@ -419,23 +435,28 @@ export class Editor {
       return shown(Math.min(x2 - x1, y2 - y1));
     };
     const view = new CityMap(map.width, map.height);
-    view.openSea = map.openSea;
     view.style = { ...map.style, fontSize: map.style.fontSize / zoom };
-    view.streets = map.streets.filter((s) => shown(s.width));
-    view.landmarks = map.landmarks.map((l) => ({ ...l, labelDx: l.labelDx / zoom, labelDy: l.labelDy / zoom }));
-    view.parks = map.parks.filter(areaShown);
-    view.districts = map.districts.filter(areaShown);
-    view.buildings = map.buildings.filter(areaShown);
-    view.castles = map.castles.filter(areaShown);
-    view.squares = map.squares.filter(areaShown);
-    view.basins = map.basins.filter(areaShown);
-    view.seas = map.seas.filter(areaShown);
-    view.islands = map.islands.filter(areaShown);
+    view.streets = map.streets.filter(kept("street")).filter((s) => shown(s.width));
+    view.landmarks = map.landmarks.filter(kept("landmark"))
+      .map((l) => ({ ...l, labelDx: l.labelDx / zoom, labelDy: l.labelDy / zoom }));
+    view.parks = map.parks.filter(kept("park")).filter(areaShown);
+    view.districts = map.districts.filter(kept("district")).filter(areaShown);
+    view.buildings = map.buildings.filter(kept("building")).filter(areaShown);
+    view.castles = map.castles.filter(kept("castle")).filter(areaShown);
+    view.squares = map.squares.filter(kept("square")).filter(areaShown);
+    view.basins = map.basins.filter(kept("basin")).filter(areaShown);
+    view.seas = map.seas.filter(kept("sea")).filter(areaShown);
+    view.islands = map.islands.filter(kept("island")).filter(areaShown);
     const waters = new Set(view.shores().map((w) => w.id));
     view.fringes = map.fringes.filter((f) => shown(f.width)
       && [f.from.water, f.to.water, ...f.via.map(([w]) => w)].every((w) => waters.has(w)));
-    view.grids = map.grids;
-    view.stations = map.stations.filter(areaShown);
+    view.grids = map.grids.filter(kept("grid"));
+    view.stations = map.stations.filter(kept("station")).filter(areaShown);
+    if (!only) {
+      view.openSea = map.openSea;
+      view.border = map.border;
+      view.title = map.title; // its font size zooms with the map
+    }
     return view;
   }
 
@@ -448,8 +469,14 @@ export class Editor {
     const svg = this.svg;
     svg.setAttribute("width", String(this.map.width * z));
     svg.setAttribute("height", String(this.map.height * z));
+    this.scaleIcons(svg);
+  }
+
+  /** Counter-scale the landmark icons in the element by the zoom: they keep their size on screen. */
+  private scaleIcons(root: Element): void {
+    const z = this.zoom;
     if (z === 1) return;
-    for (const icon of svg.querySelectorAll("g.landmark, path[data-building]")) {
+    for (const icon of root.querySelectorAll("g.landmark, path[data-building]")) {
       icon.setAttribute("transform", `${icon.getAttribute("transform")} scale(${1 / z})`);
     }
   }
@@ -490,7 +517,7 @@ export class Editor {
   }
 
   /** Shape of what the tool draws: a ring is an ellipse, a railway station a rectangle. */
-  private get drawnShape(): BasinShape {
+  private get drawnShape(): AnyShape {
     const tool = this.shapeTool;
     return tool === "ring" ? "ellipse" : tool === "station" ? "rectangle" : this.shapeKind;
   }
@@ -569,11 +596,10 @@ export class Editor {
    * labels, so these stay clickable on a junction. A junction of only fixed
    * pairs (see fixedJunction) has no choice of layers: not clickable.
    */
-  private addJunctionAreas(view: CityMap): void {
-    const { runs, quays } = fringeLayout(view.fringes, view.shores());
-    this.junctions = findJunctions(view.roads(), quays, view.lands());
-    this.runs = runs;
-    this.wet = wetPairs(this.junctions);
+  private addJunctionAreas(layout: MapLayout): void {
+    this.junctions = layout.junctions;
+    this.runs = layout.fringes.runs;
+    this.wet = layout.wet;
     const areas = this.junctions
       .filter((j) => j.pairs.some(([a, b]) => !fixedJunction(a, b)))
       .flatMap((j) => j.areas.map((area) => svgEl(document, "polygon", {
@@ -830,8 +856,9 @@ export class Editor {
    */
   private addShape(points: Point[]): void {
     const tool = this.currentTool;
-    // Only basins are offered a curved polygon, only castles their towers.
-    const shape = this.shapeKind as ShapeKind;
+    // Only basins and islands are offered a curved polygon, only buildings an
+    // L-, T- or H-shape, only castles their towers.
+    const shape = this.shapeKind as BuildingShape;
     const bastions = this.castleTowers === "bastion";
     const castle = {
       shape: bastions ? "polygon" : shape as CastleShape,
@@ -848,9 +875,9 @@ export class Editor {
     this.saveUndo();
     if (tool === "building") this.map.addBuilding(shape, points);
     else if (tool === "castle") this.map.addCastle(castle.shape, castle.towers, castle.points);
-    else if (tool === "square") this.map.addSquare(shape, points);
-    else if (tool === "island") this.map.addIsland(this.shapeKind, points);
-    else this.map.addBasin(this.shapeKind, points);
+    else if (tool === "square") this.map.addSquare(shape as ShapeKind, points);
+    else if (tool === "island") this.map.addIsland(this.shapeKind as BasinShape, points);
+    else this.map.addBasin(this.shapeKind as BasinShape, points);
     this.pending = [];
     this.changed();
   }
@@ -1135,6 +1162,46 @@ export class Editor {
   }
 
   /**
+   * Ctrl+drag of a box corner (see boxOf): a drag step that keeps the box
+   * square, its opposite corner fixed (see geometry.squareCorner), so an
+   * ellipse stays a circle. Not snapped to the coordinate grid. Null for
+   * other points and objects.
+   */
+  private moveSquare(ref: ObjectRef, index: number): Drag["move"] | null {
+    const box = this.boxOf(ref);
+    if (!box || index >= 4) return null;
+    let want = box[index]; // where the mouse has taken the corner
+    return (from, to) => {
+      const next: Point = [want[0] + to[0] - from[0], want[1] + to[1] - from[1]];
+      const corners = this.boxOf(ref)!;
+      if (!this.moveControlPoint(ref, index, corners[index], squareCorner(corners, index, next))) {
+        return false;
+      }
+      want = next;
+      return true;
+    };
+  }
+
+  /**
+   * The points of a shape drawn by its box, its 4 corners first: a ring, a
+   * railway station, a box-shaped building, castle, square, basin or island.
+   * Null for others.
+   */
+  private boxOf(ref: ObjectRef): Point[] | null {
+    if (ref.kind === "street") {
+      const s = this.map.get("street", ref.id)!;
+      return s.ring ? s.points : null;
+    }
+    if (ref.kind === "station") return this.map.get("station", ref.id)!.points;
+    if (ref.kind === "building" || ref.kind === "castle" || ref.kind === "square"
+      || ref.kind === "basin" || ref.kind === "island") {
+      const shaped = this.map.get(ref.kind, ref.id)!;
+      return isBoxShape(shaped.shape) ? shaped.points : null;
+    }
+    return null;
+  }
+
+  /**
    * An arrow key pressed: move the control point under the mouse, of the
    * selected object, a step in the direction (dx, dy, each -1, 0 or 1): one
    * cell of the coordinate grid if it is shown, else 1 map px; so steps back
@@ -1289,7 +1356,7 @@ export class Editor {
    * drags a name to move it, drags an object of a group to move the group,
    * drags over empty canvas to select a group by a box; the right button drags
    * a control point to rotate. Ctrl+drag of a way's end or centre keeps it in
-   * line (see moveAlong).
+   * line (see moveAlong), of a box corner keeps the box square (see moveSquare).
    */
   private onMouseDown(e: MouseEvent): void {
     if (this.currentTool !== "select") return;
@@ -1303,7 +1370,8 @@ export class Editor {
     if (e.button !== 0) return;
     const target = e.target instanceof Element ? e.target : null;
     if (handle) {
-      const along = e.ctrlKey ? this.moveAlong(handle.ref, handle.index) : null;
+      const along = e.ctrlKey
+        ? this.moveAlong(handle.ref, handle.index) ?? this.moveSquare(handle.ref, handle.index) : null;
       this.startDrag(e, along ?? this.snappedMove(handle.ref, handle.index));
       return;
     }
@@ -1383,6 +1451,7 @@ export class Editor {
     const drag = this.drag;
     if (!drag) return;
     this.drag = null;
+    if (this.stale) this.redraw(); // the drag's changes, drawn once it ends
     if (!drag.last) drag.click?.();
     else drag.end?.();
     if (this.clashed) {
@@ -1435,7 +1504,8 @@ export class Editor {
   /**
    * Move control point `index` of the object by the mouse travel from-to.
    * One step of a drag: the drag saves the undo state once, at its start.
-   * A box corner resizes the box around its centre. The ends of a sea's
+   * A box corner resizes the box, the opposite corner fixed; a building's
+   * inner corners keep their places in it (see geometry.resizeBox). The ends of a sea's
    * shoreline slide along the canvas edge, the ends of a fringe along its
    * shoreline, to the point nearest the mouse. Returns false if refused: a
    * street's control point may not come too close to the next one, a box
@@ -1517,11 +1587,13 @@ export class Editor {
       l.y += dy;
     } else {
       const area = this.map.get(ref.kind, ref.id)!;
-      const box = "shape" in area && isBoxShape(area.shape);
-      const points = box && !whole
+      const corner = "shape" in area && isBoxShape(area.shape) && index < 4;
+      const moved = corner
         ? resizeBox(area.points, index, [dx, dy], MIN_STREET_LENGTH)
         : area.points.map(([x, y], i): Point =>
           whole || i === index ? [x + dx, y + dy] : [x, y]);
+      const points = moved && "shape" in area && !whole
+        ? alignInnerCorners(area.shape, moved, index) : moved;
       if (!points || !this.mayMove(ref, points)) return false;
       const old = area.points;
       area.points = points;
@@ -1596,21 +1668,12 @@ export class Editor {
    * grid's streets wind along its direction, so it aligns as a rectangular one.
    */
   private compassAngle(ref: ObjectRef): number | null {
-    let box: Point[] | null = null;
     if (ref.kind === "grid") {
       const g = this.map.get("grid", ref.id)!;
       return g.type === "rectangular" || g.type === "braided" ? (g.angle * Math.PI) / 180 : null;
     }
-    if (ref.kind === "street") {
-      const s = this.map.get("street", ref.id)!;
-      if (s.ring || s.points.length === 2) box = s.points;
-    } else if (ref.kind === "station") {
-      box = this.map.get("station", ref.id)!.points;
-    } else if (ref.kind === "building" || ref.kind === "castle" || ref.kind === "square"
-      || ref.kind === "basin" || ref.kind === "island") {
-      const shaped = this.map.get(ref.kind, ref.id)!;
-      if (isBoxShape(shaped.shape)) box = shaped.points;
-    }
+    const street = ref.kind === "street" ? this.map.get("street", ref.id)! : null;
+    const box = street?.points.length === 2 ? street.points : this.boxOf(ref);
     if (!box) return null;
     const [[x1, y1], [x2, y2]] = box;
     return Math.atan2(y2 - y1, x2 - x1);
@@ -1791,7 +1854,46 @@ export class Editor {
         label ? Number(label.getAttribute("data-label")) : undefined));
     } else {
       this.select(null);
+      const frame = e.target instanceof Element ? e.target.closest("[data-border], [data-title]") : null;
+      if (frame?.hasAttribute("data-border")) {
+        showContextMenu(e.clientX, e.clientY, [
+          { label: "Border width…", action: () => void this.editBorder() },
+          { label: "Delete border", action: () => this.setFrame("border", null) },
+        ]);
+      } else if (frame) {
+        showContextMenu(e.clientX, e.clientY, [
+          { label: "Title settings…", action: () => void this.editTitle() },
+          { label: "Delete title", action: () => this.setFrame("title", null) },
+        ]);
+      }
     }
+  }
+
+  /**
+   * Draw > Border, or its menu: ask the border's width (see askBorder),
+   * starting from the border's or the default, and set it; the map gets a
+   * border if it had none.
+   */
+  async editBorder(): Promise<void> {
+    const border = await this.askBorder(this.map.border ?? { ...DEFAULT_BORDER });
+    if (border) this.setFrame("border", border);
+  }
+
+  /**
+   * Draw > Title, or its menu: ask the title's settings (see askTitle),
+   * starting from the title's or the default, and set them; the map gets a
+   * title if it had none. Emptying its text deletes it.
+   */
+  async editTitle(): Promise<void> {
+    const title = await this.askTitle(this.map.title ?? { ...DEFAULT_TITLE });
+    if (title) this.setFrame("title", title.text.trim() ? title : null);
+  }
+
+  /** Give the map this border or title, or none: one undo step. */
+  private setFrame<K extends "border" | "title">(kind: K, value: CityMap[K]): void {
+    this.saveUndo();
+    this.map[kind] = value;
+    this.changed();
   }
 
   /**
@@ -2200,7 +2302,9 @@ export class Editor {
     }
     if (networked.length === 1) {
       const attached = this.map.getStreet(networked[0].id)!.points[0];
-      const railways = refs.map((r) => this.map.getStreet(r.id)!);
+      // Joined first, so as not to be shifted off its station (see merge).
+      const railways = [networked[0], ...refs.filter((r) => r !== networked[0])]
+        .map((r) => this.map.getStreet(r.id)!);
       const { points } = joinLines(railways, MIN_STREET_LENGTH, turnRadius(railways[0]));
       if (!samePoint(points[0], attached) && !samePoint(points.at(-1)!, attached)) {
         return "A railway of a railway network stays attached to its station: "
@@ -2213,7 +2317,8 @@ export class Editor {
   /**
    * Merge the objects into the first one picked (see mergeRefusal), then offer
    * their names for it, in a menu at window point `at`. Streets, railways and
-   * waterways are joined end to end (see geometry.joinLines); fringes run on
+   * waterways are joined end to end (see geometry.joinLines), ends that
+   * nearly meet by shifting a line, never turning it; fringes run on
    * along their shoreline from end to end, over the gaps between them. The
    * merged way passes over all those its parts passed over, and under all
    * those that passed over its parts. Merged with a railway of a railway
@@ -2234,7 +2339,11 @@ export class Editor {
     const shores = this.fringesAlong(ways.filter(isWater).map((w) => w.id));
     this.saveUndo();
     if (course) Object.assign(kept, { from: course.from, to: course.to, via: course.via });
-    else Object.assign(kept, joinLines(ways as Street[], MIN_STREET_LENGTH, turnRadius(kept as Street)));
+    else {
+      // A network's railway is joined first: the others are shifted to it, not it to them.
+      const lines = networked ? [networked, ...ways.filter((w) => w !== networked)] : ways;
+      Object.assign(kept, joinLines(lines as Street[], MIN_STREET_LENGTH, turnRadius(kept as Street)));
+    }
     shores.moveTo([kept as Street]);
     if (station && attached) {
       station.railways[station.railways.indexOf(networked.id)] = kept.id;
@@ -2738,8 +2847,80 @@ export class Editor {
     this.changed();
   }
 
+  /**
+   * The map has changed: redraw it; or during a drag, draw anew only the
+   * objects dragged, as they are now, and move their handles, leaving the
+   * redraw of the whole map for its end (see onDragEnd).
+   */
   private changed(): void {
     this.dirty = true;
-    this.redraw();
+    if (this.drag?.last) {
+      this.stale = true;
+      this.showDragged();
+      this.moveHandles();
+    } else {
+      this.redraw();
+    }
+  }
+
+  /**
+   * The objects a drag of the selection changes: the selected object, its
+   * label's or the group's; a grid's streets and a station's railways with it.
+   */
+  private draggedRefs(): ObjectRef[] {
+    const sel = this.selection;
+    const refs: ObjectRef[] = !sel ? []
+      : sel.kind === "group" ? sel.refs
+      : sel.kind === "label" ? [{ kind: sel.of, id: sel.id }]
+      : "id" in sel ? [sel] : [];
+    return refs.flatMap((r): ObjectRef[] => {
+      const streets = r.kind === "grid" ? this.map.get("grid", r.id)?.streets
+        : r.kind === "station" ? this.map.get("station", r.id)?.railways : undefined;
+      return [r, ...(streets ?? []).map((id): ObjectRef => ({ kind: "street", id }))];
+    });
+  }
+
+  /**
+   * A drag step: the dragged objects (see draggedRefs) drawn as they are now,
+   * with the fringes along their water, over the map as drawn when the drag
+   * began, where their shapes and labels are hidden. They are drawn alone:
+   * how they meet others shows once the drag ends.
+   */
+  private showDragged(): void {
+    const refs = this.draggedRefs();
+    if (refs.length === 0) return;
+    const picture = renderMap(document, this.viewMap(refs), this.zoom);
+    const preview = svgEl(document, "g", { class: "drag-preview" });
+    preview.append(...Array.from(picture.children).filter((el) => !el.matches("rect.land")));
+    this.scaleIcons(preview);
+    for (const ref of refs) preview.querySelector(this.mainShapeSelector(ref))?.classList.add("selected");
+    if (this.dragPreview) {
+      this.dragPreview.replaceWith(preview);
+    } else {
+      // Hidden once: the drag changes the same objects all along.
+      const hidden = OBJECT_KINDS.flatMap((kind) => Array.from(preview.querySelectorAll(`[data-${kind}]`),
+        (el) => `[data-${kind}="${el.getAttribute(`data-${kind}`)}"]`));
+      if (hidden.length > 0) {
+        this.svg.querySelectorAll([...new Set(hidden)].join(",")).forEach((el) => el.setAttribute("display", "none"));
+      }
+      // Under the handles and other editor marks drawn last.
+      const handle = this.svg.querySelector("circle.handle");
+      if (handle) handle.before(preview);
+      else this.svg.append(preview);
+    }
+    this.dragPreview = preview;
+  }
+
+  /** Put the handles drawn where the selected object's control points now are. */
+  private moveHandles(): void {
+    const sel = this.selection;
+    if (!sel || !("id" in sel) || sel.kind === "label") return;
+    const points = this.controlPoints(sel);
+    this.svg.querySelectorAll("circle.handle").forEach((handle) => {
+      const p = points[Number(handle.getAttribute("data-handle"))];
+      if (!p) return;
+      handle.setAttribute("cx", String(p[0]));
+      handle.setAttribute("cy", String(p[1]));
+    });
   }
 }

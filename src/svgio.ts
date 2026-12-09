@@ -2,13 +2,14 @@
 
 import { fitSea, fringeCourse, type Point, shoreRuns } from "./geometry";
 import {
-  type Basin, BASIN_SHAPES, type BasinShape, type Building, type Castle, CASTLE_SHAPES,
+  type AnyShape, type Basin, BASIN_SHAPES, type BasinShape, type Building, BUILDING_SHAPES,
+  type BuildingShape, type Castle, CASTLE_SHAPES, innerCorners,
   CASTLE_TOWERS, type CastleShape, type CastleTowers, CityMap,
   DEFAULT_MAP_HEIGHT,
   DEFAULT_MAP_WIDTH, type District, type Fringe, FRINGE_TYPES, type FringeType, type Grid,
   GRID_TYPES, GRID_WINDING, type GridType, innerIndexes, isBoxShape, type Island, LANDMARK_KINDS, type Landmark, type LandmarkKind, type Park, type Sea, SHAPE_KINDS,
   type ShapeKind, type ShoreEnd, type Square, type Station, STREET_TYPES, type Street, type StreetType,
-  ICONLESS_KINDS, type IconlessKind,
+  ICONLESS_KINDS, type IconlessKind, DEFAULT_TITLE, type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
 } from "./model";
 import { renderMap, styleAttr, SVG_NS } from "./render";
 import { DEFAULT_STYLE, DISTRICT_COLORS, type MapStyle } from "./style";
@@ -99,7 +100,25 @@ export function parseMap(text: string): CityMap {
       malformed("data-railways", s.railways.join(" "));
     }
   }
+  const border = root.querySelector(".border[data-border]");
+  if (border) map.border = { width: requiredNumber(border, "data-width") };
+  const title = root.querySelector("g.title[data-title]");
+  if (title) map.title = parseTitle(title);
   return map;
+}
+
+function parseTitle(el: Element): Title {
+  const vertical = el.getAttribute("data-vertical") as Title["vertical"];
+  if (!TITLE_VERTICAL.includes(vertical)) malformed("data-vertical", vertical ?? "");
+  const horizontal = el.getAttribute("data-horizontal") as Title["horizontal"];
+  if (!TITLE_HORIZONTAL.includes(horizontal)) malformed("data-horizontal", horizontal ?? "");
+  return {
+    text: el.getAttribute("data-text") ?? "",
+    vertical, horizontal,
+    enclosed: el.getAttribute("data-enclosed") === "true",
+    fontSize: requiredNumber(el, "data-font-size"),
+    color: el.getAttribute("data-color") ?? DEFAULT_TITLE.color,
+  };
 }
 
 function parseStation(el: Element): Station {
@@ -271,22 +290,23 @@ function parseDistrict(el: Element): District {
 
 /**
  * A building's, square's or basin's shape, one of `shapes`, and points: a box
- * shape has its 4 corners.
+ * shape has its 4 corners, then its inner corners (see BUILDING_SHAPES).
  */
-function parseShaped<S extends BasinShape>(
+function parseShaped<S extends AnyShape>(
   el: Element, kind: string, shapes: readonly S[],
 ): Park & { shape: S } {
   const shape = el.getAttribute("data-shape") as S;
   if (!shapes.includes(shape)) malformed("data-shape", shape ?? "");
+  const count = 4 + innerCorners(shape);
   const points = isBoxShape(shape)
-    ? parsePoints(el, "data-points", 4, 4) : parsePoints(el, "data-points", 3);
+    ? parsePoints(el, "data-points", count, count) : parsePoints(el, "data-points", 3);
   return { ...parseArea(el, kind), points, shape };
 }
 
 function parseBuilding(el: Element): Building {
   const icon = el.getAttribute("data-icon") as LandmarkKind | null;
   if (icon !== null && !LANDMARK_KINDS.includes(icon)) malformed("data-icon", icon);
-  return { ...parseShaped<ShapeKind>(el, "building", SHAPE_KINDS), icon };
+  return { ...parseShaped<BuildingShape>(el, "building", BUILDING_SHAPES), icon };
 }
 
 function parseCastle(el: Element): Castle {

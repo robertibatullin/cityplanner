@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
-  bastionOutline, boundingBox, boxFromDiagonal, castleParts, castleWalls, closedCurvePoints, lawnOutline,
+  alignInnerCorners, bastionOutline, boundingBox, boxFromDiagonal, castleParts, castleWalls, closedCurvePoints, lawnOutline,
   pathLength, convexPieces, curvedLabelPlacement,
   curvePoints, edgeCorners, findJunctions, fitSea, type Band, fringeBand, fringeBands, fringeCourse, fringeShores,
   junctionAreas,
   LABEL_PADDING, labelAngle,
   labelPlacement, minWidth, nearestEdgePoint, offsetPolyline, type Point, pointInPolygon, polygonCenter,
   polylineOutside, projectOnStreet, resizeBox, roadSides, rotatePoint, seaOutline,
-  segmentOutside, shapeBox, shapeFits, shapeOutline, shoreRuns, stationEnds, streetOutline, streetPieces,
+  segmentOutside, shapeBox, shapeFits, shapeOutline, shoreRuns, squareCorner, stationEnds, streetOutline, streetPieces,
   streetLine, streetPath, streetSides, gridAnchor, gridStreets, joinLines, splitLine,
 } from "../src/geometry";
 import {
@@ -363,8 +363,10 @@ describe("curve", () => {
       .toEqual([]);
     expect(joinLines([line([0, 0], [100, 0]), line([200, -100], [200, 100])], 10, 30).controls)
       .toEqual([]);
-    // Ends nearer than minLength become one point.
+    // Ends nearer than minLength become one point: the next line is shifted there, not turned.
     expect(joinLines([line([0, 0], [100, 0]), line([105, 0], [200, 0])], 10, 30).points)
+      .toEqual([[0, 0], [100, 0], [195, 0]]);
+    expect(joinLines([line([0, 0], [100, 0]), line([102, 5], [202, 5])], 10, 30).points)
       .toEqual([[0, 0], [100, 0], [200, 0]]);
     // The next line is the one nearest either end of the line so far, turned as needed.
     const joined = joinLines([
@@ -598,13 +600,27 @@ describe("shapes of buildings and squares", () => {
     expect([x1, y1, x2, y2].map((v) => Math.round(v))).toEqual([20, -20, 80, 80]);
   });
 
-  it("are resized by a corner around the centre, not below the minimum", () => {
-    // The bottom right corner 10 right and 20 down: 20 wider, 40 higher.
-    expectPoints(resizeBox(box, 2, [10, 20], 10)!, [[-10, -20], [110, -20], [110, 80], [-10, 80]]);
+  it("are resized by a corner, the opposite corner fixed, not below the minimum", () => {
+    // The bottom right corner 10 right and 20 down: 10 wider, 20 higher.
+    expectPoints(resizeBox(box, 2, [10, 20], 10)!, [[0, 0], [110, 0], [110, 80], [0, 80]]);
     // The top left corner the same way: smaller.
-    expectPoints(resizeBox(box, 0, [10, 20], 10)!, [[10, 20], [90, 20], [90, 40], [10, 40]]);
-    expect(resizeBox(box, 0, [10, 26], 10)).toBeNull(); // 8 high
-    expect(resizeBox(box, 0, [10, 40], 10)).toBeNull(); // past the centre
+    expectPoints(resizeBox(box, 0, [10, 20], 10)!, [[10, 20], [100, 20], [100, 60], [10, 60]]);
+    expect(resizeBox(box, 0, [10, 52], 10)).toBeNull(); // 8 high
+    expect(resizeBox(box, 0, [10, 70], 10)).toBeNull(); // past the opposite corner
+  });
+
+  it("keep their inner corners in place relative to the box when resized", () => {
+    // An L of inner corner (25, 45): a quarter across, three quarters down.
+    const l = [...box, [25, 45] as Point];
+    expectPoints(resizeBox(l, 2, [100, 20], 10)!.slice(4), [[50, 60]]);
+  });
+
+  it("are made square by a corner, the opposite one fixed, by the longer side", () => {
+    expectPoints([squareCorner(box, 2, [90, 30])], [[90, 90]]);
+    expectPoints([squareCorner(box, 0, [50, 50])], [[50, 10]]);
+    const turned = box.map((p) => rotatePoint(p, [50, 30], Math.PI / 2));
+    // Turned clockwise: TL at (80, -20), its x axis down. BR wanted 30 across, 60 along.
+    expectPoints([squareCorner(turned, 2, [50, 40])], [[20, 40]]);
   });
 
   it("keep their direction when resized after a turn", () => {
@@ -612,7 +628,39 @@ describe("shapes of buildings and squares", () => {
     // Turned clockwise: the old bottom right corner is now bottom left, at (20, 80).
     expectPoints([turned[2]], [[20, 80]]);
     const resized = resizeBox(turned, 2, [-10, 0], 10)!;
-    expectPoints(resized, [[90, -20], [90, 80], [10, 80], [10, -20]]);
+    expectPoints(resized, [[80, -20], [80, 80], [10, 80], [10, -20]]);
+  });
+
+  it("of buildings with inner corners: L, T and H", () => {
+    const sq = boxFromDiagonal([0, 0], [90, 90]);
+    // Drawn with inner corners a third of the box in from their nearest sides.
+    expectPoints(shapeBox("lshape", [0, 0], [90, 90]).slice(4), [[30, 60]]);
+    expectPoints(shapeBox("tshape", [0, 0], [90, 90]).slice(4), [[60, 30]]);
+    expectPoints(shapeBox("hshape", [0, 0], [90, 90]).slice(4), [[60, 30], [60, 60]]);
+    expectPoints(shapeOutline("lshape", [...sq, [30, 60]]),
+      [[0, 0], [30, 0], [30, 60], [90, 60], [90, 90], [0, 90]]);
+    // A T is symmetrical: its inner corner, on either side, sets both.
+    const t = [[0, 0], [90, 0], [90, 30], [60, 30], [60, 90], [30, 90], [30, 30], [0, 30]];
+    expectPoints(shapeOutline("tshape", [...sq, [60, 30]]), t as Point[]);
+    expectPoints(shapeOutline("tshape", [...sq, [30, 30]]), t as Point[]);
+    // An H's notches are as wide, by its first inner corner: its side wings alike.
+    expectPoints(shapeOutline("hshape", [...sq, [60, 30], [70, 60]]), [
+      [0, 0], [30, 0], [30, 30], [60, 30], [60, 0], [90, 0],
+      [90, 90], [60, 90], [60, 60], [30, 60], [30, 90], [0, 90],
+    ]);
+    // Moving either inner corner moves the other across to its x.
+    expectPoints(alignInnerCorners("hshape", [...sq, [60, 30], [70, 60]], 5).slice(4), [[70, 30], [70, 60]]);
+    expectPoints(alignInnerCorners("hshape", [...sq, [60, 30], [70, 60]], 4).slice(4), [[60, 30], [60, 60]]);
+    expect(alignInnerCorners("tshape", [...sq, [60, 30]], 4)).toEqual([...sq, [60, 30]]);
+    // |_|: no bottom notch.
+    expect(shapeOutline("hshape", [...sq, [60, 60], [60, 90]])).toHaveLength(10);
+    // Inner corners must be inside the box; a T's or H's off its middle; an H's in order.
+    expect(shapeFits("lshape", [...sq, [30, 60]])).toBe(true);
+    expect(shapeFits("lshape", [...sq, [30, 95]])).toBe(false);
+    expect(shapeFits("tshape", [...sq, [45, 30]])).toBe(false);
+    expect(shapeFits("hshape", [...sq, [60, 60], [60, 90]])).toBe(true);
+    expect(shapeFits("hshape", [...sq, [60, 60], [60, 50]])).toBe(false);
+    expect(shapeFits("hshape", [...sq, [90, 30], [60, 60]])).toBe(false);
   });
 
   it("are cut into convex pieces when concave", () => {
