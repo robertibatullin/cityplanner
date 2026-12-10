@@ -2,7 +2,8 @@
 
 import { fitSea, fringeCourse, type Point, shoreRuns } from "./geometry";
 import {
-  type AnyShape, type Basin, BASIN_SHAPES, type BasinShape, type Building, BUILDING_SHAPES,
+  type AnyShape, type Basin, BASIN_SHAPES, type BasinShape, type Block, BLOCK_PATTERNS, type BlockPattern,
+  type Building, BUILDING_SHAPES, MAX_BLOCK_COUNT,
   type BuildingShape, type Castle, CASTLE_SHAPES, innerCorners,
   CASTLE_TOWERS, type CastleShape, type CastleTowers, CityMap,
   DEFAULT_MAP_HEIGHT,
@@ -100,6 +101,7 @@ export function parseMap(text: string): CityMap {
       malformed("data-railways", s.railways.join(" "));
     }
   }
+  map.blocks = all("polygon.block").map(parseBlock);
   const border = root.querySelector(".border[data-border]");
   if (border) map.border = { width: requiredNumber(border, "data-width") };
   const title = root.querySelector("g.title[data-title]");
@@ -129,6 +131,36 @@ function parseStation(el: Element): Station {
     points: parsePoints(el, "points", 4, 4),
     sides,
     railways: parseIds(el, "data-railways"),
+  };
+}
+
+function parseBlock(el: Element): Block {
+  const pattern = el.getAttribute("data-pattern") as BlockPattern;
+  if (!BLOCK_PATTERNS.includes(pattern)) malformed("data-pattern", pattern ?? "");
+  const whole = (attr: string, min: number) => {
+    const n = requiredNumber(el, attr);
+    if (!Number.isInteger(n) || n < min || n > MAX_BLOCK_COUNT) malformed(attr, String(n));
+    return n;
+  };
+  const shift = (el.getAttribute("data-shift") ?? "").split(/\s+/).map(Number);
+  if (shift.length !== 2 || shift.some((s) => !Number.isFinite(s))) {
+    malformed("data-shift", el.getAttribute("data-shift") ?? "");
+  }
+  return {
+    ...parseArea(el, "block"),
+    points: parsePoints(el, "data-points", 4, 4),
+    pattern,
+    chamfered: el.getAttribute("data-chamfered") === "true",
+    randomness: requiredNumber(el, "data-randomness"),
+    seed: requiredNumber(el, "data-seed"),
+    count: whole("data-count", 1),
+    depth: requiredNumber(el, "data-depth"),
+    spacing: requiredNumber(el, "data-spacing"),
+    cornerBuildings: el.getAttribute("data-corner-buildings") === "true",
+    rows: whole("data-rows", 1),
+    columns: whole("data-columns", 1),
+    shift: [shift[0], shift[1]],
+    angle: requiredNumber(el, "data-angle"),
   };
 }
 

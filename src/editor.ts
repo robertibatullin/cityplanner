@@ -2,7 +2,8 @@
 
 import { type MenuItem, showContextMenu } from "./contextMenu";
 import {
-  alignInnerCorners, areaCenter, bastionOutline, boundingBox, boxesOverlap, castleParts, closedCurvePoints, convexPieces, curvePoints,
+  alignInnerCorners, areaCenter, bastionOutline, blockAnchor, blockBuildings, blockFrame, blockMoveAllowed,
+  boundingBox, boxesOverlap, castleParts, closedCurvePoints, convexPieces, curvePoints,
   edgeCorners, edgeDistance, fitSea, fringeCourse, fringeLabelLine, fringeShores,
   gridAnchor, gridFrame, gridStreets,
   type Junction, junctionKey, minWidth, nearestEdgePoint, pathLength, type Point, pointInPolygon,
@@ -14,7 +15,8 @@ import {
 } from "./geometry";
 import { labelLength } from "./labels";
 import {
-  type AnyShape, type Basin, type BasinShape, type Border, type Building, type BuildingShape, type Castle,
+  type AnyShape, type Basin, type BasinShape, type Block, type BlockPattern, MAX_BLOCK_COUNT,
+  type Border, type Building, type BuildingShape, type Castle,
   DEFAULT_BORDER, DEFAULT_TITLE, type Title, type CastleShape, type CastleTowers,
   CityMap, type District, fixedJunction, type Fringe,
   type FringeType,
@@ -33,14 +35,14 @@ import { DISTRICT_COLORS, type MapStyle } from "./style";
  * street: a straight street; polyline: a street of straight segments; curve:
  * a curved street; ring: a ring street; waterway: a waterway of any of these
  * shapes (see WaterwayShape); fringe: a quay or beach; grid: a street or
- * waterway grid; station: a railway network; landmark:
+ * waterway grid; station: a railway network; block: a city block; landmark:
  * a landmark, or a label with no icon (see ICONLESS_KINDS).
  */
 export type Tool =
   | "select" | "street" | "polyline" | "curve" | "ring" | "railway" | "landmark" | "park"
   | "district"
   | "building" | "castle" | "square" | "waterway" | "basin" | "sea" | "island" | "fringe" | "grid"
-  | "station";
+  | "station" | "block";
 
 /** Shapes of waterways: the waterway tool draws as the street tool of the shape does. */
 export type WaterwayShape = "street" | "polyline" | "curve" | "ring";
@@ -55,14 +57,15 @@ export const ISLAND_QUAY_MESSAGE =
   "This island is too small for a quay: it must be wider than 2 default street widths.";
 
 /**
- * Buildings and railway stations may not overlap one another, nor castles
- * castles, nor squares squares (see clashing).
+ * Buildings, railway stations and city blocks' buildings may not overlap one
+ * another, nor castles castles, nor squares squares (see clashing).
  */
 export const CLASH_MESSAGES = {
   building: "Buildings cannot overlap buildings or railway stations.",
   station: "Railway stations cannot overlap buildings or other stations.",
   castle: "Castles cannot overlap.",
   square: "Squares cannot overlap.",
+  block: "City blocks' buildings cannot overlap other buildings or railway stations.",
 } as const;
 type Shaped = keyof typeof CLASH_MESSAGES;
 
@@ -78,23 +81,26 @@ function isShaped(kind: ObjectKind): kind is Shaped {
   return kind in CLASH_MESSAGES;
 }
 
-/** Objects of these kinds may not overlap: of one kind, or a building and a station. */
+/**
+ * Objects of these kinds may not overlap: of one kind, or buildings,
+ * stations and blocks (their buildings) of any of these kinds.
+ */
 function clashing(a: Shaped, b: Shaped): boolean {
-  const solid = (k: Shaped) => (k === "station" ? "building" : k);
+  const solid = (k: Shaped) => (k === "station" || k === "block" ? "building" : k);
   return solid(a) === solid(b);
 }
 
-/** A building, castle, square or station, as far as its overlapping others goes. */
+/** A building, castle, square, station or block, as far as its overlapping others goes. */
 type ShapedLike = Pick<Building | Square, "shape" | "points">
-  | Pick<Castle, "shape" | "points" | "towers">;
-/** A building, castle, square or station of the map or to be added, and its kind. */
+  | Pick<Castle, "shape" | "points" | "towers"> | Block;
+/** A building, castle, square, station or block of the map or to be added, and its kind. */
 interface ShapedItem {
   kind: Shaped;
   obj: ShapedLike;
 }
-/** The building, castle, square or station, as far as overlapping goes. */
+/** The building, castle, square, station or block, as far as overlapping goes. */
 function shapedItem<K extends Shaped>(kind: K, obj: MapObjects[K]): ShapedItem {
-  return { kind, obj: "shape" in obj ? obj : { shape: "rectangle", points: obj.points } };
+  return { kind, obj: "shape" in obj || "pattern" in obj ? obj : { shape: "rectangle", points: obj.points } };
 }
 
 /** A copy of an object, for the clipboard; of a railway station, with copies of its railways. */
@@ -107,8 +113,12 @@ interface Copied {
 /** Step of the search for a free place for pasted buildings, castles, squares or stations, map px. */
 const PLACE_STEP = 5;
 
-/** The polygons of a building or square (its outline), or of a castle with its towers. */
+/**
+ * The polygons of a building or square (its outline), of a castle with its
+ * towers, or of a block's buildings (convex pieces of them).
+ */
 function shapedParts(o: ShapedLike): Point[][] {
+  if ("pattern" in o) return blockBuildings(o).flatMap((b) => b.pieces);
   return "towers" in o ? castleParts(o) : [shapeOutline(o.shape, o.points)];
 }
 
@@ -240,6 +250,8 @@ export class Editor {
   gridType: GridType = "rectangular";
   /** The grid tool draws waterway grids, or else street grids. */
   gridWater = false;
+  /** Pattern of city block the block tool draws. */
+  blockPattern: BlockPattern = "perimeter";
   selection: Selection = null;
   /** Scale of the view: screen px per map px. Shapes scale; labels and icons do not. */
   zoom = 1;
@@ -428,7 +440,7 @@ export class Editor {
     // Zooming out, a shape is hidden once it shrinks below MIN_SHOWN_SIZE; one that small
     // at normal size shows until then.
     const shown = (size: number) => size * zoom >= Math.min(MIN_SHOWN_SIZE, size);
-    const areaShown = (a: Park | Sea | Building | Castle | Square | Basin | Island) => {
+    const areaShown = (a: Park | Sea | Building | Castle | Square | Basin | Island | Block) => {
       const outline = "corners" in a ? seaOutline(a)
         : "shape" in a ? shapeOutline(a.shape, a.points) : a.points;
       const [x1, y1, x2, y2] = boundingBox(outline);
@@ -452,6 +464,7 @@ export class Editor {
       && [f.from.water, f.to.water, ...f.via.map(([w]) => w)].every((w) => waters.has(w)));
     view.grids = map.grids.filter(kept("grid"));
     view.stations = map.stations.filter(kept("station")).filter(areaShown);
+    view.blocks = map.blocks.filter(kept("block")).filter(areaShown);
     if (!only) {
       view.openSea = map.openSea;
       view.border = map.border;
@@ -512,14 +525,14 @@ export class Editor {
    * railway station, or a building, castle, square, basin or island.
    */
   private get drawsBox(): boolean {
-    return this.shapeTool === "ring" || this.currentTool === "station"
+    return this.shapeTool === "ring" || this.currentTool === "station" || this.currentTool === "block"
       || (this.drawsShape && isBoxShape(this.shapeKind));
   }
 
-  /** Shape of what the tool draws: a ring is an ellipse, a railway station a rectangle. */
+  /** Shape of what the tool draws: a ring is an ellipse, a railway station or city block a rectangle. */
   private get drawnShape(): AnyShape {
     const tool = this.shapeTool;
-    return tool === "ring" ? "ellipse" : tool === "station" ? "rectangle" : this.shapeKind;
+    return tool === "ring" ? "ellipse" : tool === "station" || tool === "block" ? "rectangle" : this.shapeKind;
   }
 
   private get drawsCurvedPolygon(): boolean {
@@ -646,9 +659,9 @@ export class Editor {
       return;
     }
     const points = this.controlPoints(sel);
-    // A fringe has no centre: it moves with its shoreline. A grid has an anchor before it.
+    // A fringe has no centre: it moves with its shoreline. A grid or block has an anchor before it.
     const center = sel.kind === "fringe" ? -1 : points.length - 1;
-    const anchor = sel.kind === "grid" ? points.length - 2 : -1;
+    const anchor = sel.kind === "grid" || sel.kind === "block" ? points.length - 2 : -1;
     points.forEach(([x, y], i) => this.svg.append(svgEl(document, "circle", {
       class: i === center ? "handle center" : i === anchor ? "handle anchor" : "handle",
       "data-handle": String(i), cx: x, cy: y, r: HANDLE_RADIUS / this.zoom,
@@ -820,9 +833,10 @@ export class Editor {
   }
 
   /**
-   * Handle a click of the ring or railway network tool, the waterway tool
-   * drawing a ring, or the building, square or basin tool drawing a box
-   * shape: the first click places a corner, the second the opposite corner.
+   * Handle a click of the ring, railway network or city block tool, the
+   * waterway tool drawing a ring, or the building, square or basin tool
+   * drawing a box shape: the first click places a corner, the second the
+   * opposite corner.
    */
   boxClick(x: number, y: number): void {
     if (this.pending.length === 0) {
@@ -835,6 +849,10 @@ export class Editor {
     const corners = shapeBox(this.drawnShape, [sx, sy], [x, y]);
     if (this.currentTool === "station") {
       void this.addStation(corners);
+      return;
+    }
+    if (this.currentTool === "block") {
+      this.addBlock(corners);
       return;
     }
     if (this.shapeTool !== "ring") {
@@ -1183,16 +1201,48 @@ export class Editor {
   }
 
   /**
+   * Ctrl+drag of a vertex or control point of a free-form polygon (a park, a
+   * district, or a polygon or curved polygon building, castle, square, basin
+   * or island): a drag step that resizes it around its centre, keeping its
+   * shape. The dragged point follows the mouse along the line from the
+   * centre, and comes no nearer the centre than MIN_STREET_LENGTH. Not
+   * snapped to the coordinate grid. Null for other points and objects.
+   */
+  private moveScaled(ref: ObjectRef, index: number): Drag["move"] | null {
+    if (ref.kind !== "park" && ref.kind !== "district" && ref.kind !== "building"
+      && ref.kind !== "castle" && ref.kind !== "square" && ref.kind !== "basin" && ref.kind !== "island") {
+      return null;
+    }
+    const area = this.map.get(ref.kind, ref.id)!;
+    if (("shape" in area && isBoxShape(area.shape)) || index >= area.points.length) return null;
+    const start = area.points; // its points when the drag began
+    const [cx, cy] = areaCenter(area);
+    const [ux, uy] = [start[index][0] - cx, start[index][1] - cy];
+    const length = Math.hypot(ux, uy);
+    if (length < 1) return null; // no direction this near the centre
+    let want = start[index]; // where the mouse has taken the point
+    return (from, to) => {
+      const next: Point = [want[0] + to[0] - from[0], want[1] + to[1] - from[1]];
+      const scale = ((next[0] - cx) * ux + (next[1] - cy) * uy) / (length * length);
+      if (scale * length < MIN_STREET_LENGTH) return false;
+      const points = start.map(([x, y]): Point => [cx + (x - cx) * scale, cy + (y - cy) * scale]);
+      if (!this.setAreaPoints(ref, points)) return false;
+      want = next;
+      return true;
+    };
+  }
+
+  /**
    * The points of a shape drawn by its box, its 4 corners first: a ring, a
-   * railway station, a box-shaped building, castle, square, basin or island.
-   * Null for others.
+   * railway station, a city block, a box-shaped building, castle, square,
+   * basin or island. Null for others.
    */
   private boxOf(ref: ObjectRef): Point[] | null {
     if (ref.kind === "street") {
       const s = this.map.get("street", ref.id)!;
       return s.ring ? s.points : null;
     }
-    if (ref.kind === "station") return this.map.get("station", ref.id)!.points;
+    if (ref.kind === "station" || ref.kind === "block") return this.map.get(ref.kind, ref.id)!.points;
     if (ref.kind === "building" || ref.kind === "castle" || ref.kind === "square"
       || ref.kind === "basin" || ref.kind === "island") {
       const shaped = this.map.get(ref.kind, ref.id)!;
@@ -1356,7 +1406,8 @@ export class Editor {
    * drags a name to move it, drags an object of a group to move the group,
    * drags over empty canvas to select a group by a box; the right button drags
    * a control point to rotate. Ctrl+drag of a way's end or centre keeps it in
-   * line (see moveAlong), of a box corner keeps the box square (see moveSquare).
+   * line (see moveAlong), of a box corner keeps the box square (see moveSquare),
+   * of a free-form polygon's point resizes it around its centre (see moveScaled).
    */
   private onMouseDown(e: MouseEvent): void {
     if (this.currentTool !== "select") return;
@@ -1371,7 +1422,9 @@ export class Editor {
     const target = e.target instanceof Element ? e.target : null;
     if (handle) {
       const along = e.ctrlKey
-        ? this.moveAlong(handle.ref, handle.index) ?? this.moveSquare(handle.ref, handle.index) : null;
+        ? this.moveAlong(handle.ref, handle.index) ?? this.moveSquare(handle.ref, handle.index)
+          ?? this.moveScaled(handle.ref, handle.index)
+        : null;
       this.startDrag(e, along ?? this.snappedMove(handle.ref, handle.index));
       return;
     }
@@ -1471,7 +1524,8 @@ export class Editor {
    * last point moves the whole object; the others reshape it, or rotate it
    * around the last one. A fringe has only its ends, on its shoreline. A
    * street grid has its vertices, its anchor (see geometry.gridAnchor) and
-   * centre. A railway network has its station's corners, the points of its
+   * centre; a city block its box corners, anchor (see geometry.blockAnchor)
+   * and centre. A railway network has its station's corners, the points of its
    * railways but their ends attached to the station, and the station's centre.
    */
   controlPoints(ref: ObjectRef): Point[] {
@@ -1483,6 +1537,10 @@ export class Editor {
     if (ref.kind === "grid") {
       const g = this.map.get("grid", ref.id)!;
       return [...g.points, gridAnchor(g), polygonCenter(g.points)];
+    }
+    if (ref.kind === "block") {
+      const b = this.map.get("block", ref.id)!;
+      return [...b.points, blockAnchor(b), areaCenter(b)];
     }
     if (ref.kind === "fringe") {
       const f = this.map.get("fringe", ref.id)!;
@@ -1585,6 +1643,23 @@ export class Editor {
       const l = this.map.get("landmark", ref.id)!;
       l.x += dx;
       l.y += dy;
+    } else if (ref.kind === "block" && index === 4) {
+      // The anchor: a sparse block's buildings shift by it, in its own directions; others' stay.
+      const b = this.map.get("block", ref.id)!;
+      if (b.pattern !== "sparse") return false;
+      const { u, v, w, h } = blockFrame(b);
+      const shift: [number, number] = [b.shift[0] + ((dx * u[0] + dy * u[1]) * b.columns) / w,
+        b.shift[1] + ((dx * v[0] + dy * v[1]) * b.rows) / h];
+      if (!blockMoveAllowed(b, { ...b, shift })) return false; // they stop at the block's edge
+      if (this.clashTest([ref])([{ kind: "block", obj: { ...b, shift } }])) {
+        this.clashed = "block";
+        return false;
+      }
+      b.shift = shift;
+    } else if (ref.kind === "block" && !whole) {
+      const b = this.map.get("block", ref.id)!;
+      const corners = resizeBox(b.points, index, [dx, dy], MIN_STREET_LENGTH);
+      return corners !== null && this.setAreaPoints(ref, corners);
     } else {
       const area = this.map.get(ref.kind, ref.id)!;
       const corner = "shape" in area && isBoxShape(area.shape) && index < 4;
@@ -1594,19 +1669,32 @@ export class Editor {
           whole || i === index ? [x + dx, y + dy] : [x, y]);
       const points = moved && "shape" in area && !whole
         ? alignInnerCorners(area.shape, moved, index) : moved;
-      if (!points || !this.mayMove(ref, points)) return false;
-      const old = area.points;
-      area.points = points;
-      if (ref.kind === "district") this.moveSharedVertices(area as District, old);
+      return points !== null && this.setAreaPoints(ref, points);
     }
     this.changed();
     return true;
   }
 
   /**
+   * Give a park, district, building, castle, square, basin or island these
+   * points, unless refused (see mayMove). A district's shared vertices move
+   * in the districts sharing them.
+   */
+  private setAreaPoints(ref: ObjectRef, points: Point[]): boolean {
+    if (!this.mayMove(ref, points)) return false;
+    const area = this.map.get(ref.kind, ref.id) as Park;
+    const old = area.points;
+    area.points = points;
+    if (ref.kind === "district") this.moveSharedVertices(area as District, old);
+    this.changed();
+    return true;
+  }
+
+  /**
    * Unless the object is a building, castle, square, basin or island that
-   * would not fit its shape, or a building, castle, square or railway station
-   * that would overlap one it may not (see clashing), at these points.
+   * would not fit its shape, or a building, castle, square, railway station
+   * or city block that would overlap one it may not (see clashing), at these
+   * points.
    */
   private mayMove(ref: ObjectRef, points: Point[]): boolean {
     if (ref.kind === "basin" || ref.kind === "island") {
@@ -1614,7 +1702,7 @@ export class Editor {
     }
     if (!isShaped(ref.kind)) return true;
     const { kind, obj } = this.shapedRef({ kind: ref.kind, id: ref.id });
-    if (!shapeFits(obj.shape, points)) return false;
+    if ("shape" in obj && !shapeFits(obj.shape, points)) return false;
     const clash = this.clashTest([ref])([{ kind, obj: { ...obj, points } }]);
     if (clash) this.clashed = clash;
     return clash === null;
@@ -1728,6 +1816,19 @@ export class Editor {
     } else if (ref.kind === "street") {
       const s = this.map.get("street", ref.id)!;
       s.points = s.points.map(turn);
+    } else if (ref.kind === "block" && index === 4) {
+      // The anchor turns the buildings: along the outline, or each round its centre.
+      const b = this.map.get("block", ref.id)!;
+      const values: Partial<Block> = b.pattern === "sparse" ? { angle: b.angle + (angle * 180) / Math.PI }
+        : { shift: [b.shift[0] + angle / (2 * Math.PI), b.shift[1]] };
+      // Directions where the buildings would not keep off the courtyard's corners, or would go out
+      // of the block, are skipped.
+      if (!blockMoveAllowed(b, { ...b, ...values })) return false;
+      if (this.clashTest([ref])([{ kind: "block", obj: { ...b, ...values } }])) {
+        this.clashed = "block";
+        return false;
+      }
+      Object.assign(b, values);
     } else if (ref.kind === "station") {
       const s = this.map.get("station", ref.id)!;
       if (!this.mayMove(ref, s.points.map(turn))) return false;
@@ -1907,6 +2008,7 @@ export class Editor {
   private objectMenu(ref: ObjectRef, at: Point, label?: number): MenuItem[] {
     const obj = this.map.get(ref.kind, ref.id)!;
     if (ref.kind === "grid") return this.gridMenu(obj as Grid);
+    if (ref.kind === "block") return this.blockMenu(obj as Block);
     const items = this.objectItems(ref);
     if (!("name" in obj) || ("type" in obj && obj.type === "railway")) return items;
     if (!obj.name) return [{ label: "Add label", action: () => this.editName(ref, at) }, ...items];
@@ -2083,6 +2185,97 @@ export class Editor {
     this.saveUndo();
     this.map.deleteGrid(g.id, true);
     this.selection = null;
+    this.changed();
+  }
+
+  // ---------- city blocks ----------
+
+  /** Add a city block of the box corners, of the current pattern; refused if its buildings would overlap others. */
+  private addBlock(corners: Point[]): void {
+    const block = { ...new CityMap().addBlock(this.blockPattern, corners), id: 0 };
+    if (this.clashTest()([{ kind: "block", obj: block }])) {
+      window.alert(CLASH_MESSAGES.block);
+      return;
+    }
+    this.saveUndo();
+    this.map.addBlock(this.blockPattern, corners).seed = block.seed;
+    this.pending = [];
+    this.changed();
+  }
+
+  /**
+   * A city block's menu: Chamfered, Randomness, then by pattern: perimeter,
+   * the number and depth of its buildings; open, these, their spacing and
+   * Corners; sparse, its numbers of rows and columns and the spacing. Then
+   * Separate, which leaves its buildings as buildings of their own.
+   */
+  private blockMenu(b: Block): MenuItem[] {
+    const ask = (label: string, key: "count" | "rows" | "columns" | "depth" | "spacing" | "randomness",
+      min: number, max: number): MenuItem => ({
+      label: `${label}…`, action: () => this.askBlockNumber(b, label, key, min, max),
+    });
+    const toggle = (label: string, key: "chamfered" | "cornerBuildings"): MenuItem => ({
+      label, checked: b[key], action: () => this.setBlock(b, { [key]: !b[key] }),
+    });
+    const count = ask("Number of buildings", "count", 1, MAX_BLOCK_COUNT);
+    const depth = ask("Depth", "depth", 0, 100);
+    const spacing = ask("Spacing", "spacing", 0, 100);
+    const pattern = b.pattern === "perimeter" ? [count, depth]
+      : b.pattern === "open" ? [count, depth, spacing, toggle("Corners", "cornerBuildings")]
+        : [ask("Number of rows", "rows", 1, MAX_BLOCK_COUNT),
+          ask("Number of columns", "columns", 1, MAX_BLOCK_COUNT), spacing];
+    return [
+      toggle("Chamfered", "chamfered"),
+      ask("Randomness", "randomness", 0, 100),
+      ...pattern,
+      { label: "Separate", action: () => this.separateBlock(b) },
+      { label: "Delete city block", action: () => this.deleteSelected() },
+    ];
+  }
+
+  /** Ask a whole number from min to max for the block and set it (see setBlock). */
+  private askBlockNumber(
+    b: Block, label: string, key: "count" | "rows" | "columns" | "depth" | "spacing" | "randomness",
+    min: number, max: number,
+  ): void {
+    const answer = window.prompt(`${label} (${min} to ${max}):`, String(b[key]));
+    if (answer === null) return;
+    const n = Number(answer);
+    if (!Number.isInteger(n) || n < min || n > max) {
+      window.alert(`${label} must be a whole number from ${min} to ${max}.`);
+      return;
+    }
+    this.setBlock(b, { [key]: n });
+  }
+
+  /** Change the block's values; refused, with a message, if its buildings would then overlap others. */
+  setBlock(b: Block, values: Partial<Block>): void {
+    const changed = { ...b, ...values };
+    if (JSON.stringify(changed) === JSON.stringify(b)) return;
+    if (this.clashTest([{ kind: "block", id: b.id }])([{ kind: "block", obj: changed }])) {
+      window.alert(CLASH_MESSAGES.block);
+      return;
+    }
+    this.saveUndo();
+    Object.assign(b, values);
+    this.changed();
+  }
+
+  /**
+   * Remove the block, leaving its buildings as polygon buildings of their own
+   * (a ring cut open where it starts), and select them as a group.
+   */
+  separateBlock(b: Block): void {
+    this.saveUndo();
+    const refs = blockBuildings(b).map((bb): ObjectRef => {
+      const points = bb.hole ? [...bb.outline, bb.outline[0], bb.hole[0], ...bb.hole.slice(1).reverse(), bb.hole[0]]
+        : bb.outline;
+      const building = this.map.addBuilding("polygon", points);
+      building.name = "";
+      return { kind: "building", id: building.id };
+    });
+    this.map.delete({ kind: "block", id: b.id });
+    this.selection = refs.length > 0 ? { kind: "group", refs } : null;
     this.changed();
   }
 

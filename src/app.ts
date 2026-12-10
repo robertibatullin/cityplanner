@@ -4,7 +4,7 @@ import { type MenuItem, showContextMenu } from "./contextMenu";
 import { Editor, MAX_STATION_RAILWAYS, type Tool, type WaterwayShape } from "./editor";
 import { canChooseSaveTarget, chooseSaveTarget, downloadFile, openFile, writeFile } from "./files";
 import {
-  type AnyShape, BASIN_SHAPES, BUILDING_SHAPES, CASTLE_SHAPES, CASTLE_TOWERS, type CastleTowers, CityMap,
+  type AnyShape, BASIN_SHAPES, BLOCK_PATTERNS, BUILDING_SHAPES, CASTLE_SHAPES, CASTLE_TOWERS, type CastleTowers, CityMap,
   type FringeType, type GridType, ICONLESS_KINDS, type IconlessKind, isIconless, LANDMARK_KINDS, SHAPE_KINDS, SHAPE_NAMES,
   type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
 } from "./model";
@@ -40,7 +40,9 @@ const BOTH_SIDES = "From both sides";
 const LABEL_NAMES: Record<IconlessKind, string> = { Area: "Area name", Label: "Label" };
 
 /** Names of what stands at a castle's corners, in the castle tool's choices. */
-const TOWER_NAMES: Record<CastleTowers, string> = { bastion: "bastions", round: "round towers" };
+const TOWER_NAMES: Record<CastleTowers, string> = {
+  plain: "Plain corners", bastion: "Bastions", round: "Round towers",
+};
 
 /**
  * Map colors set in Edit > Colors, in dialog order: by group, groups and
@@ -380,6 +382,10 @@ export class App {
         submenu: this.castleItems(),
       },
       {
+        label: "City block", checked: ed.tool === "block",
+        submenu: this.blockItems(),
+      },
+      {
         label: "Square", shortcut: "Q", checked: ed.tool === "square",
         submenu: this.shapeItems("square"),
       },
@@ -434,18 +440,38 @@ export class App {
     })));
   }
 
-  /** Choices of the castle tool: a rectangle or polygon, with bastions or round towers. */
+  /**
+   * Choices of the castle tool: a rectangle or polygon, each with a submenu
+   * of corners: plain, bastions or round towers.
+   */
   private castleItems(): MenuItem[] {
     const ed = this.editor;
-    return byLabel(CASTLE_SHAPES.flatMap((shape) => CASTLE_TOWERS.map((towers): MenuItem => ({
-      label: `${SHAPE_NAMES[shape]}, ${TOWER_NAMES[towers]}`,
-      checked: ed.tool === "castle" && ed.shapeKind === shape && ed.castleTowers === towers,
+    return byLabel(CASTLE_SHAPES.map((shape): MenuItem => ({
+      label: SHAPE_NAMES[shape],
+      checked: ed.tool === "castle" && ed.shapeKind === shape,
+      submenu: CASTLE_TOWERS.map((towers): MenuItem => ({
+        label: TOWER_NAMES[towers],
+        checked: ed.tool === "castle" && ed.shapeKind === shape && ed.castleTowers === towers,
+        action: () => {
+          ed.shapeKind = shape;
+          ed.castleTowers = towers;
+          ed.tool = "castle";
+        },
+      })),
+    })));
+  }
+
+  /** Choices of the city block tool: one per pattern. */
+  private blockItems(): MenuItem[] {
+    const ed = this.editor;
+    return BLOCK_PATTERNS.map((pattern) => ({
+      label: capitalized(pattern),
+      checked: ed.tool === "block" && ed.blockPattern === pattern,
       action: () => {
-        ed.shapeKind = shape;
-        ed.castleTowers = towers;
-        ed.tool = "castle";
+        ed.blockPattern = pattern;
+        ed.tool = "block";
       },
-    }))));
+    }));
   }
 
   /** Choices of the waterway tool: the shapes of streets. */
@@ -525,6 +551,10 @@ export class App {
       case "station":
         return drawing ? "Railway station: click opposite corner" + cancel
           : "Railway station: click a corner";
+      case "block": {
+        const what = `City block (${ed.blockPattern})`;
+        return drawing ? `${what}: click opposite corner` + cancel : `${what}: click a corner`;
+      }
       case "polyline":
       case "curve":
       case "railway": {
@@ -553,7 +583,7 @@ export class App {
         const name = {
           building: "Building", castle: "Castle", square: "Square", basin: "Basin", island: "Island",
         }[tool];
-        const towers = tool === "castle" ? `, ${TOWER_NAMES[ed.castleTowers]}` : "";
+        const towers = tool === "castle" ? `, ${TOWER_NAMES[ed.castleTowers].toLowerCase()}` : "";
         const what = `${name} (${SHAPE_NAMES[ed.shapeKind]}${towers})`;
         if (ed.shapeKind !== "polygon" && ed.shapeKind !== "curved") {
           return drawing ? `${what}: click opposite corner` + cancel : `${what}: click a corner`;

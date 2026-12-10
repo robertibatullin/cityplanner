@@ -68,7 +68,8 @@ body {
 .workspace polygon.basin.selected,
 .workspace polygon.sea.selected,
 .workspace polygon.island.selected,
-.workspace polygon.grid.selected {
+.workspace polygon.grid.selected,
+.workspace polygon.block.selected {
   stroke: #1a5fb4;
   stroke-width: 3px;
   stroke-dasharray: 6 3;
@@ -93,7 +94,7 @@ body {
   fill: #1a5fb4;
 }
 
-/* A street grid's anchor: moves and rotates its streets. */
+/* A street grid's or city block's anchor: moves and rotates its streets or buildings. */
 .workspace .handle.anchor {
   fill: #f6d32d;
 }

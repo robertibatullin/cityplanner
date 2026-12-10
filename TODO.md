@@ -4,20 +4,36 @@
 
 # TODOs
 
-## Bounding box resizing
+## Castle
 
-Currently, box-bounded objects are resized from center which is not convenient (buildings are usualy aligned with streets sidewise, not centerwise). Change this behavior: on box corner drag, 2 opposite edges remain fixed.
+Refine castle menu. The first menu level has options Rectangle and Polygon. Then, the second level has Plain corners (new), Bastions and Rounded towers. A "plain corners" (or name it better) castle is a simple rectangle or polygon without protrusions.
 
-On Ctrl-drag corners, the bounding box is forced to be square (so e.g. the ellipse remains a circle).
+## Polygon resize
 
-## Merger of streets/waterways
+On Ctrl+drag of free-form polygon corners or control points, it should resize from the center, keeping its shape.
 
-Currently, when 2 streets/waterways are merged to a commom endpoint, one of them slightly rotates. This is not convenient because I want streets to be aligned in direction. Don't rotate them; either keep fixed or shift without rotation.
+## New object: City block
 
-## New building shapes
+A city block is a rectangle filled with buildings. It comes in several patterns described below. Context menu options common for all varietes are: Chamfered (flag), Randomness (0 to 100), Separate (as for Street grid: splits the object into separate building objects). If "Chamfered" is true, then corners of the original rectangle are cut out, so that buildings fill an octagon.
 
-Add 3 new building (only) shapes: L-shape, T-shape and H-shape. All are drawn from bounding box. L-shape and T-shape have one more additional handle: an internal corner (T-shape is always symmetrical and one internal corner control both). For H-shape, 2 internal corners are needed beacuse such buildings are not always vertically symmetrical (can be e.g. like |_| figure).
+Specific patterns are:
 
-## Border and title
+* Perimeter. Buildings are densely packed along the perimeter, leaving an inner courtyard. Corner buildings are L-shape and non-corner ones are rectangular. With randomness=0, all buildings have the same width and depth. With randomness=100, both width and depth vary by 100% (the largest building possible is 2x as wide and deep as the smallest one). Context menu option specific for this pattern: Number of buildings (1 to 25), Depth (0-100 relative to the block's smaller dimension: if 0, buildings are zero depth; if 1, there is no courtyard). If randomness is >0, the depth varies around the set value.
 
-Add new Draw objects: Border and Title. They overlay everything else. For Border, the only setting is width. For Title, the editable settingss are vertical placement (top or bottom), horizontal placement (left, center or right), border flag (enclosed or not), font size (scaled with zoom, unlike labels) and font color.
+![](./temp/blocks.jpeg)
+
+* Open. Buildings are aligned to the polygon's perimeter but with free space between each other. Context menu options specific for this pattern: Number of buildings (1 to 25), Depth, Spacing (0-100, relative to a building width), Corners (flag).
+
+* Sparse. Rectangular buildings are placed at the nodes of the rectangular grid. Context menu options specific for this pattern: Number of rows (1 to 25), Number of columns (1 to 25), Spacing (relative to the grid cell dimensions; if 0, buildings are densely packed; if 100, all buildings are zero points). With randomness > 0, buildings are shifted from the grid nodes and their sizes vary.
+
+Controls:
+
+* Central point. Left drag: move the block as a whole.
+
+* Corners. Left drag: resize the block as a whole, scaling all buildings proportionally. Right drag: rotate the block as a whole. Ctrl+left drag: resize the block, keeping it a square (equal sizes).
+
+* Anchor (as for street grid).
+
+    * Perimeter and Open. Left drag, Ctrl+left drag: do nothing. Right drag: "rotate" buildings inside the fixed block by shifting their positions along the perimeter
+
+    * Sparse. Left drag: shift all buildings at once inside the block. Ctrl+left drag: the same. Right drag: rotate all buildings at one inside the block, so that their centers stay fixed but orientation changes.

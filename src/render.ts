@@ -6,7 +6,7 @@
  * (each island with the parks on it again, cut to it), castles, fringes
  * (quays and beaches), street and square fills (with squares' lawns), street
  * and square side lines, shorelines, railways, tunnels, buildings (and
- * railway stations), landmarks,
+ * railway stations and city blocks), landmarks,
  * districts (see-through fills), labels, street grids (not drawn: their
  * streets are drawn as streets), the border, the title. Streets and squares are split into fills and
  * side lines so that no fill covers another street's side lines. Pedestrian
@@ -42,14 +42,16 @@
  * <g class="landmark">, <polygon class="park">, <polygon class="district">,
  * <polygon class="building">, <polygon class="castle">, <polygon class="square">,
  * <polygon class="basin">, <polygon class="sea">, <polygon class="island">, <g class="fringe">,
- * <polygon class="grid">, <polygon class="station">, <path class="border">, <g class="title">.
+ * <polygon class="grid">, <polygon class="station">, <polygon class="block">, <path class="border">,
+ * <g class="title">.
  * Every shape and label of an object carries data-<kind> with the object's
  * id; the main shape comes first. The map style is kept in data-* attributes
  * of the root <svg>.
  */
 
 import {
-  areaCenter, type Band, bandOutline, bandPieces, boundingBox, boxesOverlap, castleParts,
+  areaCenter, type Band, bandOutline, bandPieces, blockBuildings, blockOutline, boundingBox, boxesOverlap,
+  castleParts,
   castleWalls, convexPieces, type CurvedLabelPlacement,
   curvedLabelPlacement, findJunctions, fringeLabelLine, type Junction, fringeLayout, isStraight, junctionAreas,
   lawnOutline, type LineLayer, offsetPolyline, partsByLayer, type QuayPieces, wetPairs,
@@ -60,7 +62,7 @@ import {
   declutterLabels, type LabelArea, labelBox, labelLength, MIN_LABEL_SIZE, pathLabelBoxes,
 } from "./labels";
 import {
-  type AnyShape, type Basin, type Border, type Building, type Castle, type CityMap, type Title, type District, type Fringe, type Grid,
+  type AnyShape, type Basin, type Block, type Border, type Building, type Castle, type CityMap, type Title, type District, type Fringe, type Grid,
   type Island, isIconless, isIsland, isSquare,
   isWater, type Landmark, type LandmarkKind, pairKey, type Park, type Road, roadKind, type Sea,
   type Shore, type ShoreEnd, type Square, type SquareType, type Station, type Street, type UpperOf,
@@ -131,7 +133,7 @@ export function styleAttr(key: keyof MapStyle): string {
  */
 const LABEL_RANKS = {
   district: 5, area: 4.5, water: 4, island: 4, park: 3, street: 2, square: 1, castle: 1, building: 0, station: 0,
-  landmark: 0,
+  block: 0, landmark: 0,
 };
 
 /** What the map's picture is laid out by, and the editor works with: computed once per drawing. */
@@ -269,6 +271,10 @@ export function renderMap(
   for (const s of map.stations) {
     buildings.append(renderStation(doc, s, st));
     if (s.name) addAreaLabel("station", s, st.labelColor);
+  }
+  for (const b of map.blocks) {
+    buildings.append(...renderBlock(doc, b, st));
+    if (b.name) addAreaLabel("block", b, st.labelColor);
   }
   for (const q of map.squares.filter((o) => o.name)) addAreaLabel("square", q, st.labelColor);
   for (const c of map.castles) {
@@ -839,6 +845,32 @@ function renderStation(doc: Document, s: Station, st: MapStyle): SVGPolygonEleme
     fill: st.buildingFill, stroke: st.streetStroke,
     "stroke-width": STREET_STROKE_WIDTH, "stroke-linejoin": "round",
   });
+}
+
+/**
+ * A city block: its main shape, its outline, not drawn, holding its values
+ * (data-points its box corners); then its buildings (see
+ * geometry.blockBuildings), drawn as buildings, a ring with its hole.
+ */
+function renderBlock(doc: Document, b: Block, st: MapStyle): SVGElement[] {
+  const id = String(b.id);
+  const main = svgEl(doc, "polygon", {
+    ...areaAttrs("block", b),
+    "data-pattern": b.pattern,
+    "data-chamfered": String(b.chamfered),
+    "data-randomness": b.randomness, "data-seed": String(b.seed),
+    "data-count": b.count, "data-depth": b.depth, "data-spacing": b.spacing,
+    "data-corner-buildings": String(b.cornerBuildings), "data-rows": b.rows, "data-columns": b.columns,
+    "data-shift": `${fmt(b.shift[0])} ${fmt(b.shift[1])}`, "data-angle": b.angle,
+    "data-points": pointsAttr(b.points),
+    points: pointsAttr(blockOutline(b)), fill: "none", stroke: "none",
+  });
+  const ring = (points: Point[]) => `M${points.map(([x, y]) => `${fmt(x)} ${fmt(y)}`).join("L")}Z`;
+  return [main, ...blockBuildings(b).map((bb) => svgEl(doc, "path", {
+    "data-block": id, d: ring(bb.outline) + (bb.hole ? ring(bb.hole) : ""), "fill-rule": "evenodd",
+    fill: st.buildingFill, stroke: st.streetStroke,
+    "stroke-width": STREET_STROKE_WIDTH, "stroke-linejoin": "round",
+  }))];
 }
 
 /**

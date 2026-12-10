@@ -159,17 +159,18 @@ export const CASTLE_SHAPES = ["rectangle", "polygon"] as const;
 export type CastleShape = (typeof CASTLE_SHAPES)[number];
 
 /**
- * What stands at a castle's corners: bastions, made part of its polygon when
- * it is drawn (see geometry.bastionOutline), so reshaped by hand vertex by
- * vertex; or round towers, drawn at its corners as it changes (see
- * geometry.castleParts).
+ * What stands at a castle's corners: nothing (plain corners); bastions, made
+ * part of its polygon when it is drawn (see geometry.bastionOutline), so
+ * reshaped by hand vertex by vertex; or round towers, drawn at its corners as
+ * it changes (see geometry.castleParts).
  */
-export const CASTLE_TOWERS = ["bastion", "round"] as const;
+export const CASTLE_TOWERS = ["plain", "bastion", "round"] as const;
 export type CastleTowers = (typeof CASTLE_TOWERS)[number];
 
 /**
- * A castle: a walled polygon with a bastion or round tower at each corner.
- * A bastion castle is a polygon. Castles may not overlap one another.
+ * A castle: a walled polygon with plain corners, or a bastion or round tower
+ * at each corner. A bastion castle is a polygon. Castles may not overlap one
+ * another.
  */
 export interface Castle extends Park {
   shape: CastleShape;
@@ -347,6 +348,69 @@ export interface Station extends Park {
   railways: number[];
 }
 
+/**
+ * Patterns of a city block's buildings: perimeter, packed along its outline
+ * round a courtyard; open, along its outline with space between them;
+ * sparse, at the nodes of a grid of rows and columns.
+ */
+export const BLOCK_PATTERNS = ["perimeter", "open", "sparse"] as const;
+export type BlockPattern = (typeof BLOCK_PATTERNS)[number];
+
+/**
+ * A city block: a rectangle by its box corners TL, TR, BR, BL (or the
+ * octagon cut from it, if chamfered) filled with buildings of a pattern (see
+ * geometry.blockBuildings). The buildings are not objects of the map: the
+ * block draws them, anew whenever it changes, and is selected, moved and
+ * overlaps as one. Nameless when drawn.
+ */
+export interface Block extends Park {
+  pattern: BlockPattern;
+  /** The rectangle's corners are cut off: its buildings fill an octagon. */
+  chamfered: boolean;
+  /** 0 to 100: how much the buildings' sizes and places vary at random. */
+  randomness: number;
+  /** Seed of the random variation, so it stays the same. */
+  seed: number;
+  /** Perimeter and open: number of buildings, corner buildings included. */
+  count: number;
+  /**
+   * Perimeter and open: 0 to 100, depth of the buildings, in % of half the
+   * block's smaller side (100: no courtyard is left).
+   */
+  depth: number;
+  /**
+   * Open: 0 to 100, the space between buildings, in % of a building's width;
+   * sparse: 0 to 100, in % of a grid cell (100: the buildings shrink to points).
+   */
+  spacing: number;
+  /** Open: buildings stand at the corners, bent round them. */
+  cornerBuildings: boolean;
+  /** Sparse: numbers of rows and columns of the grid. */
+  rows: number;
+  columns: number;
+  /**
+   * Perimeter and open: how far the buildings are shifted round the block,
+   * as a fraction of the courtyard's outline (see geometry.blockBuildings); sparse: how far right and down (in the
+   * block's own directions), as fractions of a grid cell.
+   */
+  shift: [number, number];
+  /** Sparse: the buildings' turn around their centres, degrees clockwise on screen. */
+  angle: number;
+}
+
+/** Most buildings, rows or columns of a city block. */
+export const MAX_BLOCK_COUNT = 25;
+
+/** Number of buildings, depth and spacing of a new city block, per pattern. */
+export const BLOCK_DEFAULTS: Record<BlockPattern, Pick<Block, "count" | "depth" | "spacing">> = {
+  perimeter: { count: 8, depth: 50, spacing: 0 },
+  open: { count: 8, depth: 50, spacing: 50 },
+  sparse: { count: 8, depth: 50, spacing: 40 },
+};
+
+/** Numbers of rows and columns of a new sparse city block. */
+export const BLOCK_GRID: [number, number] = [3, 4];
+
 /** Numbers of streets of a new grid; for an irregular one, block size and dead end fraction. */
 export const GRID_COUNTS: Record<GridType, [number, number]> = {
   rectangular: [1, 1], radial: [3, 1], irregular: [80, 20], braided: [3, 4],
@@ -431,12 +495,13 @@ export interface MapObjects {
   fringe: Fringe;
   grid: Grid;
   station: Station;
+  block: Block;
 }
 
 export type ObjectKind = keyof MapObjects;
 export const OBJECT_KINDS: ObjectKind[] = [
   "street", "landmark", "park", "district", "building", "castle", "square", "basin", "sea", "island",
-  "fringe", "grid", "station",
+  "fringe", "grid", "station", "block",
 ];
 
 /** Kinds sharing the id numbering of streets (see CityMap.nextStreetId). */
@@ -654,6 +719,7 @@ export class CityMap {
   fringes: Fringe[] = [];
   grids: Grid[] = [];
   stations: Station[] = [];
+  blocks: Block[] = [];
   /**
    * On a map of sea background, the water filling the canvas, under all
    * else: a sea of id 0 with no shoreline (see Sea), not an object of the
@@ -692,6 +758,7 @@ export class CityMap {
     copy.fringes = structuredClone(this.fringes);
     copy.grids = structuredClone(this.grids);
     copy.stations = structuredClone(this.stations);
+    copy.blocks = structuredClone(this.blocks);
     copy.openSea = structuredClone(this.openSea);
     copy.border = structuredClone(this.border);
     copy.title = structuredClone(this.title);
@@ -703,6 +770,7 @@ export class CityMap {
       street: this.streets, landmark: this.landmarks, park: this.parks, district: this.districts,
       building: this.buildings, castle: this.castles, square: this.squares, basin: this.basins, sea: this.seas,
       island: this.islands, fringe: this.fringes, grid: this.grids, station: this.stations,
+      block: this.blocks,
     };
     return lists[kind];
   }
@@ -962,6 +1030,20 @@ export class CityMap {
     return station;
   }
 
+  /**
+   * A nameless city block of the pattern and box corners (see Block), of the
+   * pattern's default numbers (see BLOCK_DEFAULTS, BLOCK_GRID).
+   */
+  addBlock(pattern: BlockPattern, points: Point[]): Block {
+    const block: Block = {
+      id: nextId(this.blocks), name: "", points, labelDx: 0, labelDy: 0, pattern, chamfered: false,
+      randomness: 0, seed: Math.floor(Math.random() * 2 ** 32), ...BLOCK_DEFAULTS[pattern],
+      cornerBuildings: true, rows: BLOCK_GRID[0], columns: BLOCK_GRID[1], shift: [0, 0], angle: 0,
+    };
+    this.blocks.push(block);
+    return block;
+  }
+
   /** The station whose network the railway of the id is of, if any. */
   stationOf(id: number): Station | undefined {
     return this.stations.find((s) => s.railways.includes(id));
@@ -976,9 +1058,11 @@ export class CityMap {
       this.stations = this.stations.filter((s) => s !== station);
       station?.railways.forEach((r) => this.deleteStreet(r));
     }
-    else if (kind === "landmark") this.landmarks = this.landmarks.filter((l) => l.id !== id);    else if (kind === "park") this.parks = this.parks.filter((p) => p.id !== id);
+    else if (kind === "landmark") this.landmarks = this.landmarks.filter((l) => l.id !== id);
+    else if (kind === "park") this.parks = this.parks.filter((p) => p.id !== id);
     else if (kind === "building") this.buildings = this.buildings.filter((b) => b.id !== id);
     else if (kind === "castle") this.castles = this.castles.filter((c) => c.id !== id);
+    else if (kind === "block") this.blocks = this.blocks.filter((b) => b.id !== id);
     else this.districts = this.districts.filter((d) => d.id !== id);
   }
 

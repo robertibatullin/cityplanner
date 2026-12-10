@@ -75,10 +75,20 @@ describe("SVG file format", () => {
     expect(loaded.seas).toEqual(m.seas);
   });
 
+  it("round-trips city blocks", () => {
+    const m = new CityMap();
+    const b = m.addBlock("sparse", [[0, 0], [200, 0], [200, 100], [0, 100]]);
+    Object.assign(b, { chamfered: true, randomness: 30, shift: [0.25, -1.5], angle: 30, rows: 2, name: "Old town" });
+    m.addBlock("open", [[300, 0], [500, 0], [500, 100], [300, 100]]).cornerBuildings = false;
+    const loaded = parseMap(serializeMap(m));
+    expect(loaded.blocks).toEqual(m.blocks);
+  });
+
   it("round-trips castles and squares' lawns", () => {
     const m = new CityMap();
     m.addCastle("rectangle", "round", [[0, 0], [120, 0], [120, 60], [0, 60]]);
     m.addCastle("polygon", "bastion", [[300, 0], [400, 0], [410, 20], [350, 90]]);
+    m.addCastle("rectangle", "plain", [[0, 200], [120, 200], [120, 260], [0, 260]]);
     m.addSquare("rectangle", [[500, 0], [600, 0], [600, 100], [500, 100]]).lawn = true;
     m.addSquare("ellipse", [[500, 200], [600, 200], [600, 300], [500, 300]]);
     const loaded = parseMap(serializeMap(m));

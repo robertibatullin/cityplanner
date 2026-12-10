@@ -1091,6 +1091,31 @@ describe("Coordinate grid", () => {
     mouse("mouseup", 180, 150, {}, document.body);
   });
 
+  it("resizes a free-form polygon around its centre on Ctrl+drag of a vertex, keeping its shape", () => {
+    editor.map.addPark([[100, 100], [200, 100], [200, 200], [100, 200]]); // centre (150, 150)
+    editor.tool = "select";
+    editor.select({ kind: "park", id: 1 });
+    const handle = (i: number) => host.querySelector(`circle.handle[data-handle="${i}"]`)!;
+    // To (250, 230): along the diagonal through the vertex, 1.8 times as far from the centre.
+    mouse("mousedown", 200, 200, { ctrlKey: true }, handle(2));
+    mouse("mousemove", 250, 230, {}, document.body);
+    expect(editor.map.parks[0].points).toEqual([[60, 60], [240, 60], [240, 240], [60, 240]]);
+    // Past the centre: refused.
+    mouse("mousemove", 140, 140, {}, document.body);
+    expect(editor.map.parks[0].points).toEqual([[60, 60], [240, 60], [240, 240], [60, 240]]);
+    mouse("mouseup", 140, 140, {}, document.body);
+    // A polygon building too, of any shape.
+    editor.map.addBuilding("polygon", [[400, 100], [500, 100], [450, 200]]);
+    editor.select({ kind: "building", id: 1 });
+    const [cx, cy] = editor.controlPoints({ kind: "building", id: 1 })[3];
+    mouse("mousedown", 450, 200, { ctrlKey: true }, handle(2));
+    mouse("mousemove", 450, 200 + (200 - cy), {}, document.body); // twice as far from the centre
+    const scaled = editor.map.buildings[0].points.map(([x, y]) => [x - cx, y - cy]);
+    expect(scaled[0][0]).toBeCloseTo(2 * (400 - cx));
+    expect(scaled[0][1]).toBeCloseTo(2 * (100 - cy));
+    mouse("mouseup", 450, 400 - cy, {}, document.body);
+  });
+
   it("moves the pointed control point a grid cell by the arrow keys, else by 1 px", () => {
     editor.map.addStreet([[100, 100], [310, 100]]);
     editor.tool = "select";
@@ -1587,6 +1612,15 @@ describe("Castle", () => {
     expect(editor.moveControlPoint({ kind: "castle", id: 1 }, 0, [-7.5, -7.5], [-20, -20]))
       .toBe(true);
     expect(castle.points[0]).toEqual([-20, -20]);
+    expect(host.querySelectorAll('g.castles polygon[data-castle="1"]')).toHaveLength(1);
+  });
+
+  it("with plain corners stays a rectangle, with nothing at its corners", () => {
+    editor.castleTowers = "plain";
+    drawCastle(0, 0);
+    expect(editor.map.castles[0]).toMatchObject({
+      shape: "rectangle", towers: "plain", points: [[0, 0], [120, 0], [120, 60], [0, 60]],
+    });
     expect(host.querySelectorAll('g.castles polygon[data-castle="1"]')).toHaveLength(1);
   });
 
@@ -2751,5 +2785,127 @@ describe("Border and title", () => {
     editor.map.title = { ...DEFAULT_TITLE, fontSize: 30 };
     editor.zoomBy(2);
     expect(host.querySelector("g.title text")!.getAttribute("font-size")).toBe("30");
+  });
+});
+
+describe("City block", () => {
+  const ref = { kind: "block", id: 1 } as const;
+  function drawBlock(pattern: "perimeter" | "open" | "sparse", x = 0, y = 0): void {
+    editor.blockPattern = pattern;
+    editor.tool = "block";
+    editor.boxClick(x, y);
+    editor.boxClick(x + 200, y + 100);
+    editor.tool = "select";
+  }
+  const buildings = () => host.querySelectorAll('g.buildings path[data-block="1"]');
+
+  it("is drawn by its corners as buildings, and selected by any of them", () => {
+    drawBlock("perimeter");
+    expect(editor.map.blocks[0]).toMatchObject({
+      pattern: "perimeter", name: "", points: [[0, 0], [200, 0], [200, 100], [0, 100]],
+    });
+    expect(buildings()).toHaveLength(8);
+    expect(editor.objectAt(buildings()[3])).toEqual(ref);
+    editor.select(ref);
+    // Its corners, anchor and centre.
+    expect(host.querySelectorAll("circle.handle")).toHaveLength(6);
+    expect(host.querySelector("circle.handle.anchor")).not.toBeNull();
+    expect(host.querySelector("polygon.block")!.classList.contains("selected")).toBe(true);
+  });
+
+  it("may not have its buildings overlap a building", () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    editor.map.addBuilding("rectangle", [[10, 10], [30, 10], [30, 30], [10, 30]]);
+    drawBlock("perimeter");
+    expect(editor.map.blocks).toHaveLength(0);
+    expect(alert).toHaveBeenCalledWith(CLASH_MESSAGES.block);
+    editor.cancel();
+    // In its courtyard it fits; moved onto the building, refused.
+    editor.map.buildings[0].points = [[90, 45], [110, 45], [110, 55], [90, 55]];
+    drawBlock("perimeter");
+    expect(editor.map.blocks).toHaveLength(1);
+    expect(editor.moveControlPoint(ref, 5, [100, 50], [100, 80])).toBe(false);
+    expect(editor.moveControlPoint(ref, 5, [100, 50], [300, 300])).toBe(true);
+  });
+
+  it("resizes by a corner, rotates by a corner, and turns its buildings by the anchor", () => {
+    drawBlock("perimeter");
+    expect(editor.moveControlPoint(ref, 2, [200, 100], [300, 200])).toBe(true);
+    expect(editor.map.blocks[0].points).toEqual([[0, 0], [300, 0], [300, 200], [0, 200]]);
+    // The anchor does not move by a left drag; right-dragged, it shifts the buildings round.
+    expect(editor.moveControlPoint(ref, 4, [150, 25], [160, 25])).toBe(false);
+    expect(editor.rotateControlPoint(ref, 4, [150, 0], [200, 100])).toBe(true); // a quarter turn
+    expect(editor.map.blocks[0].shift[0]).toBeCloseTo(0.25);
+    expect(editor.map.blocks[0].points[0]).toEqual([0, 0]);
+    // A corner turns the whole block.
+    expect(editor.rotateControlPoint(ref, 0, [0, 0], [300, 0])).toBe(true);
+    expect(editor.map.blocks[0].points[0][0]).toBeCloseTo(300);
+  });
+
+  it("open without corners: the anchor turns its buildings only where they keep off the corners", () => {
+    drawBlock("open");
+    Object.assign(editor.map.blocks[0], { cornerBuildings: false, spacing: 25 }); // 8, 40 wide, 10 apart
+    const b = editor.map.blocks[0];
+    const at = (deg: number): [number, number] => {
+      const a = (deg * Math.PI) / 180;
+      return [100 + 37.5 * Math.sin(a), 50 - 37.5 * Math.cos(a)]; // round the centre, from the anchor
+    };
+    // 2° turns them 400 × 2/360 = 2.2 along the courtyard: within the 5 allowed either way.
+    expect(editor.rotateControlPoint(ref, 4, at(0), at(2))).toBe(true);
+    expect(b.shift[0]).toBeCloseTo(2 / 360);
+    // 4° more would take them 6.7 round: skipped.
+    expect(editor.rotateControlPoint(ref, 4, at(2), at(6))).toBe(false);
+    expect(b.shift[0]).toBeCloseTo(2 / 360);
+  });
+
+  it("sparse: the anchor shifts its buildings in its own directions, stopping at the edge, and turns them", () => {
+    drawBlock("sparse");
+    const b = editor.map.blocks[0];
+    // 4 columns 50 wide, buildings 30 wide (spacing 40%): 10 px of room each way. 5 px right is
+    // a tenth of a column; 10 more would take the last column out: refused.
+    expect(editor.moveControlPoint(ref, 4, [25, 17], [30, 17])).toBe(true);
+    expect(b.shift[0]).toBeCloseTo(0.1);
+    expect(editor.moveControlPoint(ref, 4, [30, 17], [40, 17])).toBe(false);
+    expect(b.shift[0]).toBeCloseTo(0.1);
+    expect(editor.map.blocks.length).toBe(1);
+    expect(host.querySelectorAll('g.buildings path[data-block="1"]')).toHaveLength(12);
+    expect(editor.rotateControlPoint(ref, 4, [200, 50], [100, 150])).toBe(true);
+    expect(b.angle).toBeCloseTo(90);
+  });
+
+  it("is set up from its menu, per pattern; Separate leaves its buildings as buildings", () => {
+    drawBlock("open");
+    vi.spyOn(window, "prompt").mockReturnValue("5");
+    rightClick(buildings()[0]);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Chamfered", "Randomness…",
+      "Number of buildings…", "Depth…", "Spacing…", "Corners", "Separate", "Delete city block"]);
+    menuButtons()[2].click();
+    expect(editor.map.blocks[0].count).toBe(5);
+    expect(buildings()).toHaveLength(5);
+    rightClick(buildings()[0]);
+    menuButtons()[0].click();
+    expect(editor.map.blocks[0].chamfered).toBe(true);
+    editor.map.blocks[0].pattern = "sparse";
+    editor.select(ref);
+    rightClick(buildings()[0]);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Chamfered", "Randomness…",
+      "Number of rows…", "Number of columns…", "Spacing…", "Separate", "Delete city block"]);
+    editor.map.blocks[0].pattern = "perimeter";
+    editor.select(ref);
+    rightClick(buildings()[0]);
+    menuButtons().find((b) => b.textContent === "Separate")!.click();
+    expect(editor.map.blocks).toEqual([]);
+    expect(editor.map.buildings).toHaveLength(5);
+    expect(editor.map.buildings.every((b) => b.shape === "polygon" && b.name === "")).toBe(true);
+    expect(editor.selection).toMatchObject({ kind: "group" });
+  });
+
+  it("is copied and pasted to a free place, its buildings not overlapping", () => {
+    drawBlock("perimeter");
+    editor.select(ref);
+    editor.copy();
+    editor.paste();
+    const [a, b] = editor.map.blocks;
+    expect(b.points[0][0] - a.points[0][0] >= 200 || b.points[0][1] - a.points[0][1] >= 100).toBe(true);
   });
 });
