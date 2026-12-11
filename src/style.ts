@@ -22,12 +22,17 @@ export interface MapStyle {
    */
   beachFill: string;
   beachStroke: string;
-  /** Font size of street, landmark and park labels, px. District labels are larger. */
+  /** Font size of street, landmark and park labels, px (shown in pt). District labels are larger. */
   fontSize: number;
-  /** Width of new streets, px. */
+  /** Width of new streets, map px (shown in m). */
   streetWidth: number;
   /** Opacity of district fills, 0 to 1: districts lie over the whole map but its labels. */
   districtOpacity: number;
+  /**
+   * The map's scale: meters per map px. Sizes are shown and asked in meters
+   * (see toMeters); changing the scale changes no drawing, only those numbers.
+   */
+  metersPerPixel: number;
 }
 
 export const DEFAULT_STYLE: MapStyle = {
@@ -48,7 +53,26 @@ export const DEFAULT_STYLE: MapStyle = {
   fontSize: 12,
   streetWidth: 20,
   districtOpacity: 0.1,
+  metersPerPixel: 1,
 };
+
+/** Points per px: label font sizes are shown and asked in pt (1 pt = 4/3 px). */
+export const PT_PER_PX = 0.75;
+
+/** Map px in meters on the map's scale (see MapStyle.metersPerPixel), to 3 decimals, for showing. */
+export function toMeters(px: number, st: MapStyle): number {
+  return Math.round(px * st.metersPerPixel * 1000) / 1000;
+}
+
+/** Meters on the map's scale in map px. */
+export function toPixels(meters: number, st: MapStyle): number {
+  return meters / st.metersPerPixel;
+}
+
+/** Px in pt, to 2 decimals, for showing. */
+export function toPoints(px: number): number {
+  return Math.round(px * PT_PER_PX * 100) / 100;
+}
 
 export const STREET_STROKE_WIDTH = 1.5;
 /** A railway is a thin line crossed by short strokes: ---|---|---. */
@@ -57,6 +81,8 @@ export const RAILWAY_TIE_LENGTH = 7;
 export const RAILWAY_TIE_WIDTH = 1.5;
 export const RAILWAY_TIE_SPACING = 10;
 export const DISTRICT_STROKE_WIDTH = 2;
+/** Outlines of parks and of a suburban block's plots, in the park label color. */
+export const PARK_STROKE_WIDTH = 0.75;
 /** Castle walls: thick black lines. */
 export const CASTLE_WALL_WIDTH = 3;
 export const CASTLE_WALL_COLOR = "#000000";

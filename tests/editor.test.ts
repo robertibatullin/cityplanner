@@ -103,6 +103,14 @@ describe("Editor", () => {
     setWidth();
     expect(editor.map.streets[0].width).toBe(6);
     expect(alert).toHaveBeenCalledOnce();
+
+    // In meters on the map's scale: at 2 m per px, 6 px are shown as 12 m, and 10 m are 5 px.
+    editor.map.style.metersPerPixel = 2;
+    prompt.mockReturnValue("10");
+    rightClick(host.querySelector("g.street polygon")!);
+    setWidth();
+    expect(prompt).toHaveBeenLastCalledWith("Width (m):", "12");
+    expect(editor.map.streets[0].width).toBe(5);
   });
 
   it("cancels drawing when the tool changes", () => {
@@ -2012,7 +2020,7 @@ describe("Street grid", () => {
     vi.spyOn(window, "prompt").mockReturnValue("150");
     rightClick(streetEl(g.streets[0]));
     expect(menuButtons().map((b) => b.textContent).slice(0, 2))
-      .toEqual(["Block size…", "Dead end fraction…"]);
+      .toEqual(["Block size (m)…", "Dead end fraction…"]);
     menuButtons()[0].click();
     expect(g.counts).toEqual([150, 20]);
     expect(g.streets.length).toBeLessThanOrEqual(3);
@@ -2788,9 +2796,60 @@ describe("Border and title", () => {
   });
 });
 
+describe("Measurements", () => {
+  const square = () => {
+    editor.polygonClick(0, 0);
+    editor.polygonClick(100, 0);
+    editor.polygonClick(100, 100);
+    editor.polygonClick(0, 100);
+    editor.finishDrawing();
+  };
+  const caption = () => Array.from(host.querySelectorAll("g.measure tspan")).map((t) => t.textContent);
+
+  it("distance: a ruler by 2 clicks, in meters on the map's scale, gone on Esc or another tool", () => {
+    editor.map.style.metersPerPixel = 2;
+    editor.tool = "distance";
+    editor.distanceClick(0, 0);
+    expect(editor.measurement).toBeNull();
+    editor.distanceClick(30, 40);
+    expect(caption()).toEqual(["100 m"]);
+    expect(host.querySelector("g.measure polyline")).not.toBeNull();
+    expect(editor.map.streets).toEqual([]);
+    editor.cancel();
+    expect(host.querySelector("g.measure")).toBeNull();
+    editor.distanceClick(0, 0);
+    editor.distanceClick(10, 0);
+    editor.tool = "select";
+    expect(editor.measurement).toBeNull();
+  });
+
+  it("area: a polygon, its area in m²", async () => {
+    editor.tool = "area";
+    square();
+    await Promise.resolve();
+    expect(caption()).toEqual(["10,000 m²"]);
+    expect(editor.map.parks).toEqual([]);
+    expect(editor.pending).toEqual([]);
+  });
+
+  it("population: the area, population and density from what is asked", async () => {
+    editor.askPopulation = async () => ({ coverage: 0.5, storeys: 4, space: 40 });
+    editor.tool = "population";
+    square();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(caption()).toEqual(["10,000 m²", "Population: 500", "Density: 50,000 per km²"]);
+    // Cancelled: nothing shown.
+    editor.askPopulation = async () => null;
+    editor.cancel();
+    square();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(editor.measurement).toBeNull();
+  });
+});
+
 describe("City block", () => {
   const ref = { kind: "block", id: 1 } as const;
-  function drawBlock(pattern: "perimeter" | "open" | "sparse", x = 0, y = 0): void {
+  function drawBlock(pattern: "perimeter" | "open" | "sparse" | "suburban", x = 0, y = 0): void {
     editor.blockPattern = pattern;
     editor.tool = "block";
     editor.boxClick(x, y);
@@ -2897,6 +2956,31 @@ describe("City block", () => {
     expect(editor.map.blocks).toEqual([]);
     expect(editor.map.buildings).toHaveLength(5);
     expect(editor.map.buildings.every((b) => b.shape === "polygon" && b.name === "")).toBe(true);
+    expect(editor.selection).toMatchObject({ kind: "group" });
+  });
+
+  it("suburban: no anchor, no Chamfered; Separate leaves its ground as a park", () => {
+    drawBlock("suburban");
+    editor.select(ref);
+    // Corners and centre only: the centre (index 4) moves it whole.
+    expect(editor.controlPoints(ref)).toHaveLength(5);
+    expect(host.querySelectorAll("circle.handle.anchor")).toHaveLength(0);
+    expect(editor.moveControlPoint(ref, 4, [100, 50], [110, 50])).toBe(true);
+    expect(editor.map.blocks[0].points[0][0]).toBeCloseTo(10);
+    expect(host.querySelector('polygon.block[data-block="1"]')!.getAttribute("fill")).not.toBe("none");
+    vi.spyOn(window, "prompt").mockReturnValue("100");
+    rightClick(buildings()[0]);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Randomness…",
+      "Number of buildings…", "Spacing…", "House offset…", "Separate", "Delete city block"]);
+    menuButtons()[3].click();
+    expect(editor.map.blocks[0].offset).toBe(100);
+    rightClick(buildings()[0]);
+    menuButtons().find((b) => b.textContent === "Separate")!.click();
+    expect(editor.map.blocks).toEqual([]);
+    expect(editor.map.buildings).toHaveLength(8);
+    // Each plot a nameless park.
+    expect(editor.map.parks).toHaveLength(8);
+    expect(editor.map.parks.every((p) => p.name === "")).toBe(true);
     expect(editor.selection).toMatchObject({ kind: "group" });
   });
 

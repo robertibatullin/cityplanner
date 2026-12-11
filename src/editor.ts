@@ -2,14 +2,14 @@
 
 import { type MenuItem, showContextMenu } from "./contextMenu";
 import {
-  alignInnerCorners, areaCenter, bastionOutline, blockAnchor, blockBuildings, blockFrame, blockMoveAllowed,
+  alignInnerCorners, areaCenter, bastionOutline, blockAnchor, blockBuildings, blockFrame, blockMoveAllowed, suburbanPlots,
   boundingBox, boxesOverlap, castleParts, closedCurvePoints, convexPieces, curvePoints,
   edgeCorners, edgeDistance, fitSea, fringeCourse, fringeLabelLine, fringeShores,
   gridAnchor, gridFrame, gridStreets,
   type Junction, junctionKey, minWidth, nearestEdgePoint, pathLength, type Point, pointInPolygon,
   polygonCenter,
   pointOnPath, projectOnPath, projectOnStreet, resizeBox, roadOutline, roadSides,
-  rotatePoint, seaOutline, squareCorner, stationEnds, nearestShoreEnd, shoreRuns,
+  rotatePoint, seaOutline, signedArea, squareCorner, stationEnds, nearestShoreEnd, shoreRuns,
   lawnOutline, shapeBox, shapeFits, shapeOutline, sharedAreas, type ShoreRun, shorePoint,
   streetCenter, joinLines, splitLine, turnRadius, labelFontSize, streetPath,
 } from "./geometry";
@@ -29,20 +29,63 @@ import {
   type UpperOf, upperStreet, validLayers, wayLevels, wayName,
 } from "./model";
 import { type MapLayout, mapLayout, pointsAttr, renderMap, svgEl } from "./render";
-import { DISTRICT_COLORS, type MapStyle } from "./style";
+import { DISTRICT_COLORS, type MapStyle, toMeters, toPixels } from "./style";
 
 /**
  * street: a straight street; polyline: a street of straight segments; curve:
  * a curved street; ring: a ring street; waterway: a waterway of any of these
  * shapes (see WaterwayShape); fringe: a quay or beach; grid: a street or
  * waterway grid; station: a railway network; block: a city block; landmark:
- * a landmark, or a label with no icon (see ICONLESS_KINDS).
+ * a landmark, or a label with no icon (see ICONLESS_KINDS); distance, area
+ * and population: measurements (see Measurement), which change nothing.
  */
 export type Tool =
   | "select" | "street" | "polyline" | "curve" | "ring" | "railway" | "landmark" | "park"
   | "district"
   | "building" | "castle" | "square" | "waterway" | "basin" | "sea" | "island" | "fringe" | "grid"
-  | "station" | "block";
+  | "station" | "block" | "distance" | "area" | "population";
+
+/**
+ * A measurement shown over the map, in the editor only, until Esc, the next
+ * measurement or another tool: a ruler between 2 points (the distance tool)
+ * or a polygon (the area and population tools), with its caption's lines.
+ */
+export interface Measurement {
+  points: Point[];
+  closed: boolean;
+  caption: string[];
+}
+
+/**
+ * What the population tool asks: the fraction of the area that residential
+ * buildings cover (0 to 1), their average number of storeys, and the
+ * average living space per person, m².
+ */
+export interface PopulationInputs {
+  coverage: number;
+  storeys: number;
+  space: number;
+}
+
+/**
+ * The population living on an area (m²) and the population density, per km²
+ * (see PopulationInputs): its floor space over the living space per person.
+ */
+export function population(area: number, { coverage, storeys, space }: PopulationInputs):
+  { people: number; density: number } {
+  return { people: Math.floor((area * coverage * storeys) / space), density: ((coverage * storeys) / space) * 1e6 };
+}
+
+/** A number for a caption: with thousands separators and at most `digits` decimals. */
+function formatNumber(n: number, digits = 0): string {
+  return n.toLocaleString("en-US", { maximumFractionDigits: digits });
+}
+
+/** Font size of a measurement's caption, screen px. */
+const MEASURE_FONT_SIZE = 13;
+
+/** The whole-number values of a city block set from its menu. */
+type BlockNumber = "count" | "rows" | "columns" | "depth" | "spacing" | "offset" | "randomness";
 
 /** Shapes of waterways: the waterway tool draws as the street tool of the shape does. */
 export type WaterwayShape = "street" | "polyline" | "curve" | "ring";
@@ -282,6 +325,10 @@ export class Editor {
   askBorder: (border: Border) => Promise<Border | null> = async () => null;
   /** Asks the title's settings, starting from these; null if cancelled. Set by the application. */
   askTitle: (title: Title) => Promise<Title | null> = async () => null;
+  /** Asks what the population tool needs; null if cancelled. Set by the application. */
+  askPopulation: () => Promise<PopulationInputs | null> = async () => null;
+  /** The measurement shown, if any. */
+  measurement: Measurement | null = null;
 
   private readonly host: HTMLElement;
   private currentTool: Tool = "street";
@@ -344,6 +391,7 @@ export class Editor {
     this.host.dataset.tool = tool;
     this.pending = [];
     this.selection = null;
+    this.measurement = null;
     this.redraw();
   }
 
@@ -353,6 +401,7 @@ export class Editor {
     this.dirty = false;
     this.pending = [];
     this.selection = null;
+    this.measurement = null;
     this.undoStack = [];
     this.redoStack = [];
     this.redraw();
@@ -370,6 +419,7 @@ export class Editor {
     this.addHandles();
     this.addSnapVertices();
     this.addCoordinateGrid();
+    this.addMeasurement();
     this.applyZoom();
     this.preview = null;
     this.previewCurve = null;
@@ -661,7 +711,7 @@ export class Editor {
     const points = this.controlPoints(sel);
     // A fringe has no centre: it moves with its shoreline. A grid or block has an anchor before it.
     const center = sel.kind === "fringe" ? -1 : points.length - 1;
-    const anchor = sel.kind === "grid" || sel.kind === "block" ? points.length - 2 : -1;
+    const anchor = sel.kind === "grid" || (sel.kind === "block" && points.length === 6) ? points.length - 2 : -1;
     points.forEach(([x, y], i) => this.svg.append(svgEl(document, "circle", {
       class: i === center ? "handle center" : i === anchor ? "handle anchor" : "handle",
       "data-handle": String(i), cx: x, cy: y, r: HANDLE_RADIUS / this.zoom,
@@ -673,12 +723,68 @@ export class Editor {
     this.redraw();
   }
 
-  /** Esc: stop drawing and clear the selection. */
+  /** Esc: stop drawing, clear the selection and the measurement. */
   cancel(): void {
-    if (this.pending.length === 0 && !this.selection) return;
+    if (this.pending.length === 0 && !this.selection && !this.measurement) return;
     this.pending = [];
     this.selection = null;
+    this.measurement = null;
     this.redraw();
+  }
+
+  // ---------- measurements ----------
+
+  /** Handle a click of the distance tool: the ruler's start, or its end, which shows it. */
+  distanceClick(x: number, y: number): void {
+    const start = this.pending[0];
+    if (!start) {
+      this.pending = [[x, y]];
+    } else {
+      const meters = Math.hypot(x - start[0], y - start[1]) * this.map.style.metersPerPixel;
+      this.measurement = { points: [start, [x, y]], closed: false, caption: [`${formatNumber(meters, 1)} m`] };
+      this.pending = [];
+    }
+    this.redraw();
+  }
+
+  /**
+   * Show the polygon's area, in m² on the map's scale; for the population
+   * tool, after asking its inputs (see askPopulation), the population and
+   * its density too. Nothing is shown if that is cancelled.
+   */
+  private async measureArea(points: Point[]): Promise<void> {
+    const area = Math.abs(signedArea(points)) * this.map.style.metersPerPixel ** 2;
+    const caption = [`${formatNumber(area)} m²`];
+    if (this.currentTool === "population") {
+      const inputs = await this.askPopulation();
+      if (!inputs) return;
+      const { people, density } = population(area, inputs);
+      caption.push(`Population: ${formatNumber(people)}`, `Density: ${formatNumber(density)} per km²`);
+    }
+    this.measurement = { points, closed: true, caption };
+    this.redraw();
+  }
+
+  /** Editor-only: the measurement's dashed line or polygon and its caption, in the middle of it. */
+  private addMeasurement(): void {
+    const m = this.measurement;
+    if (!m) return;
+    const g = svgEl(document, "g", { class: "measure" });
+    g.append(svgEl(document, m.closed ? "polygon" : "polyline", { points: pointsAttr(m.points) }));
+    const [cx, cy] = m.closed ? polygonCenter(m.points)
+      : [(m.points[0][0] + m.points[1][0]) / 2, (m.points[0][1] + m.points[1][1]) / 2];
+    const size = MEASURE_FONT_SIZE / this.zoom;
+    const text = svgEl(document, "text", {
+      x: cx, y: cy - (size * 1.2 * (m.caption.length - 1)) / 2, "font-size": size, "text-anchor": "middle",
+      "dominant-baseline": "middle", "stroke-width": size / 4,
+    });
+    m.caption.forEach((line, i) => {
+      const tspan = svgEl(document, "tspan", { x: cx, dy: i === 0 ? 0 : size * 1.2 });
+      tspan.textContent = line;
+      text.append(tspan);
+    });
+    g.append(text);
+    this.svg.append(g);
   }
 
   // ---------- drawing ----------
@@ -1305,6 +1411,12 @@ export class Editor {
       if (tool === "park") this.map.addPark(pts);
       else if (tool === "district") this.map.addDistrict(pts);
       else this.fitGrid(this.map.addGrid(this.gridType, pts, this.gridWater));
+    } else if (tool === "area" || tool === "population") {
+      if (pts.length < 3) return;
+      this.pending = [];
+      this.redraw();
+      void this.measureArea(pts);
+      return;
     } else {
       return;
     }
@@ -1325,7 +1437,10 @@ export class Editor {
     const raw = this.toMapPoint(e.clientX, e.clientY);
     if (!raw) return;
     const p = this.drawingPoint(raw);
-    if (this.drawsLine) this.streetClick(...p);
+    // A new measurement, or anything drawn, clears the one shown.
+    if (this.pending.length === 0 && this.measurement) this.measurement = null;
+    if (this.currentTool === "distance") this.distanceClick(...p);
+    else if (this.drawsLine) this.streetClick(...p);
     else if (this.currentTool === "landmark") this.placeLandmark(...p, [e.clientX, e.clientY]);
     else if (this.currentTool === "sea") this.seaClick(...p);
     else if (this.currentTool === "fringe") this.fringeClick(...p);
@@ -1524,8 +1639,8 @@ export class Editor {
    * last point moves the whole object; the others reshape it, or rotate it
    * around the last one. A fringe has only its ends, on its shoreline. A
    * street grid has its vertices, its anchor (see geometry.gridAnchor) and
-   * centre; a city block its box corners, anchor (see geometry.blockAnchor)
-   * and centre. A railway network has its station's corners, the points of its
+   * centre; a city block its box corners, anchor (see geometry.blockAnchor;
+   * a suburban block has none) and centre. A railway network has its station's corners, the points of its
    * railways but their ends attached to the station, and the station's centre.
    */
   controlPoints(ref: ObjectRef): Point[] {
@@ -1540,7 +1655,7 @@ export class Editor {
     }
     if (ref.kind === "block") {
       const b = this.map.get("block", ref.id)!;
-      return [...b.points, blockAnchor(b), areaCenter(b)];
+      return [...b.points, ...(b.pattern === "suburban" ? [] : [blockAnchor(b)]), areaCenter(b)];
     }
     if (ref.kind === "fringe") {
       const f = this.map.get("fringe", ref.id)!;
@@ -1643,7 +1758,7 @@ export class Editor {
       const l = this.map.get("landmark", ref.id)!;
       l.x += dx;
       l.y += dy;
-    } else if (ref.kind === "block" && index === 4) {
+    } else if (ref.kind === "block" && index === 4 && !whole) {
       // The anchor: a sparse block's buildings shift by it, in its own directions; others' stay.
       const b = this.map.get("block", ref.id)!;
       if (b.pattern !== "sparse") return false;
@@ -2107,12 +2222,18 @@ export class Editor {
       });
     const ways = g.water ? "waterways" : "streets";
     const braided = g.type === "braided";
+    // An irregular grid's block size is asked in whole meters, kept in whole map px.
+    const st = this.map.style;
+    const blockSize = ask("Block size (m)", Math.round(toMeters(g.counts[0], st)),
+      Math.round(toMeters(MAX_GRID_BLOCK, st)), (n) => {
+        g.counts[0] = Math.round(toPixels(n, st));
+      });
     const counts = g.type === "rectangular"
       ? [count(`Number of horizontal ${ways}`, 0), count(`Number of vertical ${ways}`, 1)]
       : g.type === "radial"
         ? [count("Number of radii", 0), count("Number of rings", 1)]
         : braided ? [count(`Number of ${ways}`, 0), count("Number of turns", 1)]
-          : [count("Block size", 0, MAX_GRID_BLOCK), count("Dead end fraction", 1, 100)];
+          : [blockSize, count("Dead end fraction", 1, 100)];
     const pedestrian: MenuItem[] = g.water ? [] : [{
       label: "Pedestrian", checked: g.pedestrian,
       action: () => this.setGridPedestrian(g, !g.pedestrian),
@@ -2206,12 +2327,12 @@ export class Editor {
   /**
    * A city block's menu: Chamfered, Randomness, then by pattern: perimeter,
    * the number and depth of its buildings; open, these, their spacing and
-   * Corners; sparse, its numbers of rows and columns and the spacing. Then
-   * Separate, which leaves its buildings as buildings of their own.
+   * Corners; sparse, its numbers of rows and columns and the spacing;
+   * suburban, not chamfered, the number of houses, spacing and House offset.
+   * Then Separate, which leaves its buildings as buildings of their own.
    */
   private blockMenu(b: Block): MenuItem[] {
-    const ask = (label: string, key: "count" | "rows" | "columns" | "depth" | "spacing" | "randomness",
-      min: number, max: number): MenuItem => ({
+    const ask = (label: string, key: BlockNumber, min: number, max: number): MenuItem => ({
       label: `${label}…`, action: () => this.askBlockNumber(b, label, key, min, max),
     });
     const toggle = (label: string, key: "chamfered" | "cornerBuildings"): MenuItem => ({
@@ -2222,10 +2343,11 @@ export class Editor {
     const spacing = ask("Spacing", "spacing", 0, 100);
     const pattern = b.pattern === "perimeter" ? [count, depth]
       : b.pattern === "open" ? [count, depth, spacing, toggle("Corners", "cornerBuildings")]
-        : [ask("Number of rows", "rows", 1, MAX_BLOCK_COUNT),
-          ask("Number of columns", "columns", 1, MAX_BLOCK_COUNT), spacing];
+        : b.pattern === "suburban" ? [count, spacing, ask("House offset", "offset", 0, 100)]
+          : [ask("Number of rows", "rows", 1, MAX_BLOCK_COUNT),
+            ask("Number of columns", "columns", 1, MAX_BLOCK_COUNT), spacing];
     return [
-      toggle("Chamfered", "chamfered"),
+      ...(b.pattern === "suburban" ? [] : [toggle("Chamfered", "chamfered")]),
       ask("Randomness", "randomness", 0, 100),
       ...pattern,
       { label: "Separate", action: () => this.separateBlock(b) },
@@ -2234,10 +2356,7 @@ export class Editor {
   }
 
   /** Ask a whole number from min to max for the block and set it (see setBlock). */
-  private askBlockNumber(
-    b: Block, label: string, key: "count" | "rows" | "columns" | "depth" | "spacing" | "randomness",
-    min: number, max: number,
-  ): void {
+  private askBlockNumber(b: Block, label: string, key: BlockNumber, min: number, max: number): void {
     const answer = window.prompt(`${label} (${min} to ${max}):`, String(b[key]));
     if (answer === null) return;
     const n = Number(answer);
@@ -2263,10 +2382,16 @@ export class Editor {
 
   /**
    * Remove the block, leaving its buildings as polygon buildings of their own
-   * (a ring cut open where it starts), and select them as a group.
+   * (a ring cut open where it starts), and select them as a group. A
+   * suburban block's plots are left as nameless parks under them.
    */
   separateBlock(b: Block): void {
     this.saveUndo();
+    const ground = (b.pattern === "suburban" ? suburbanPlots(b) : []).map((plot): ObjectRef => {
+      const park = this.map.addPark(plot);
+      park.name = "";
+      return { kind: "park", id: park.id };
+    });
     const refs = blockBuildings(b).map((bb): ObjectRef => {
       const points = bb.hole ? [...bb.outline, bb.outline[0], bb.hole[0], ...bb.hole.slice(1).reverse(), bb.hole[0]]
         : bb.outline;
@@ -2275,6 +2400,7 @@ export class Editor {
       return { kind: "building", id: building.id };
     });
     this.map.delete({ kind: "block", id: b.id });
+    refs.push(...ground);
     this.selection = refs.length > 0 ? { kind: "group", refs } : null;
     this.changed();
   }
@@ -2836,11 +2962,16 @@ export class Editor {
    * grid; or of several of them at once.
    */
   private askStreetWidth(street: { width: number } | { width: number }[]): void {
-    const answer = window.prompt("Width (px):", String([street].flat()[0].width));
+    const st = this.map.style;
+    const first = [street].flat()[0].width;
+    const shown = String(toMeters(first, st));
+    const answer = window.prompt("Width (m):", shown);
     if (answer === null) return;
-    const width = Number(answer);
+    // Left as shown, exactly as wide: no rounding from meters.
+    const width = answer === shown ? first : toPixels(Number(answer), st);
+    const [min, max] = [toMeters(1, st), toMeters(1000, st)];
     if (!Number.isFinite(width) || width < 1 || width > 1000) {
-      window.alert("Width must be a number from 1 to 1000.");
+      window.alert(`Width must be a number from ${min} to ${max}.`);
       return;
     }
     this.setStreetWidth(street, width);

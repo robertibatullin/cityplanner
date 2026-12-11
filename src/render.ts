@@ -57,6 +57,7 @@ import {
   lawnOutline, type LineLayer, offsetPolyline, partsByLayer, type QuayPieces, wetPairs,
   labelPlacement, pathLabelPlacement, pathLength, type Point, pointInPolygon, polylineOutside, roadOutline,
   roadPieces, roadSides, seaOutline, shapeOutline, sharedAreas, sharedParts, streetOutline, streetPath,
+  suburbanPlots,
 } from "./geometry";
 import {
   declutterLabels, type LabelArea, labelBox, labelLength, MIN_LABEL_SIZE, pathLabelBoxes,
@@ -71,7 +72,7 @@ import {
 import {
   AREA_FONT_SCALE, AREA_LABEL_COLOR, AREA_LETTER_SPACING, BORDER_COLOR, BORDER_FILL, BORDER_STROKE_WIDTH, TITLE_FRAME_WIDTH,
   TITLE_MARGIN, TITLE_PADDING, CASTLE_WALL_COLOR, CASTLE_WALL_WIDTH, DISTRICT_COLORS, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING, DISTRICT_STROKE_WIDTH,
-  FONT_FAMILY, type MapStyle, RAILWAY_LINE_WIDTH, RAILWAY_TIE_LENGTH, RAILWAY_TIE_SPACING,
+  FONT_FAMILY, type MapStyle, PARK_STROKE_WIDTH, RAILWAY_LINE_WIDTH, RAILWAY_TIE_LENGTH, RAILWAY_TIE_SPACING,
   RAILWAY_TIE_WIDTH, STREET_STROKE_WIDTH, TUNNEL_DASHES,
 } from "./style";
 
@@ -314,7 +315,7 @@ export function renderMap(
     defs.append(clip);
     const g = svgEl(doc, "g", { class: "island-parks", "clip-path": `url(#${clipId})` });
     g.append(...onIt.map((p) => svgEl(doc, "polygon", {
-      "data-park": String(p.id), points: pointsAttr(p.points), fill: st.parkFill, stroke: "none",
+      "data-park": String(p.id), points: pointsAttr(p.points), ...parkPaint(st),
     })));
     water.append(g);
   }
@@ -850,10 +851,13 @@ function renderStation(doc: Document, s: Station, st: MapStyle): SVGPolygonEleme
 /**
  * A city block: its main shape, its outline, not drawn, holding its values
  * (data-points its box corners); then its buildings (see
- * geometry.blockBuildings), drawn as buildings, a ring with its hole.
+ * geometry.blockBuildings), drawn as buildings, a ring with its hole. A
+ * suburban block's outline is filled as a park and its plots are outlined
+ * in thin lines (see geometry.suburbanPlots), under its houses.
  */
 function renderBlock(doc: Document, b: Block, st: MapStyle): SVGElement[] {
   const id = String(b.id);
+  const suburban = b.pattern === "suburban";
   const main = svgEl(doc, "polygon", {
     ...areaAttrs("block", b),
     "data-pattern": b.pattern,
@@ -862,11 +866,18 @@ function renderBlock(doc: Document, b: Block, st: MapStyle): SVGElement[] {
     "data-count": b.count, "data-depth": b.depth, "data-spacing": b.spacing,
     "data-corner-buildings": String(b.cornerBuildings), "data-rows": b.rows, "data-columns": b.columns,
     "data-shift": `${fmt(b.shift[0])} ${fmt(b.shift[1])}`, "data-angle": b.angle,
+    "data-offset": b.offset,
     "data-points": pointsAttr(b.points),
-    points: pointsAttr(blockOutline(b)), fill: "none", stroke: "none",
+    points: pointsAttr(blockOutline(b)), fill: suburban ? st.parkFill : "none", stroke: "none",
   });
   const ring = (points: Point[]) => `M${points.map(([x, y]) => `${fmt(x)} ${fmt(y)}`).join("L")}Z`;
-  return [main, ...blockBuildings(b).map((bb) => svgEl(doc, "path", {
+  const plots = suburban
+    ? [svgEl(doc, "path", {
+      "data-block": id, d: suburbanPlots(b).map(ring).join(""), fill: "none",
+      stroke: st.parkLabelColor, "stroke-width": PARK_STROKE_WIDTH, "stroke-linejoin": "round",
+    })]
+    : [];
+  return [main, ...plots, ...blockBuildings(b).map((bb) => svgEl(doc, "path", {
     "data-block": id, d: ring(bb.outline) + (bb.hole ? ring(bb.hole) : ""), "fill-rule": "evenodd",
     fill: st.buildingFill, stroke: st.streetStroke,
     "stroke-width": STREET_STROKE_WIDTH, "stroke-linejoin": "round",
@@ -1056,8 +1067,15 @@ function shapedAttrs(
   };
 }
 
+/** A park: filled, outlined in thin lines of the park label color. */
 function renderPark(doc: Document, p: Park, st: MapStyle): SVGPolygonElement {
-  return svgEl(doc, "polygon", { ...areaAttrs("park", p), fill: st.parkFill, stroke: "none" });
+  return svgEl(doc, "polygon", { ...areaAttrs("park", p), ...parkPaint(st) });
+}
+
+function parkPaint(st: MapStyle) {
+  return {
+    fill: st.parkFill, stroke: st.parkLabelColor, "stroke-width": PARK_STROKE_WIDTH, "stroke-linejoin": "round",
+  };
 }
 
 /** A district: its fill see-through (MapStyle.districtOpacity), its outline not. */

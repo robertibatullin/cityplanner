@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fringeCourse, fringeShores, shoreRuns } from "../src/geometry";
-import { CityMap, type FringeType, isWater, setUpperStreet, type ShoreEnd } from "../src/model";
+import { BLOCK_OFFSET, CityMap, type FringeType, isWater, setUpperStreet, type ShoreEnd } from "../src/model";
 import { SVG_NS } from "../src/render";
 import { DEFAULT_STYLE } from "../src/style";
 import { parseMap, serializeMap } from "../src/svgio";
@@ -80,8 +80,25 @@ describe("SVG file format", () => {
     const b = m.addBlock("sparse", [[0, 0], [200, 0], [200, 100], [0, 100]]);
     Object.assign(b, { chamfered: true, randomness: 30, shift: [0.25, -1.5], angle: 30, rows: 2, name: "Old town" });
     m.addBlock("open", [[300, 0], [500, 0], [500, 100], [300, 100]]).cornerBuildings = false;
+    m.addBlock("suburban", [[0, 200], [200, 200], [200, 300], [0, 300]]).offset = 70;
     const loaded = parseMap(serializeMap(m));
     expect(loaded.blocks).toEqual(m.blocks);
+  });
+
+  it("keeps the map's scale, 1 m per px in files from before it", () => {
+    const m = new CityMap();
+    m.style.metersPerPixel = 2.5;
+    expect(parseMap(serializeMap(m)).style.metersPerPixel).toBe(2.5);
+    const old = serializeMap(new CityMap()).replace(/ data-meters-per-pixel="[^"]*"/, "");
+    expect(old).not.toContain("meters-per-pixel");
+    expect(parseMap(old).style.metersPerPixel).toBe(1);
+  });
+
+  it("reads city blocks from before suburban ones with the default house offset", () => {
+    const m = new CityMap();
+    m.addBlock("perimeter", [[0, 0], [200, 0], [200, 100], [0, 100]]);
+    const loaded = parseMap(serializeMap(m).replace(/ data-offset="[^"]*"/, ""));
+    expect(loaded.blocks[0].offset).toBe(BLOCK_OFFSET);
   });
 
   it("round-trips castles and squares' lawns", () => {

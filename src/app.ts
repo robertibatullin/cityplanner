@@ -8,7 +8,7 @@ import {
   type FringeType, type GridType, ICONLESS_KINDS, type IconlessKind, isIconless, LANDMARK_KINDS, SHAPE_KINDS, SHAPE_NAMES,
   type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
 } from "./model";
-import type { MapStyle } from "./style";
+import { type MapStyle, PT_PER_PX, toMeters, toPixels, toPoints } from "./style";
 import { parseMap, serializeMap } from "./svgio";
 
 const APP_NAME = "CityPlanner";
@@ -22,6 +22,9 @@ const TOOL_KEYS: Record<string, Tool> = {
   Space: "select", KeyS: "street", KeyP: "polyline", KeyC: "curve", KeyR: "railway", KeyK: "park",
   KeyD: "district",
 };
+
+/** Measuring tools chosen by Alt and a key (KeyboardEvent.code), as in the Measure menu. */
+const MEASURE_KEYS: Record<string, Tool> = { KeyR: "distance", KeyA: "area", KeyP: "population" };
 
 /** Directions of the arrow keys, which move the control point under the mouse (KeyboardEvent.key). */
 const ARROW_KEYS: Record<string, [number, number]> = {
@@ -75,6 +78,11 @@ interface FormField {
   options?: string[];
   /** Caption of the box the field is shown in, with the fields of the same group next to it. */
   group?: string;
+}
+
+/** The min and max of a field asking in meters a size whose limits are in map px. */
+function metersRange(min: number, max: number, st: MapStyle): { min: number; max: number } {
+  return { min: toMeters(min, st), max: toMeters(max, st) };
 }
 
 /** Choices of the title's frame (see Title.enclosed). */
@@ -215,12 +223,24 @@ export class App {
       return values && { sides: values[0] === BOTH_SIDES ? 2 : 1, count: Number(values[1]) };
     };
     this.editor.askBorder = async (border) => {
+      const st = this.editor.map.style;
       const values = await showForm("Border", [
-        { label: "Width (px)", type: "number", value: border.width, min: 1, max: 1000 },
+        { label: "Width (m)", type: "number", value: toMeters(border.width, st), ...metersRange(1, 1000, st) },
       ]);
-      return values && { width: Number(values[0]) };
+      return values && { width: toPixels(Number(values[0]), st) };
+    };
+    this.editor.askPopulation = async () => {
+      const values = await showForm("Population", [
+        { label: "Residential coverage (%)", type: "number", value: 30, min: 0, max: 100 },
+        { label: "Average storeys", type: "number", value: 4, min: 1, max: 200 },
+        { label: "Living space per person (m²)", type: "number", value: 30, min: 1, max: 1000 },
+      ]);
+      return values && {
+        coverage: Number(values[0]) / 100, storeys: Number(values[1]), space: Number(values[2]),
+      };
     };
     this.editor.askTitle = async (title) => {
+      const st = this.editor.map.style;
       const values = await showForm("Title", [
         { label: "Text", type: "text", value: title.text },
         { label: "Vertical placement", type: "select", value: capitalized(title.vertical),
@@ -229,7 +249,7 @@ export class App {
           options: TITLE_HORIZONTAL.map(capitalized) },
         { label: "Frame", type: "select", value: title.enclosed ? ENCLOSED : NOT_ENCLOSED,
           options: [ENCLOSED, NOT_ENCLOSED] },
-        { label: "Font size (px)", type: "number", value: title.fontSize, min: 4, max: 1000 },
+        { label: "Font size (m)", type: "number", value: toMeters(title.fontSize, st), ...metersRange(4, 1000, st) },
         { label: "Font color", type: "color", value: title.color },
       ]);
       return values && {
@@ -237,13 +257,13 @@ export class App {
         vertical: values[1].toLowerCase() as Title["vertical"],
         horizontal: values[2].toLowerCase() as Title["horizontal"],
         enclosed: values[3] === ENCLOSED,
-        fontSize: Number(values[4]),
+        fontSize: toPixels(Number(values[4]), st),
         color: values[5],
       };
     };
 
     const menubar = byId("menubar");
-    for (const name of ["File", "Edit", "Draw", "View"]) {
+    for (const name of ["File", "Edit", "Draw", "View", "Measure"]) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = name;
@@ -319,6 +339,13 @@ export class App {
           action: () => ed.setCoordinateGrid(!ed.coordinateGrid),
         },
         { label: "Coordinate grid spacing…", action: () => void this.askGridSpacing() },
+      ];
+    }
+    if (name === "Measure") {
+      return [
+        { label: "Distance", shortcut: "Alt+R", ...tool("distance") },
+        { label: "Area", shortcut: "Alt+A", ...tool("area") },
+        { label: "Population", shortcut: "Alt+P", ...tool("population") },
       ];
     }
     // Water and what lies in it or along it, in one submenu.
@@ -546,6 +573,14 @@ export class App {
           + "right-drag: rotate · Ctrl+click: merge · drag on empty/Ctrl+A: group · Del: delete";
       case "street":
         return drawing ? `Straight ${way}: click end` + cancel : `Straight ${way}: click start`;
+      case "distance":
+        return drawing ? "Distance: click end" + cancel : "Distance: click start" + (ed.measurement ? cancel : "");
+      case "area":
+      case "population": {
+        const what = tool === "area" ? "Area" : "Population";
+        return drawing ? `${what}: click vertices` + finish
+          : `${what}: click first vertex` + (ed.measurement ? cancel : "");
+      }
       case "ring":
         return drawing ? `Ring ${way}: click opposite corner` + cancel : `Ring ${way}: click a corner`;
       case "station":
@@ -634,6 +669,9 @@ export class App {
     } else if (plain && !e.shiftKey && (e.code === "KeyB" || e.code === "KeyQ")) {
       const items = this.shapeItems(e.code === "KeyB" ? "building" : "square");
       showContextMenu(this.mouse.x, this.mouse.y, items);
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code in MEASURE_KEYS) {
+      e.preventDefault(); // not the browser's own Alt shortcuts, where it lets the page have them
+      this.editor.tool = MEASURE_KEYS[e.code];
     } else if (e.ctrlKey && e.code === "KeyA") {
       e.preventDefault(); // not the page's text
       this.editor.selectAll();
@@ -663,11 +701,12 @@ export class App {
   // ---------- Edit menu dialogs ----------
 
   private async askCanvasSize(): Promise<void> {
+    const { width, height, style: st } = this.editor.map;
     const values = await showForm("Canvas size", [
-      { label: "Width (px)", type: "number", value: this.editor.map.width, min: 100, max: 20000 },
-      { label: "Height (px)", type: "number", value: this.editor.map.height, min: 100, max: 20000 },
+      { label: "Width (m)", type: "number", value: toMeters(width, st), ...metersRange(100, 20000, st) },
+      { label: "Height (m)", type: "number", value: toMeters(height, st), ...metersRange(100, 20000, st) },
     ]);
-    if (values) this.editor.setCanvasSize(Number(values[0]), Number(values[1]));
+    if (values) this.editor.setCanvasSize(toPixels(Number(values[0]), st), toPixels(Number(values[1]), st));
   }
 
   private async askColors(): Promise<void> {
@@ -680,20 +719,26 @@ export class App {
     this.editor.setStyle(changed);
   }
 
+  /**
+   * The map's scale, label font size (pt) and default street width (m). A
+   * new scale changes no drawing: the street width, if left as shown, stays
+   * as wide; if changed, it is taken in meters on the new scale.
+   */
   private async askSettings(): Promise<void> {
     const style = this.editor.map.style;
+    const width = String(toMeters(style.streetWidth, style));
     const values = await showForm("Settings", [
-      { label: "Font size (px)", type: "number", value: style.fontSize, min: 4, max: 72 },
-      {
-        label: "Default street width (px)", type: "number", value: style.streetWidth,
-        min: 1, max: 1000,
-      },
+      { label: "Meters per pixel", type: "number", value: style.metersPerPixel, min: 0.001, max: 1000 },
+      { label: "Font size (pt)", type: "number", value: toPoints(style.fontSize), min: 3, max: 54 },
+      { label: "Default street width (m)", type: "number", value: width, ...metersRange(1, 1000, style) },
     ]);
-    if (values) {
-      this.editor.setStyle({
-        ...style, fontSize: Number(values[0]), streetWidth: Number(values[1]),
-      });
-    }
+    if (!values) return;
+    const scaled = { ...style, metersPerPixel: Number(values[0]) };
+    this.editor.setStyle({
+      ...scaled,
+      fontSize: Number(values[1]) / PT_PER_PX,
+      streetWidth: values[2] === width ? style.streetWidth : toPixels(Number(values[2]), scaled),
+    });
   }
 
   // ---------- View menu dialogs ----------
@@ -712,10 +757,14 @@ export class App {
 
   /** The spacing of the coordinate grid, which is then shown. */
   private async askGridSpacing(): Promise<void> {
+    const st = this.editor.map.style;
     const values = await showForm("Coordinate grid", [
-      { label: "Spacing (px)", type: "number", value: this.editor.coordinateSpacing, min: 5, max: 1000 },
+      {
+        label: "Spacing (m)", type: "number", value: toMeters(this.editor.coordinateSpacing, st),
+        ...metersRange(5, 1000, st),
+      },
     ]);
-    if (values) this.editor.setCoordinateGrid(true, Number(values[0]));
+    if (values) this.editor.setCoordinateGrid(true, toPixels(Number(values[0]), st));
   }
 
   // ---------- files ----------

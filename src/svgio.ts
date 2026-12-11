@@ -2,7 +2,7 @@
 
 import { fitSea, fringeCourse, type Point, shoreRuns } from "./geometry";
 import {
-  type AnyShape, type Basin, BASIN_SHAPES, type BasinShape, type Block, BLOCK_PATTERNS, type BlockPattern,
+  type AnyShape, type Basin, BASIN_SHAPES, type BasinShape, type Block, BLOCK_OFFSET, BLOCK_PATTERNS, type BlockPattern,
   type Building, BUILDING_SHAPES, MAX_BLOCK_COUNT,
   type BuildingShape, type Castle, CASTLE_SHAPES, innerCorners,
   CASTLE_TOWERS, type CastleShape, type CastleTowers, CityMap,
@@ -161,6 +161,8 @@ function parseBlock(el: Element): Block {
     columns: whole("data-columns", 1),
     shift: [shift[0], shift[1]],
     angle: requiredNumber(el, "data-angle"),
+    // Missing in files from before suburban blocks.
+    offset: el.hasAttribute("data-offset") ? requiredNumber(el, "data-offset") : BLOCK_OFFSET,
   };
 }
 

@@ -171,6 +171,40 @@ body {
   stroke-dasharray: none;
 }
 
+/*
+ * Stroke widths are px on screen: lines keep their width at any zoom, dashes
+ * (tunnels, railway ties) their length. Not text: label halos scale with labels.
+ */
+.workspace svg :is(path, polygon, polyline, line, rect, circle, ellipse) {
+  vector-effect: non-scaling-stroke;
+}
+
+/* A measurement (Measure menu): a dashed ruler or polygon and its caption, haloed in white. */
+.workspace g.measure {
+  pointer-events: none;
+}
+
+.workspace g.measure polyline,
+.workspace g.measure polygon {
+  fill: rgba(204, 51, 51, 0.08);
+  stroke: #cc3333;
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+  vector-effect: non-scaling-stroke;
+}
+
+.workspace g.measure polyline {
+  fill: none;
+}
+
+.workspace g.measure text {
+  fill: #8f1d1d;
+  stroke: #ffffff;
+  paint-order: stroke;
+  font-family: Arial, sans-serif;
+  font-weight: bold;
+}
+
 /* A railway is clicked anywhere in its band, though the band is not painted. */
 .workspace g.street[data-type="railway"] > polygon {
   pointer-events: all;

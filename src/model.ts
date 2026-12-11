@@ -351,9 +351,10 @@ export interface Station extends Park {
 /**
  * Patterns of a city block's buildings: perimeter, packed along its outline
  * round a courtyard; open, along its outline with space between them;
- * sparse, at the nodes of a grid of rows and columns.
+ * sparse, at the nodes of a grid of rows and columns; suburban, one house
+ * on each plot of a green block split along its middle.
  */
-export const BLOCK_PATTERNS = ["perimeter", "open", "sparse"] as const;
+export const BLOCK_PATTERNS = ["perimeter", "open", "sparse", "suburban"] as const;
 export type BlockPattern = (typeof BLOCK_PATTERNS)[number];
 
 /**
@@ -371,7 +372,7 @@ export interface Block extends Park {
   randomness: number;
   /** Seed of the random variation, so it stays the same. */
   seed: number;
-  /** Perimeter and open: number of buildings, corner buildings included. */
+  /** Perimeter, open and suburban: number of buildings, corner buildings included. */
   count: number;
   /**
    * Perimeter and open: 0 to 100, depth of the buildings, in % of half the
@@ -380,9 +381,17 @@ export interface Block extends Park {
   depth: number;
   /**
    * Open: 0 to 100, the space between buildings, in % of a building's width;
-   * sparse: 0 to 100, in % of a grid cell (100: the buildings shrink to points).
+   * sparse: 0 to 100, in % of a grid cell (100: the buildings shrink to points);
+   * suburban: 0 to 100, how much smaller than its plot a house is, in % of
+   * the plot's width and depth (100: the houses shrink to points).
    */
   spacing: number;
+  /**
+   * Suburban: 0 to 100, where a house stands in the depth of its plot, in %
+   * of the plot's depth left free (0: its front on the street, 100: its
+   * back on the plot's back edge).
+   */
+  offset: number;
   /** Open: buildings stand at the corners, bent round them. */
   cornerBuildings: boolean;
   /** Sparse: numbers of rows and columns of the grid. */
@@ -406,7 +415,11 @@ export const BLOCK_DEFAULTS: Record<BlockPattern, Pick<Block, "count" | "depth" 
   perimeter: { count: 8, depth: 50, spacing: 0 },
   open: { count: 8, depth: 50, spacing: 50 },
   sparse: { count: 8, depth: 50, spacing: 40 },
+  suburban: { count: 8, depth: 50, spacing: 50 },
 };
+
+/** House offset of a new city block (see Block.offset). */
+export const BLOCK_OFFSET = 20;
 
 /** Numbers of rows and columns of a new sparse city block. */
 export const BLOCK_GRID: [number, number] = [3, 4];
@@ -1039,6 +1052,7 @@ export class CityMap {
       id: nextId(this.blocks), name: "", points, labelDx: 0, labelDy: 0, pattern, chamfered: false,
       randomness: 0, seed: Math.floor(Math.random() * 2 ** 32), ...BLOCK_DEFAULTS[pattern],
       cornerBuildings: true, rows: BLOCK_GRID[0], columns: BLOCK_GRID[1], shift: [0, 0], angle: 0,
+      offset: BLOCK_OFFSET,
     };
     this.blocks.push(block);
     return block;

@@ -9,7 +9,7 @@ import {
   polylineOutside, projectOnStreet, resizeBox, roadSides, rotatePoint, seaOutline,
   segmentOutside, shapeBox, shapeFits, shapeOutline, shoreRuns, squareCorner, stationEnds, streetOutline, streetPieces,
   streetLine, streetPath, streetSides, gridAnchor, gridStreets, joinLines, splitLine,
-  blockAnchor, blockBuildings, blockMoveAllowed, blockOutline, convexIntersection, signedArea,
+  blockAnchor, blockBuildings, blockMoveAllowed, blockOutline, convexIntersection, signedArea, suburbanPlots,
 } from "../src/geometry";
 import {
   type Block, type BlockPattern, CityMap, type Fringe, type Grid, type GridType, innerIndexes, isWater, type Sea, type ShoreEnd,
@@ -1088,6 +1088,43 @@ describe("city block", () => {
     Math.abs(signedArea(bb.outline)) - (bb.hole ? Math.abs(signedArea(bb.hole)) : 0);
   const piecesArea = (bb: { pieces: Point[][] }) => bb.pieces.reduce((s, p) => s + Math.abs(signedArea(p)), 0);
   const round = (points: Point[]) => points.map(([x, y]) => [Math.round(x * 1e6) / 1e6, Math.round(y * 1e6) / 1e6]);
+
+  it("suburban: a house on each plot, of its proportions, set back by the offset", () => {
+    // 5 houses: 3 plots on the top row, 2 on the bottom one, each 50 deep. Spacing 50: houses half
+    // the plot's width and depth, in the middle of its width.
+    const bs = blockBuildings(block("suburban", { count: 5, spacing: 50, offset: 0 }));
+    expect(bs).toHaveLength(5);
+    const third = 200 / 3;
+    expect(round(bs[0].outline)).toEqual(round([[third / 4, 0], [third * 0.75, 0], [third * 0.75, 25], [third / 4, 25]]));
+    // The bottom row's front is the bottom side.
+    expect(round(bs[3].outline)).toEqual([[25, 75], [75, 75], [75, 100], [25, 100]]);
+    // Offset 100: the back on the plot's back edge, the middle line.
+    const back = blockBuildings(block("suburban", { count: 5, spacing: 50, offset: 100 }));
+    expect(round(back[0].outline)[2][1]).toBe(50);
+    expect(round(back[3].outline)[0][1]).toBe(50);
+    // Spacing 0 fills the plots; one house is the whole block.
+    expect(blockBuildings(block("suburban", { count: 4, spacing: 0 })).reduce((s, b) => s + area(b), 0))
+      .toBeCloseTo(200 * 100);
+    expect(round(blockBuildings(block("suburban", { count: 1, spacing: 0 }))[0].outline))
+      .toEqual([[0, 0], [200, 0], [200, 100], [0, 100]]);
+    // Spacing 100: no houses.
+    expect(blockBuildings(block("suburban", { spacing: 100 }))).toEqual([]);
+    expect(suburbanPlots(block("suburban", { count: 5 }))).toHaveLength(5);
+  });
+
+  it("suburban: randomness keeps each house within its plot", () => {
+    const b = block("suburban", { count: 9, spacing: 20, offset: 50, randomness: 100 });
+    const plots = suburbanPlots(b);
+    blockBuildings(b).forEach((bb, i) => {
+      const [x0, y0, x1, y1] = boundingBox(plots[i]);
+      for (const [x, y] of bb.outline) {
+        expect(x).toBeGreaterThanOrEqual(x0 - 1e-9);
+        expect(x).toBeLessThanOrEqual(x1 + 1e-9);
+        expect(y).toBeGreaterThanOrEqual(y0 - 1e-9);
+        expect(y).toBeLessThanOrEqual(y1 + 1e-9);
+      }
+    });
+  });
 
   it("perimeter: packed round a courtyard, corner buildings bent round the corners", () => {
     // 6 buildings: 2 on each long side, 1 on each short one; depth 25. Spaced along the

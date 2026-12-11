@@ -1299,13 +1299,16 @@ function inConvex([x, y]: Point, poly: Point[]): boolean {
  * left out. Randomness changes sizes by up to a third and moves each within
  * its cell. The anchor moves them all together, stopping at the block's
  * edge (see blockMoveAllowed).
+ *
+ * Suburban: a house on each plot (see suburbanLayout).
  */
 export function blockBuildings(b: Block): BlockBuilding[] {
   const { w, h } = blockFrame(b);
   const { outline, mains } = blockShape(w, h, b.chamfered);
   const toMap = blockPoint(b);
   const r = b.randomness / 100;
-  const local = b.pattern === "sparse" ? sparseBuildings(b) : (() => {
+  const local = b.pattern === "sparse" ? sparseBuildings(b)
+    : b.pattern === "suburban" ? suburbanLayout(b).houses : (() => {
     const band = perimeterBand(outline);
     const depth = (Math.min(w, h) / 2) * (b.depth / 100);
     const random = seededRandom(b.seed);
@@ -1517,6 +1520,59 @@ function sparseNodes(b: Block): { corners: Point[]; inside: boolean }[] {
 /** A sparse block's buildings in its own frame (see blockBuildings): those wholly inside it. */
 function sparseBuildings(b: Block): BlockBuilding[] {
   return sparseNodes(b).filter((n) => n.inside).map(({ corners }) => ({ outline: corners, pieces: [corners] }));
+}
+
+/**
+ * A suburban block's plots and houses in its own frame. The block is split
+ * along its middle, parallel to its longer sides, into two rows of plots
+ * back to back, the first row taking the odd one; one plot is the whole
+ * block. Each row is divided evenly, randomness moving each cut by up to a
+ * sixth of a plot's width. A plot's front is on its row's outer side,
+ * the street. Its house is a rectangle of the plot's proportions, `spacing`
+ * % smaller in each direction, in the middle of the plot's width, `offset`
+ * % of the depth the house leaves free behind its front. Randomness
+ * changes a house's size by up to a third and moves it across and into
+ * its plot. Houses shrunk to points are left out.
+ */
+function suburbanLayout(b: Block): { plots: Point[][]; houses: BlockBuilding[] } {
+  const { w, h } = blockFrame(b);
+  const r = b.randomness / 100;
+  const random = seededRandom(b.seed);
+  const along = w >= h;
+  const [len, across] = along ? [w, h] : [h, w];
+  const rows = b.count === 1 ? [1] : [Math.ceil(b.count / 2), Math.floor(b.count / 2)];
+  const depth = across / rows.length;
+  const plots: Point[][] = [];
+  const houses: BlockBuilding[] = [];
+  // In the block's frame, u along its longer sides and v across them.
+  const rect = (u1: number, u2: number, v1: number, v2: number) =>
+    ([[u1, v1], [u2, v1], [u2, v2], [u1, v2]] as Point[]).map(([u, v]): Point => (along ? [u, v] : [v, u]));
+  rows.forEach((k, row) => {
+    const step = len / k;
+    const cuts = [0, ...Array.from({ length: k - 1 }, (_, i) => (i + 1) * step + (random() * r * step) / 6), len];
+    // The row's front (its street side) and the direction into its plots.
+    const [front, inward] = row === 0 ? [0, 1] : [across, -1];
+    cuts.slice(1).forEach((hi, i) => {
+      const lo = cuts[i];
+      const width = hi - lo;
+      plots.push(rect(lo, hi, front, front + inward * depth));
+      const size = Math.min(1, (1 - b.spacing / 100) * (1 + (random() * r) / 3));
+      const [hw, hd] = [width * size, depth * size];
+      if (hw * hd < 1e-9) return;
+      const mid = (lo + hi) / 2 + (random() * r * (width - hw)) / 2;
+      const set = Math.min(1, Math.max(0, b.offset / 100 + (random() * r) / 2)) * (depth - hd);
+      const [v1, v2] = [front + inward * set, front + inward * (set + hd)];
+      const house = rect(mid - hw / 2, mid + hw / 2, Math.min(v1, v2), Math.max(v1, v2));
+      houses.push({ outline: house, pieces: [house] });
+    });
+  });
+  return { plots, houses };
+}
+
+/** A suburban block's plots (see suburbanLayout), in map coordinates. */
+export function suburbanPlots(b: Block): Point[][] {
+  const toMap = blockPoint(b);
+  return suburbanLayout(b).plots.map((p) => p.map(toMap));
 }
 
 /**
