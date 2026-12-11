@@ -239,22 +239,28 @@ export interface Sea extends Park {
  * with quays and beaches along it as along water's. Streets on it are on land: they meet as on the
  * mainland, and one in a tunnel under the water comes up on it. Islands may
  * overlap one another and the mainland. It shares the id numbering of
- * streets, as fringes refer to shorelines by it.
+ * streets, as fringes refer to shorelines by it. Its type is given by where
+ * it was drawn: an island all in water, a peninsula partly on land (with no
+ * shoreline there, as land meets land), a hill all on land, drawn shaded. It
+ * keeps it when moved.
  */
 export interface Island extends Park {
-  type: "island";
+  type: IslandType;
   shape: BasinShape;
 }
+
+export const ISLAND_TYPES = ["island", "peninsula", "hill"] as const;
+export type IslandType = (typeof ISLAND_TYPES)[number];
 
 /** What has a shoreline: water, or an island or a seashore's land. */
 export type Shore = Road | Island;
 
 /** Land drawn over water: an island, or a seashore's land (see Sea). */
 export function isIsland(s: Shore): boolean {
-  return s.type === "island" || s.type === "land";
+  return (ISLAND_TYPES as readonly string[]).includes(s.type) || s.type === "land";
 }
 
-export const FRINGE_TYPES = ["quay", "beach"] as const;
+export const FRINGE_TYPES = ["quay", "beach", "thicket"] as const;
 export type FringeType = (typeof FRINGE_TYPES)[number];
 
 /**
@@ -270,13 +276,14 @@ export interface ShoreEnd {
 
 /**
  * A shoreline fringe: a band along a stretch of a shoreline, a quay on its
- * land side or a beach on its water side. Where water objects meet, their
+ * land side, a beach on its water side, or a thicket (green, nameless) on its
+ * land side, narrowing at its ends as a beach. Where water objects meet, their
  * shorelines merge into one (see geometry.shoreRuns); a fringe follows the
  * merged shoreline from one end to the other, wherever the waters move, but
  * only along the water shorelines it was drawn along: water added across it
  * later breaks it. Its outer border moves with its width; its inner border
  * is the shoreline. A quay meets streets, railways and squares as a street
- * does, whatever its water does; a beach meets none. Fringes share the id
+ * does, whatever its water does; a beach or thicket meets none. Fringes share the id
  * numbering of streets.
  */
 export interface Fringe {
@@ -974,10 +981,14 @@ export class CityMap {
     return basin;
   }
 
-  /** points: see BASIN_SHAPES. Islands are numbered by name apart from streets. */
-  addIsland(shape: BasinShape, points: Point[]): Island {
+  /**
+   * points: see BASIN_SHAPES. Named and numbered per type, apart from
+   * streets: "Island #1", "Peninsula #1", "Hill #1".
+   */
+  addIsland(shape: BasinShape, points: Point[], type: IslandType = "island"): Island {
+    const number = this.islands.filter((i) => i.type === type).length + 1;
     const island: Island = {
-      id: this.nextStreetId(), name: `Island #${this.islands.length + 1}`, type: "island", shape,
+      id: this.nextStreetId(), name: `${type[0].toUpperCase()}${type.slice(1)} #${number}`, type, shape,
       points, labelDx: 0, labelDy: 0,
     };
     this.islands.push(island);
@@ -1002,13 +1013,14 @@ export class CityMap {
   }
 
   /**
-   * A quay or beach of the course (see Fringe), as wide as a new street.
-   * Named and numbered per type: "Quay #1", ...
+   * A fringe of the course (see Fringe), as wide as a new street. Named and
+   * numbered per type: "Quay #1", "Beach #1", ...; a thicket is nameless.
    */
   addFringe(type: FringeType, course: Pick<Fringe, "from" | "to" | "via">): Fringe {
     const number = this.fringes.filter((f) => f.type === type).length + 1;
     const fringe: Fringe = {
-      id: this.nextStreetId(), name: `${type === "quay" ? "Quay" : "Beach"} #${number}`,
+      id: this.nextStreetId(),
+      name: type === "thicket" ? "" : `${type === "quay" ? "Quay" : "Beach"} #${number}`,
       type, from: course.from, to: course.to, via: course.via,
       width: this.style.streetWidth, labels: [0.5], over: [],
     };

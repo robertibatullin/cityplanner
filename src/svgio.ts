@@ -8,7 +8,7 @@ import {
   CASTLE_PROTRUSION, CASTLE_TOWERS, type CastleShape, type CastleTowers, CityMap,
   DEFAULT_MAP_HEIGHT,
   DEFAULT_MAP_WIDTH, type District, type Fringe, FRINGE_TYPES, type FringeType, type Grid,
-  GRID_TYPES, GRID_WINDING, type GridType, innerIndexes, isBoxShape, type Island, LANDMARK_KINDS, type Landmark, type LandmarkKind, type Park, type Sea, SHAPE_KINDS,
+  GRID_TYPES, GRID_WINDING, type GridType, innerIndexes, isBoxShape, type Island, ISLAND_TYPES, type IslandType, LANDMARK_KINDS, type Landmark, type LandmarkKind, type Park, type Sea, SHAPE_KINDS,
   type ShapeKind, type ShoreEnd, type Square, type Station, STREET_TYPES, type Street, type StreetType,
   ICONLESS_KINDS, type IconlessKind, DEFAULT_TITLE, type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
 } from "./model";
@@ -368,8 +368,11 @@ function parseBasin(el: Element): Basin {
   };
 }
 
+/** An island; of files of older versions, with no type: an island. */
 function parseIsland(el: Element): Island {
-  return { ...parseShaped<BasinShape>(el, "island", BASIN_SHAPES), type: "island" };
+  const type = (el.getAttribute("data-type") ?? "island") as IslandType;
+  if (!ISLAND_TYPES.includes(type)) malformed("data-type", type);
+  return { ...parseShaped<BasinShape>(el, "island", BASIN_SHAPES), type };
 }
 
 /** A seashore's corners are found from the canvas size once the map is read. */

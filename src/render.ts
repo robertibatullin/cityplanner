@@ -308,16 +308,19 @@ export function renderMap(
     if (land.name) addAreaLabel("corners" in land ? "sea" : "island", land, st.labelColor);
     const box = boundingBox(roadOutline(s));
     const onIt = map.parks.filter((p) => boxesOverlap(box, boundingBox(p.points)));
-    if (onIt.length === 0) continue;
-    const clipId = `island-clip-${s.id}`;
-    const clip = svgEl(doc, "clipPath", { id: clipId });
-    clip.append(svgEl(doc, "polygon", { points: pointsAttr(roadOutline(s)) }));
-    defs.append(clip);
-    const g = svgEl(doc, "g", { class: "island-parks", "clip-path": `url(#${clipId})` });
-    g.append(...onIt.map((p) => svgEl(doc, "polygon", {
-      "data-park": String(p.id), points: pointsAttr(p.points), ...parkPaint(st),
-    })));
-    water.append(g);
+    if (onIt.length > 0) {
+      const clipId = `island-clip-${s.id}`;
+      const clip = svgEl(doc, "clipPath", { id: clipId });
+      clip.append(svgEl(doc, "polygon", { points: pointsAttr(roadOutline(s)) }));
+      defs.append(clip);
+      const g = svgEl(doc, "g", { class: "island-parks", "clip-path": `url(#${clipId})` });
+      g.append(...onIt.map((p) => svgEl(doc, "polygon", {
+        "data-park": String(p.id), points: pointsAttr(p.points), ...parkPaint(st),
+      })));
+      water.append(g);
+    }
+    // A hill's shade lies over the parks on it.
+    if (land.type === "hill") water.append(renderHillShade(doc, defs, land as Island));
   }
   // Shorelines (see geometry.shoreRuns), hidden under what passes over them. An island's is
   // hidden under what passes over the water it lies in.
@@ -708,9 +711,50 @@ function renderSeashore(doc: Document, sea: Sea, fill: string): SVGPolygonElemen
   return svgEl(doc, "polygon", { ...attrs, points: pointsAttr(seaOutline(sea)), fill, stroke: "none" });
 }
 
-/** An island's main shape: its fill, in the land color. Its shoreline is drawn with the water's. */
+/**
+ * An island's main shape: its fill, in the land color. Its shoreline is drawn
+ * with the water's. A peninsula or hill has its data-type; an island, of
+ * files of older versions too, none.
+ */
 function renderIsland(doc: Document, i: Island, st: MapStyle): SVGPolygonElement {
-  return svgEl(doc, "polygon", { ...shapedAttrs("island", i), fill: st.landColor, stroke: "none" });
+  const attrs = shapedAttrs("island", i);
+  if (i.type !== "island") attrs["data-type"] = i.type;
+  return svgEl(doc, "polygon", { ...attrs, fill: st.landColor, stroke: "none" });
+}
+
+/** A hill's shade is as wide as this share of the smaller side of its box. */
+const HILL_SHADE = 0.08;
+const HILL_SHADE_OPACITY = 0.25;
+
+/**
+ * A hill's shade, lit from the upper left: a soft dark band inside its
+ * outline, widest along its lower right sides, none along the upper left.
+ * Its outline is stroked, shifted up left, blurred and clipped to the hill.
+ * Clicks pass through it.
+ */
+function renderHillShade(doc: Document, defs: SVGDefsElement, h: Island): SVGGElement {
+  const outline = roadOutline(h);
+  const [x0, y0, x1, y1] = boundingBox(outline);
+  const w = HILL_SHADE * Math.min(x1 - x0, y1 - y0);
+  const clip = svgEl(doc, "clipPath", { id: `hill-clip-${h.id}` });
+  clip.append(svgEl(doc, "polygon", { points: pointsAttr(outline) }));
+  // The filter's region holds the whole blurred stroke.
+  const blur = svgEl(doc, "filter", {
+    id: `hill-blur-${h.id}`, filterUnits: "userSpaceOnUse",
+    x: fmt(x0 - 4 * w), y: fmt(y0 - 4 * w), width: fmt(x1 - x0 + 8 * w), height: fmt(y1 - y0 + 8 * w),
+  });
+  blur.append(svgEl(doc, "feGaussianBlur", { stdDeviation: fmt(w / 2) }));
+  defs.append(clip, blur);
+  const g = svgEl(doc, "g", {
+    class: "hill-shade", "data-island": String(h.id), "clip-path": `url(#hill-clip-${h.id})`,
+    "pointer-events": "none",
+  });
+  g.append(svgEl(doc, "polygon", {
+    points: pointsAttr(outline.map(([x, y]): Point => [x - w, y - w])),
+    fill: "none", stroke: "#000000", "stroke-width": fmt(2 * w), "stroke-linejoin": "round",
+    opacity: HILL_SHADE_OPACITY, filter: `url(#hill-blur-${h.id})`,
+  }));
+  return g;
 }
 
 /**
@@ -722,7 +766,7 @@ function shoreEndAttr({ water, side, pos }: ShoreEnd): string {
 }
 
 /**
- * A quay or beach: its main shape, an invisible outline of all its bands to
+ * A quay, beach or thicket: its main shape, an invisible outline of all its bands to
  * click and mark it by; then, per band of it (see geometry.fringeBands), its
  * fill and its outer border. Its inner border is the shoreline, drawn with
  * the water's; where a quay passes over other water by a bridge (`bridges`),
@@ -749,16 +793,18 @@ function renderFringe(
     d: bands.map((band) => `${pathData(bandOutline(band))}Z`).join(""),
     fill: "none", stroke: "none",
   }));
-  const quay = f.type === "quay";
+  // A thicket is painted as a park.
+  const [fill, stroke, strokeWidth] = f.type === "quay" ? [st.streetFill, st.streetStroke, STREET_STROKE_WIDTH]
+    : f.type === "beach" ? [st.beachFill, st.beachStroke, STREET_STROKE_WIDTH]
+      : [st.parkFill, st.parkLabelColor, PARK_STROKE_WIDTH];
   for (const band of bands) {
     g.append(
       svgEl(doc, "polygon", {
-        "data-fringe": id, points: pointsAttr(bandOutline(band)),
-        fill: quay ? st.streetFill : st.beachFill, stroke: "none",
+        "data-fringe": id, points: pointsAttr(bandOutline(band)), fill, stroke: "none",
       }),
       svgEl(doc, "polyline", {
         "data-fringe": id, points: pointsAttr(band[1]), fill: "none",
-        stroke: quay ? st.streetStroke : st.beachStroke, "stroke-width": STREET_STROKE_WIDTH,
+        stroke, "stroke-width": strokeWidth,
       }),
     );
   }

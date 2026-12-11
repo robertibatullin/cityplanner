@@ -19,7 +19,7 @@ import {
   type Border, type Building, type BuildingShape, type Castle,
   DEFAULT_BORDER, DEFAULT_TITLE, type Title, type CastleShape, type CastleTowers,
   CityMap, type District, fixedJunction, type Fringe,
-  type FringeType,
+  type FringeType, type IslandType,
   type Grid, type GridType, innerIndexes, isBoxShape, type Island, isIsland, isWater,
   LANDMARK_KINDS, LANDMARK_LABEL_OFFSET, LANDMARK_LABEL_RANGE, type LandmarkKind, type Layers,
   type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, pairKey, possibleLayers,
@@ -34,7 +34,7 @@ import { DISTRICT_COLORS, type MapStyle, toMeters, toPixels } from "./style";
 /**
  * street: a straight street; polyline: a street of straight segments; curve:
  * a curved street; ring: a ring street; waterway: a waterway of any of these
- * shapes (see WaterwayShape); fringe: a quay or beach; grid: a street or
+ * shapes (see WaterwayShape); fringe: a quay, beach or thicket; grid: a street or
  * waterway grid; station: a railway network; block: a city block; landmark:
  * a landmark, or a label with no icon (see ICONLESS_KINDS); distance, area
  * and population: measurements (see Measurement), which change nothing.
@@ -177,8 +177,8 @@ export type Selection =
   | { kind: "group"; refs: ObjectRef[] }
   | null;
 
-/** What can be merged with what: streets, railways, waterways, quays, beaches. */
-type Family = "street" | "railway" | "waterway" | "quay" | "beach";
+/** What can be merged with what: streets, railways, waterways, and fringes of one type. */
+type Family = "street" | "railway" | "waterway" | FringeType;
 
 /**
  * Shorter streets and polygon edges are taken for a double click or a shaky
@@ -995,21 +995,31 @@ export class Editor {
         return;
       }
     }
-    if ((tool === "basin" || tool === "island") && this.wrongSurface(points, tool === "basin")) return;
+    if (tool === "basin" && this.wrongSurface(points, true)) return;
     this.saveUndo();
     if (tool === "building") this.map.addBuilding(shape, points);
     else if (tool === "castle") this.map.addCastle(castle.shape, castle.towers, castle.points);
     else if (tool === "square") this.map.addSquare(shape as ShapeKind, points);
-    else if (tool === "island") this.map.addIsland(this.shapeKind as BasinShape, points);
+    else if (tool === "island") this.map.addIsland(this.shapeKind as BasinShape, points, this.islandType(points));
     else this.map.addBasin(this.shapeKind as BasinShape, points);
     this.pending = [];
     this.changed();
   }
 
   /**
+   * What the island tool makes of a shape of these points: an island if all
+   * lie on water, a hill if all on land (islands' included), a peninsula if
+   * some on either.
+   */
+  private islandType(points: Point[]): IslandType {
+    const wet = points.filter((p) => this.wetAt(p)).length;
+    return wet === points.length ? "island" : wet === 0 ? "hill" : "peninsula";
+  }
+
+  /**
    * New water (water true) may not have all its points on water, nor new
-   * land (an island, or a seashore's land) all on land, islands' included;
-   * lying partly on either is allowed. If it would, alerts and returns true.
+   * land (a seashore's land) all on land, islands' included; lying partly
+   * on either is allowed. If it would, alerts and returns true.
    */
   private wrongSurface(points: Point[], water: boolean): boolean {
     if (!points.every((p) => this.wetAt(p) === water)) return false;
@@ -2132,7 +2142,7 @@ export class Editor {
   }
 
   /**
-   * The object's menu; a nameless object other than a railway, which has no
+   * The object's menu; a nameless object other than a railway or thicket, which have no
    * name, offers "Add label" first, opening the name editor at window point
    * `at`. A named street, waterway, quay or beach offers "Add label" too:
    * another label of its name, at the point of it nearest `at`; and,
@@ -2144,7 +2154,9 @@ export class Editor {
     if (ref.kind === "grid") return this.gridMenu(obj as Grid);
     if (ref.kind === "block") return this.blockMenu(obj as Block);
     const items = this.objectItems(ref);
-    if (!("name" in obj) || ("type" in obj && obj.type === "railway")) return items;
+    if (!("name" in obj) || ("type" in obj && (obj.type === "railway" || obj.type === "thicket"))) {
+      return items;
+    }
     if (!obj.name) return [{ label: "Add label", action: () => this.editName(ref, at) }, ...items];
     if (ref.kind !== "street" && ref.kind !== "fringe") return items;
     const way = obj as Street | Fringe;
@@ -2651,12 +2663,13 @@ export class Editor {
   mergeRefusal(refs: ObjectRef[]): string | null {
     const family = this.family(refs[0]);
     if (refs.length < 2 || refs.some((r) => this.family(r) !== family)) {
-      return "Only streets, railways, waterways, quays or beaches of one kind can be merged.";
+      return "Only streets, railways, waterways, quays, beaches or thickets of one kind can be merged.";
     }
     const widths = refs.map((r) => this.map.get(r.kind as "street" | "fringe", r.id)!.width);
     if (widths.some((w) => w !== widths[0])) return "Only ways of equal width can be merged.";
-    if ((family === "quay" || family === "beach") && !this.mergedCourse(refs)) {
-      return `Only ${family === "quay" ? "quays" : "beaches"} of the same shoreline can be merged.`;
+    if (refs[0].kind === "fringe" && !this.mergedCourse(refs)) {
+      const plural = { quay: "quays", beach: "beaches", thicket: "thickets" }[family as FringeType];
+      return `Only ${plural} of the same shoreline can be merged.`;
     }
     const networked = refs.filter((r) => r.kind === "street" && this.map.stationOf(r.id));
     if (networked.length > 1) {
@@ -2857,7 +2870,7 @@ export class Editor {
     const fringe = ref.kind === "fringe" ? this.map.get("fringe", ref.id)! : null;
     const special = street && (street.type === "railway" || isWater(street));
     const what = special ? (street.type === "railway" ? "railway" : "waterway") : fringe ? fringe.type
-      : ref.kind === "station" ? "railway network" : this.isIconless(ref) ? "label" : ref.kind;
+      : ref.kind === "island" ? this.map.get("island", ref.id)!.type : ref.kind === "station" ? "railway network" : this.isIconless(ref) ? "label" : ref.kind;
     const del: MenuItem = { label: `Delete ${what}`, action: () => this.deleteSelected() };
     const split: MenuItem[] = street && !street.ring && splitLine(street).length > 1
       ? [{ label: "Split", action: () => this.split(street) }] : [];

@@ -8,7 +8,7 @@ import {
   CityMap, DEFAULT_TITLE, isWater, LANDMARK_LABEL_RANGE, type ObjectRef, type ShoreEnd, upperStreet, wayName,
 } from "../src/model";
 import { DEFAULT_STYLE, DISTRICT_COLORS } from "../src/style";
-import { serializeMap } from "../src/svgio";
+import { parseMap, serializeMap } from "../src/svgio";
 
 let host: HTMLElement;
 let editor: Editor;
@@ -2612,9 +2612,6 @@ describe("Sea background", () => {
     box("basin", 100, 300); // all on the open sea
     expect(alert).toHaveBeenLastCalledWith(SURFACE_MESSAGES.water);
     expect(editor.map.basins).toHaveLength(0);
-    box("island", 800, 1000); // all on Land #1
-    expect(alert).toHaveBeenLastCalledWith(SURFACE_MESSAGES.land);
-    expect(editor.map.islands).toHaveLength(0);
     box("basin", 500, 700);
     box("island", 100, 300);
     expect(editor.map.basins).toHaveLength(1);
@@ -2626,20 +2623,39 @@ describe("Sea background", () => {
     editor.seaClick(150, 200);
     editor.seaClick(0, 250);
     editor.seaClick(50, 200);
-    expect(alert).toHaveBeenCalledTimes(3);
+    expect(alert).toHaveBeenCalledTimes(2);
     expect(editor.map.seas).toHaveLength(1);
 
-    // On land: an island on the mainland, a canal all in a basin.
+    // On land: a canal all in a basin.
     alert.mockClear();
     editor.setMap(new CityMap());
-    box("island", 100, 300);
     box("basin", 100, 300);
     editor.tool = "waterway";
     editor.waterwayShape = "street";
     editor.streetClick(150, 200);
     editor.streetClick(250, 200);
-    expect(alert.mock.calls).toEqual([[SURFACE_MESSAGES.land], [SURFACE_MESSAGES.water]]);
+    expect(alert.mock.calls).toEqual([[SURFACE_MESSAGES.water]]);
     expect(editor.map.streets).toHaveLength(0);
+  });
+
+  it("makes an island in water, a peninsula partly on land and a hill all on land", () => {
+    seaMap();
+    const box = (x1: number, x2: number) => {
+      editor.tool = "island";
+      editor.boxClick(x1, 100);
+      editor.boxClick(x2, 300);
+    };
+    box(100, 300); // all on the open sea
+    box(500, 700); // across the seashore
+    box(800, 1000); // all on Land #1
+    box(850, 950); // on that hill
+    expect(editor.map.islands.map((i) => [i.type, i.name])).toEqual([
+      ["island", "Island #1"], ["peninsula", "Peninsula #1"], ["hill", "Hill #1"], ["hill", "Hill #2"],
+    ]);
+    // Hills are shaded; their shade is not taken for an island of the file.
+    expect(host.querySelectorAll("g.hill-shade")).toHaveLength(2);
+    const loaded = parseMap(serializeMap(editor.map));
+    expect(loaded.islands.map((i) => i.type)).toEqual(["island", "peninsula", "hill", "hill"]);
   });
 
   it("names the open sea in junction menus", () => {

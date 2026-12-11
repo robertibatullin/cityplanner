@@ -364,10 +364,6 @@ export class App {
       },
       { label: "Seashore", ...tool("sea") },
       {
-        label: "Island", checked: ed.tool === "island",
-        submenu: this.shapeItems("island"),
-      },
-      {
         label: "Shoreline fringe", shortcut: "F", checked: ed.tool === "fringe",
         submenu: this.fringeItems(),
       },
@@ -417,12 +413,16 @@ export class App {
         submenu: this.shapeItems("square"),
       },
       { label: "Water", checked: water.some((item) => item.checked), submenu: water },
+      {
+        label: "Island/peninsula/hill", checked: ed.tool === "island",
+        submenu: this.shapeItems("island"),
+      },
       { label: "Border…", action: () => void ed.editBorder() },
       { label: "Title…", action: () => void ed.editTitle() },
     ]);
   }
 
-  /** Choices of the fringe tool: quay or beach. */
+  /** Choices of the fringe tool: quay, beach or thicket. */
   private fringeItems(): MenuItem[] {
     const ed = this.editor;
     const item = (label: string, type: FringeType): MenuItem => ({
@@ -433,7 +433,7 @@ export class App {
         ed.tool = "fringe";
       },
     });
-    return byLabel([item("Quay", "quay"), item("Beach", "beach")]);
+    return byLabel([item("Quay", "quay"), item("Beach", "beach"), item("Thicket", "thicket")]);
   }
 
   /** Choices of the street grid tool, or waterway grid tool if `water`: one per grid type. */
@@ -602,7 +602,7 @@ export class App {
         return ed.seaShoreDone ? `Seashore: click the ${ed.map.openSea ? "land" : "sea"} side` + cancel
           : "Seashore: click points, end at the canvas edge" + cancel;
       case "fringe": {
-        const what = ed.fringeType === "quay" ? "Quay" : "Beach";
+        const what = capitalized(ed.fringeType);
         return drawing ? `${what}: click the other end (clockwise round a basin)` + cancel
           : `${what}: click a shoreline`;
       }
@@ -616,7 +616,8 @@ export class App {
       case "basin":
       case "island": {
         const name = {
-          building: "Building", castle: "Castle", square: "Square", basin: "Basin", island: "Island",
+          building: "Building", castle: "Castle", square: "Square", basin: "Basin",
+          island: "Island/peninsula/hill",
         }[tool];
         const towers = tool === "castle" ? `, ${TOWER_NAMES[ed.castleTowers].toLowerCase()}` : "";
         const what = `${name} (${SHAPE_NAMES[ed.shapeKind]}${towers})`;

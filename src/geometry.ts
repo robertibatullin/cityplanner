@@ -2041,8 +2041,13 @@ function densify(path: Point[], step: number): Point[] {
 
 // ---------- shorelines and their fringes ----------
 
-/** A beach narrows to nothing over this many of its widths at each end. */
+/** A beach or thicket narrows to nothing over this many of its widths at each end. */
 const BEACH_TAPER = 2;
+
+/** Which way a fringe's band lies from its shoreline: 1 toward land, -1 toward the water (a beach). */
+function fringeSide(f: Fringe): number {
+  return f.type === "beach" ? -1 : 1;
+}
 /** Ends of shoreline runs this close (map px) join: where shorelines of two waters merge. */
 const JOIN_DISTANCE = 1e-3;
 
@@ -2326,8 +2331,8 @@ interface Stretch {
 
 /**
  * The bands of the fringes, by id: along each stretch of shoreline, the
- * outer border lies toward land for a quay, toward the water for a beach. A
- * quay keeps its width; a beach narrows to nothing at its ends. Where
+ * outer border lies toward land for a quay or thicket, toward the water for a
+ * beach. A quay keeps its width; a beach or thicket narrows to nothing at its ends. Where
  * fringes of one type overlap along a shoreline, they merge: across the
  * overlap the width passes smoothly from the one's to the other's, and an
  * end inside another is not narrowed. Their bands there coincide.
@@ -2367,10 +2372,10 @@ export function fringeBands(all: FringeShores[]): Map<number, Band[]> {
     const [a, b] = s.overlap;
     return (a > 0 ? smoothStep(at / a) : 1) * (b > 0 ? smoothStep((s.length - at) / b) : 1);
   };
-  /** A stretch's own width at distance `at` along it: a beach narrows at a free end. */
+  /** A stretch's own width at distance `at` along it: a beach or thicket narrows at a free end. */
   const width = (s: Stretch, at: number) => {
     const w = s.fringe.width;
-    if (s.fringe.type !== "beach") return w;
+    if (s.fringe.type === "quay") return w;
     const taper = Math.min(BEACH_TAPER * w, s.length / 2);
     const end = Math.min(s.overlap[0] > 0 ? Infinity : at, s.overlap[1] > 0 ? Infinity : s.length - at);
     return end < taper ? w * Math.sin((Math.PI / 2) * (end / taper)) : w;
@@ -2389,7 +2394,7 @@ export function fringeBands(all: FringeShores[]): Map<number, Band[]> {
       }
       return sum > 0 ? total / sum : width(s, s.along[k]);
     });
-    const unit = offsetPolyline(s.line, s.fringe.type === "beach" ? -1 : 1);
+    const unit = offsetPolyline(s.line, fringeSide(s.fringe));
     const outer = s.line.map(([x, y], k): Point =>
       [x + (unit[k][0] - x) * widths[k], y + (unit[k][1] - y) * widths[k]]);
     bands.get(s.fringe.id)!.push([s.line, cutLoops(s.line, outer)]);
@@ -2435,7 +2440,7 @@ export function bandOutline([shore, outer]: Band): Point[] {
 export function fringeLabelLine(f: Fringe, shores: Point[][], waters: Shore[]): Point[] {
   if (shores.length === 0) return [shorePoint(f.from, waters), shorePoint(f.to, waters)];
   const longest = shores.reduce((p, q) => (pathLength(q) > pathLength(p) ? q : p));
-  return offsetPolyline(longest, ((f.type === "beach" ? -1 : 1) * f.width) / 2);
+  return offsetPolyline(longest, (fringeSide(f) * f.width) / 2);
 }
 
 // ---------- street grids ----------

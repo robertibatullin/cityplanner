@@ -797,6 +797,18 @@ describe("shoreline fringes", () => {
     expect(edge.filter(([x]) => x >= 40 && x <= 60).every(([, y]) => y > 10 - 1e-6)).toBe(true);
   });
 
+  it("puts a nameless thicket on land, tapering at its ends", () => {
+    const { m, basin } = box();
+    const c = course(m, { water: basin.id, side: 0, pos: 0.05 }, { water: basin.id, side: 0, pos: 0.2 });
+    const thicket = m.addFringe("thicket", c);
+    expect(thicket.name).toBe("");
+    thicket.width = 10;
+    const [, edge] = fringeBand(thicket, c.line);
+    expect(edge[0][1]).toBeCloseTo(0);
+    expect(edge[edge.length - 1][1]).toBeCloseTo(0);
+    expect(Math.min(...edge.map(([, y]) => y))).toBeCloseTo(-10);
+  });
+
   it("puts a waterway's quays outside it, on either side", () => {
     const m = new CityMap();
     const canal = m.addWaterway([[0, 100], [400, 100]]); // 20 wide

@@ -127,7 +127,7 @@ describe("SVG file format", () => {
     return m.addFringe(type, fringeCourse(a, b, shoreRuns(waters), waters, false)!);
   }
 
-  it("round-trips quays and beaches", () => {
+  it("round-trips quays, beaches and thickets", () => {
     const m = new CityMap(900, 600);
     const river = m.addWaterway([[300, 0], [350, 300], [300, 600]], [1]);
     const quay = addFringe(m, "quay",
@@ -136,9 +136,10 @@ describe("SVG file format", () => {
     const basin = m.addBasin("rectangle", [[500, 100], [600, 100], [600, 200], [500, 200]]);
     addFringe(m, "beach", { water: basin.id, side: 0, pos: 0.9 }, { water: basin.id, side: 0, pos: 0.2 })
       .width = 35;
+    addFringe(m, "thicket", { water: river.id, side: 0, pos: 0.2 }, { water: river.id, side: 0, pos: 0.7 });
     const text = serializeMap(m);
     const loaded = parseMap(text);
-    expect(loaded.fringes).toHaveLength(2);
+    expect(loaded.fringes).toHaveLength(3);
     loaded.fringes.forEach((f, i) => {
       const { from, to } = m.fringes[i];
       expect(f).toEqual({ ...m.fringes[i], from: { ...from, pos: f.from.pos }, to: { ...to, pos: f.to.pos } });
