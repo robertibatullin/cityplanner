@@ -135,7 +135,7 @@ function clashing(a: Shaped, b: Shaped): boolean {
 
 /** A building, castle, square, station or block, as far as its overlapping others goes. */
 type ShapedLike = Pick<Building | Square, "shape" | "points">
-  | Pick<Castle, "shape" | "points" | "towers"> | Block;
+  | Pick<Castle, "shape" | "points" | "towers" | "protrusion"> | Block;
 /** A building, castle, square, station or block of the map or to be added, and its kind. */
 interface ShapedItem {
   kind: Shaped;
@@ -1615,10 +1615,24 @@ export class Editor {
     if (p && drag.move(drag.last, p)) drag.last = p;
   }
 
+  /**
+   * The drag ends. Where it took the dragged objects, none may overlap one it
+   * may not (see clashing; not tested on the way, see clashes): if one does,
+   * all goes back to where the drag began, with a message.
+   */
   private onDragEnd(): void {
     const drag = this.drag;
     if (!drag) return;
     this.drag = null;
+    if (drag.last && !drag.end) {
+      const refs = this.draggedRefs().filter((r): r is ObjectRef & { kind: Shaped } => isShaped(r.kind));
+      const clash = this.clashTest(refs)(refs.map((r) => this.shapedRef(r)));
+      if (clash) {
+        this.map = this.undoStack.pop()!; // as saved when the drag began
+        this.clashed = clash;
+        this.stale = true;
+      }
+    }
     if (this.stale) this.redraw(); // the drag's changes, drawn once it ends
     if (!drag.last) drag.click?.();
     else drag.end?.();
@@ -1766,10 +1780,7 @@ export class Editor {
       const shift: [number, number] = [b.shift[0] + ((dx * u[0] + dy * u[1]) * b.columns) / w,
         b.shift[1] + ((dx * v[0] + dy * v[1]) * b.rows) / h];
       if (!blockMoveAllowed(b, { ...b, shift })) return false; // they stop at the block's edge
-      if (this.clashTest([ref])([{ kind: "block", obj: { ...b, shift } }])) {
-        this.clashed = "block";
-        return false;
-      }
+      if (this.clashes([ref], [{ kind: "block", obj: { ...b, shift } }])) return false;
       b.shift = shift;
     } else if (ref.kind === "block" && !whole) {
       const b = this.map.get("block", ref.id)!;
@@ -1818,9 +1829,20 @@ export class Editor {
     if (!isShaped(ref.kind)) return true;
     const { kind, obj } = this.shapedRef({ kind: ref.kind, id: ref.id });
     if ("shape" in obj && !shapeFits(obj.shape, points)) return false;
-    const clash = this.clashTest([ref])([{ kind, obj: { ...obj, points } }]);
+    return !this.clashes([ref], [{ kind, obj: { ...obj, points } }]);
+  }
+
+  /**
+   * The items would overlap ones of the map they may not (see clashing), but
+   * those of `except`: their kind noted in `clashed`. Not tested during a
+   * drag, which may pass over others on its way: only where it ends is (see
+   * onDragEnd), and so each drag step stays quick.
+   */
+  private clashes(except: ObjectRef[], items: ShapedItem[]): boolean {
+    if (this.drag) return false;
+    const clash = this.clashTest(except)(items);
     if (clash) this.clashed = clash;
-    return clash === null;
+    return clash !== null;
   }
 
   /**
@@ -1939,10 +1961,7 @@ export class Editor {
       // Directions where the buildings would not keep off the courtyard's corners, or would go out
       // of the block, are skipped.
       if (!blockMoveAllowed(b, { ...b, ...values })) return false;
-      if (this.clashTest([ref])([{ kind: "block", obj: { ...b, ...values } }])) {
-        this.clashed = "block";
-        return false;
-      }
+      if (this.clashes([ref], [{ kind: "block", obj: { ...b, ...values } }])) return false;
       Object.assign(b, values);
     } else if (ref.kind === "station") {
       const s = this.map.get("station", ref.id)!;
@@ -2309,6 +2328,34 @@ export class Editor {
     this.changed();
   }
 
+  // ---------- castles ----------
+
+  /** Ask a castle's tower protrusion (see Castle.protrusion), 0 to 100, and set it (see setCastle). */
+  private askProtrusion(c: Castle): void {
+    const answer = window.prompt("Tower protrusion, % of tower width (0 to 100):", String(c.protrusion));
+    if (answer === null) return;
+    const n = Number(answer);
+    if (!Number.isFinite(n) || n < 0 || n > 100) {
+      window.alert("Tower protrusion must be a number from 0 to 100.");
+      return;
+    }
+    this.setCastle(c, { protrusion: n });
+  }
+
+  /** Change the castle's values; refused, with a message, if it would then overlap another. */
+  setCastle(c: Castle, values: Partial<Castle>): void {
+    const changed = { ...c, ...values };
+    if (JSON.stringify(changed) === JSON.stringify(c)) return;
+    if (this.clashes([{ kind: "castle", id: c.id }], [{ kind: "castle", obj: changed }])) {
+      window.alert(CLASH_MESSAGES.castle);
+      this.clashed = null;
+      return;
+    }
+    this.saveUndo();
+    Object.assign(c, values);
+    this.changed();
+  }
+
   // ---------- city blocks ----------
 
   /** Add a city block of the box corners, of the current pattern; refused if its buildings would overlap others. */
@@ -2525,11 +2572,7 @@ export class Editor {
         const { kind, obj } = this.shapedRef(r);
         return { kind, obj: { ...obj, points: obj.points.map(([x, y]): Point => [x + dx, y + dy]) } };
       });
-    const clash = this.clashTest(refs)(moved);
-    if (clash) {
-      this.clashed = clash;
-      return false;
-    }
+    if (this.clashes(refs, moved)) return false;
     const movedDistricts = refs.filter((r) => r.kind === "district").map((r) => r.id);
     for (const ref of refs) {
       const old = this.map.get(ref.kind, ref.id)!;
@@ -2857,6 +2900,10 @@ export class Editor {
           : { label: "Add landmark icon", submenu: icons },
         del,
       ];
+    }
+    if (ref.kind === "castle" && this.map.get("castle", ref.id)!.towers === "round") {
+      const c = this.map.get("castle", ref.id)!;
+      return [{ label: "Tower protrusion…", action: () => this.askProtrusion(c) }, del];
     }
     if (ref.kind === "district") {
       const d = this.map.get("district", ref.id)!;

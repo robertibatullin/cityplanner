@@ -990,7 +990,7 @@ describe("castle", () => {
         expect(outline.some(([u, v]) => Math.hypot(u - x, v - y) < 1e-9)).toBe(true);
       }
     }
-    expect(castleParts({ points: rect, towers: "bastion" })).toEqual([rect]);
+    expect(castleParts({ points: rect, towers: "bastion", protrusion: 25 })).toEqual([rect]);
   });
 
   it("has bastions with faces parallel to the walls at any angle", () => {
@@ -1002,18 +1002,22 @@ describe("castle", () => {
   });
 
   it("has round towers, 30 wide, their centres 7.5 out from the corners", () => {
-    const parts = castleParts({ points: rect, towers: "round" });
+    const parts = castleParts({ points: rect, towers: "round", protrusion: 25 });
     expect(parts).toHaveLength(5);
     const [x1, y1, x2, y2] = boundingBox(parts[3]); // at (120, 60)
     expect((x1 + x2) / 2).toBeCloseTo(120 + 7.5 / Math.SQRT2);
     expect((y1 + y2) / 2).toBeCloseTo(60 + 7.5 / Math.SQRT2);
     expect(x2 - x1).toBeCloseTo(30);
+    // Protrusion 50: half a width out, touching the corner from outside.
+    const [u1, v1, u2] = boundingBox(castleParts({ points: rect, towers: "round", protrusion: 50 })[3]);
+    expect((u1 + u2) / 2).toBeCloseTo(120 + 15 / Math.SQRT2);
+    expect(v1).toBeGreaterThan(45);
   });
 
   it("is walled along its outline", () => {
     // Bastions 40 wide, 10 out: faces of 50 and flanks of 10; 40 of each wall free.
     const square: Point[] = [[0, 0], [120, 0], [120, 120], [0, 120]];
-    const walls = castleWalls(castleParts({ points: bastionOutline(square), towers: "bastion" }));
+    const walls = castleWalls(castleParts({ points: bastionOutline(square), towers: "bastion", protrusion: 25 }));
     expect(walls.reduce((sum, w) => sum + pathLength(w), 0)).toBeCloseTo(4 * 120 + 4 * 40);
   });
 
@@ -1022,7 +1026,7 @@ describe("castle", () => {
       // Long and flat: sharp ends, a high obtuse top, nearly straight corners below.
       const base: Point[] = [[0, 40], [100, 60], [250, 80], [330, 85], [160, 0]];
       const points = towers === "bastion" ? bastionOutline(base) : base;
-      const parts = castleParts({ points, towers });
+      const parts = castleParts({ points, towers, protrusion: 25 });
       const inCastle = (p: Point) => parts.some((part) => pointInPolygon(p, part));
       for (const wall of castleWalls(parts)) {
         expect(pathLength(wall)).toBeGreaterThan(0.01);

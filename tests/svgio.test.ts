@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fringeCourse, fringeShores, shoreRuns } from "../src/geometry";
-import { BLOCK_OFFSET, CityMap, type FringeType, isWater, setUpperStreet, type ShoreEnd } from "../src/model";
+import { BLOCK_OFFSET, CASTLE_PROTRUSION, CityMap, type FringeType, isWater, setUpperStreet, type ShoreEnd } from "../src/model";
 import { SVG_NS } from "../src/render";
 import { DEFAULT_STYLE } from "../src/style";
 import { parseMap, serializeMap } from "../src/svgio";
@@ -92,6 +92,14 @@ describe("SVG file format", () => {
     const old = serializeMap(new CityMap()).replace(/ data-meters-per-pixel="[^"]*"/, "");
     expect(old).not.toContain("meters-per-pixel");
     expect(parseMap(old).style.metersPerPixel).toBe(1);
+  });
+
+  it("keeps a castle's tower protrusion, the default in files from before it", () => {
+    const m = new CityMap();
+    m.addCastle("rectangle", "round", [[0, 0], [120, 0], [120, 60], [0, 60]]).protrusion = 60;
+    expect(parseMap(serializeMap(m)).castles[0].protrusion).toBe(60);
+    const old = serializeMap(m).replace(/ data-protrusion="[^"]*"/, "");
+    expect(parseMap(old).castles[0].protrusion).toBe(CASTLE_PROTRUSION);
   });
 
   it("reads city blocks from before suburban ones with the default house offset", () => {

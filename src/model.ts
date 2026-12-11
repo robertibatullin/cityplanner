@@ -175,7 +175,16 @@ export type CastleTowers = (typeof CASTLE_TOWERS)[number];
 export interface Castle extends Park {
   shape: CastleShape;
   towers: CastleTowers;
+  /**
+   * Round towers: 0 to 100, how far each tower's centre stands out from its
+   * corner, along the corner's bisector, in % of the tower's width (0: centred
+   * on the corner; 50: touching it from outside).
+   */
+  protrusion: number;
 }
+
+/** Protrusion of a new castle's round towers (see Castle.protrusion). */
+export const CASTLE_PROTRUSION = 25;
 
 export type SquareType = "auto" | "pedestrian";
 
@@ -937,7 +946,7 @@ export class CityMap {
   addCastle(shape: CastleShape, towers: CastleTowers, points: Point[]): Castle {
     const id = nextId(this.castles);
     const castle: Castle = {
-      id, name: `Castle #${id}`, shape, points, labelDx: 0, labelDy: 0, towers,
+      id, name: `Castle #${id}`, shape, points, labelDx: 0, labelDy: 0, towers, protrusion: CASTLE_PROTRUSION,
     };
     this.castles.push(castle);
     return castle;

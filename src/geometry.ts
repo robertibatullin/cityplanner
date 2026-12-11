@@ -867,8 +867,8 @@ export function lawnOutline(shape: BasinShape, points: Point[], inset: number): 
  */
 export const CASTLE_TOWER_SIZE = 1 / 3;
 /**
- * How far a castle's towers stand out, in tower widths: a bastion's faces
- * from the walls, a round tower's centre from its corner.
+ * How far a castle's bastions stand out, in tower widths: their faces from
+ * the walls. A round tower's stands out by its castle's protrusion.
  */
 export const CASTLE_TOWER_OFFSET = 0.25;
 
@@ -955,12 +955,13 @@ function withoutStraightCorners(poly: Point[]): Point[] {
  * The polygons a castle is made of: its own, then, if it has round towers, a
  * tower per corner (a bastion castle has its bastions in its polygon: see
  * bastionOutline). A round tower is CASTLE_TOWER_SIZE of the average length
- * of the two walls at its corner wide, its centre CASTLE_TOWER_OFFSET tower
- * widths out from the corner along the corner's bisector.
+ * of the two walls at its corner wide, its centre out from the corner along
+ * the corner's bisector by the castle's protrusion (% of its width).
  */
-export function castleParts(c: Pick<Castle, "points" | "towers">): Point[][] {
+export function castleParts(c: Pick<Castle, "points" | "towers" | "protrusion">): Point[][] {
   if (c.towers !== "round") return [c.points];
-  const towers = corners(c.points).map(({ p, size, out, dir }): Point[] => {
+  const towers = corners(c.points).map(({ p, size, dir }): Point[] => {
+    const out = (c.protrusion / 100) * size;
     const centre: Point = [p[0] + out * dir[0], p[1] + out * dir[1]];
     const r = size / 2;
     return Array.from({ length: 4 * QUARTER_SEGMENTS }, (_, k): Point => {

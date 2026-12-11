@@ -1085,6 +1085,30 @@ describe("Coordinate grid", () => {
     expect(host.querySelectorAll('polygon.building[data-building="1"]')).toHaveLength(1);
   });
 
+  it("drags a building over another to a free place; one ending on another goes back, with a message", () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    editor.map.addBuilding("rectangle", [[100, 100], [200, 100], [200, 160], [100, 160]]);
+    editor.map.addBuilding("rectangle", [[300, 100], [400, 100], [400, 160], [300, 160]]);
+    editor.tool = "select";
+    editor.select({ kind: "building", id: 1 });
+    const centre = () => host.querySelector('circle.handle[data-handle="4"]')!;
+    // Across the other building, to the free place beyond it.
+    mouse("mousedown", 150, 130, {}, centre());
+    mouse("mousemove", 350, 130, {}, document.body);
+    expect(editor.map.buildings[0].points[0]).toEqual([300, 100]); // over it, on the way
+    mouse("mousemove", 600, 130, {}, document.body);
+    mouse("mouseup", 600, 130, {}, document.body);
+    expect(editor.map.buildings[0].points[0]).toEqual([550, 100]);
+    expect(alert).not.toHaveBeenCalled();
+    // Ending on the other building: back where the drag began.
+    mouse("mousedown", 600, 130, {}, centre());
+    mouse("mousemove", 380, 130, {}, document.body);
+    mouse("mouseup", 380, 130, {}, document.body);
+    expect(editor.map.buildings[0].points[0]).toEqual([550, 100]);
+    expect(alert).toHaveBeenCalledWith(CLASH_MESSAGES.building);
+    expect(editor.selection).toEqual({ kind: "building", id: 1 });
+  });
+
   it("keeps a box square on Ctrl+drag of a corner, the opposite corner fixed", () => {
     editor.map.addBuilding("ellipse", [[100, 100], [200, 100], [200, 160], [100, 160]]);
     editor.tool = "select";
@@ -1606,6 +1630,24 @@ describe("Castle", () => {
     expect(host.querySelectorAll('g.castles polygon[data-castle="2"]')).toHaveLength(4);
     expect(host.querySelector('g.castles polyline[data-castle="2"]')!.getAttribute("stroke"))
       .toBe("#000000");
+  });
+
+  it("with round towers has their protrusion set from its menu, kept off other castles", () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    editor.castleTowers = "round";
+    drawCastle(100, 100);
+    drawCastle(270, 100); // 50 apart: towers 30 wide nearly meet at 100% protrusion
+    editor.tool = "select";
+    const prompt = vi.spyOn(window, "prompt").mockReturnValue("50");
+    rightClick(host.querySelector('g.castles polygon[data-castle="1"]')!);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Tower protrusion…", "Delete castle"]);
+    menuButtons()[0].click();
+    expect(editor.map.castles[0].protrusion).toBe(50);
+    prompt.mockReturnValue("100");
+    rightClick(host.querySelector('g.castles polygon[data-castle="1"]')!);
+    menuButtons()[0].click();
+    expect(editor.map.castles[0].protrusion).toBe(50);
+    expect(alert).toHaveBeenCalledWith(CLASH_MESSAGES.castle);
   });
 
   it("with bastions is made a polygon with them, its bastions reshaped by their vertices", () => {

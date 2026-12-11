@@ -5,7 +5,7 @@ import {
   type AnyShape, type Basin, BASIN_SHAPES, type BasinShape, type Block, BLOCK_OFFSET, BLOCK_PATTERNS, type BlockPattern,
   type Building, BUILDING_SHAPES, MAX_BLOCK_COUNT,
   type BuildingShape, type Castle, CASTLE_SHAPES, innerCorners,
-  CASTLE_TOWERS, type CastleShape, type CastleTowers, CityMap,
+  CASTLE_PROTRUSION, CASTLE_TOWERS, type CastleShape, type CastleTowers, CityMap,
   DEFAULT_MAP_HEIGHT,
   DEFAULT_MAP_WIDTH, type District, type Fringe, FRINGE_TYPES, type FringeType, type Grid,
   GRID_TYPES, GRID_WINDING, type GridType, innerIndexes, isBoxShape, type Island, LANDMARK_KINDS, type Landmark, type LandmarkKind, type Park, type Sea, SHAPE_KINDS,
@@ -346,7 +346,9 @@ function parseBuilding(el: Element): Building {
 function parseCastle(el: Element): Castle {
   const towers = el.getAttribute("data-towers") as CastleTowers;
   if (!CASTLE_TOWERS.includes(towers)) malformed("data-towers", towers ?? "");
-  return { ...parseShaped<CastleShape>(el, "castle", CASTLE_SHAPES), towers };
+  // Missing in files from before towers' protrusion was set per castle.
+  const protrusion = optionalNumber(el, "data-protrusion", CASTLE_PROTRUSION);
+  return { ...parseShaped<CastleShape>(el, "castle", CASTLE_SHAPES), towers, protrusion };
 }
 
 /** Squares of older files have no lawn. */

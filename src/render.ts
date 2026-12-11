@@ -892,6 +892,7 @@ function renderBlock(doc: Document, b: Block, st: MapStyle): SVGElement[] {
 function renderCastle(doc: Document, c: Castle, parts: Point[][], st: MapStyle): SVGElement[] {
   const attrs = shapedAttrs("castle", c);
   attrs["data-towers"] = c.towers;
+  attrs["data-protrusion"] = String(c.protrusion);
   const id = String(c.id);
   const paint = { fill: st.landColor, stroke: "none" };
   return [
