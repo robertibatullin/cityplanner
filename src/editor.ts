@@ -5,7 +5,7 @@ import {
   alignInnerCorners, areaCenter, bastionOutline, blockAnchor, blockBuildings, blockFrame, blockMoveAllowed, suburbanPlots,
   boundingBox, boxesOverlap, castleParts, closedCurvePoints, convexPieces, curvePoints,
   edgeCorners, edgeDistance, fitSea, fringeCourse, fringeLabelLine, fringeShores,
-  gridAnchor, gridFrame, gridStreets,
+  gridAnchor, gridFrame, gridStreets, isBay,
   type Junction, junctionKey, minWidth, nearestEdgePoint, pathLength, type Point, pointInPolygon,
   polygonCenter,
   pointOnPath, projectOnPath, projectOnStreet, resizeBox, roadOutline, roadSides,
@@ -17,9 +17,9 @@ import { labelLength } from "./labels";
 import {
   type AnyShape, type Basin, type BasinShape, type Block, type BlockPattern, MAX_BLOCK_COUNT,
   type Border, type Building, type BuildingShape, type Castle,
-  DEFAULT_BORDER, DEFAULT_TITLE, type Title, type CastleShape, type CastleTowers,
+  DEFAULT_BORDER, DEFAULT_SCALE_BAR, DEFAULT_TITLE, sameSlot, type ScaleBar, type Title, type CastleShape, type CastleTowers,
   CityMap, type District, fixedJunction, type Fringe,
-  type FringeType, type IslandType,
+  type FringeType, type IslandType, isAutoName, ISLAND_NAME_KINDS,
   type Grid, type GridType, innerIndexes, isBoxShape, type Island, isIsland, isWater,
   LANDMARK_KINDS, LANDMARK_LABEL_OFFSET, LANDMARK_LABEL_RANGE, type LandmarkKind, type Layers,
   type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, pairKey, possibleLayers,
@@ -120,6 +120,22 @@ export const SURFACE_MESSAGES = {
   land: "Land cannot be drawn with all its points on land.",
 } as const;
 
+/** The title and scale bar may not take the same place (see model.sameSlot). */
+export const SLOT_MESSAGES = {
+  title: "The scale bar already takes this place: the title cannot be placed there.",
+  scaleBar: "The title already takes this place: the scale bar cannot be placed there.",
+} as const;
+
+/**
+ * The points of a seashore's shoreline tested for the surface it lies on
+ * (see Editor.wrongSurface): its points but the ends, on the canvas edge;
+ * for a straight shoreline, its middle.
+ */
+function seaInnerPoints(points: Point[]): Point[] {
+  const [a, b] = [points[0], points[points.length - 1]];
+  return points.length > 2 ? points.slice(1, -1) : [[(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]];
+}
+
 function isShaped(kind: ObjectKind): kind is Shaped {
   return kind in CLASH_MESSAGES;
 }
@@ -211,7 +227,7 @@ const STATION_RAILWAY_LENGTH = 80;
 export const MAX_STATION_RAILWAYS = 10;
 /** A point this close (screen px) to a node of the shown coordinate grid is moved onto it. */
 const GRID_SNAP = 8;
-/** Edit > Rotate in 15° steps: the step, radians. */
+/** Rotate in 15° steps (Edit > Settings): the step, radians. */
 const ROTATE_STEP = Math.PI / 12;
 /** Most the view zooms in: times the normal size. */
 export const MAX_ZOOM = 10;
@@ -298,12 +314,12 @@ export class Editor {
   selection: Selection = null;
   /** Scale of the view: screen px per map px. Shapes scale; labels and icons do not. */
   zoom = 1;
-  /** View > Coordinate grid: shown over the map, in the editor only. */
+  /** View > Hide/show > Coordinate grid: shown over the map, in the editor only. */
   coordinateGrid = false;
   /** Spacing of the coordinate grid, map px. */
   coordinateSpacing = 50;
   /**
-   * Edit > Rotate in 15° steps: a right-drag turns an object by whole steps
+   * Rotate in 15° steps (Edit > Settings): a right-drag turns an object by whole steps
    * of ROTATE_STEP from where it was when the drag began.
    */
   rotateSteps = false;
@@ -325,6 +341,8 @@ export class Editor {
   askBorder: (border: Border) => Promise<Border | null> = async () => null;
   /** Asks the title's settings, starting from these; null if cancelled. Set by the application. */
   askTitle: (title: Title) => Promise<Title | null> = async () => null;
+  /** Asks the scale bar's settings, starting from these; null if cancelled. Set by the application. */
+  askScaleBar: (scaleBar: ScaleBar) => Promise<ScaleBar | null> = async () => null;
   /** Asks what the population tool needs; null if cancelled. Set by the application. */
   askPopulation: () => Promise<PopulationInputs | null> = async () => null;
   /** The measurement shown, if any. */
@@ -481,7 +499,7 @@ export class Editor {
    * out. A landmark's label keeps its distance from the icon on screen. Its
    * objects are the map's, not copies (but landmarks): it is only drawn, never changed.
    * Given `only`, it has only those objects, and the fringes along their water
-   * (see showDragged): no open sea, border or title.
+   * (see showDragged): no open sea, border, title or scale bar.
    */
   private viewMap(only?: ObjectRef[]): CityMap {
     const { map, zoom } = this;
@@ -519,6 +537,7 @@ export class Editor {
       view.openSea = map.openSea;
       view.border = map.border;
       view.title = map.title; // its font size zooms with the map
+      view.scaleBar = map.scaleBar;
     }
     return view;
   }
@@ -808,7 +827,7 @@ export class Editor {
 
   /** The waterway tool would draw a waterway all on water: alerts (see wrongSurface). */
   private waterWrong(points: Point[]): boolean {
-    return this.currentTool === "waterway" && this.wrongSurface(points, true);
+    return this.currentTool === "waterway" && this.wrongSurface(points, true) !== null;
   }
 
   /** The street just drawn: made a waterway if the waterway tool drew it. */
@@ -826,10 +845,7 @@ export class Editor {
     const { width, height } = this.map;
     if (this.seaShoreDone) {
       const { points, clockwise, corners } = this.seaOf(this.pending, [x, y]);
-      // Its points but the ends, on the canvas edge: for a straight shoreline, its middle.
-      const [a, b] = [points[0], points[points.length - 1]];
-      const inner = points.length > 2 ? points.slice(1, -1) : [[(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] as Point];
-      if (this.wrongSurface(inner, !this.map.openSea)) return;
+      if (this.wrongSurface(seaInnerPoints(points), !this.map.openSea)) return;
       this.saveUndo();
       this.map.addSea(points, clockwise, corners);
       this.pending = [];
@@ -997,47 +1013,101 @@ export class Editor {
     }
     if (tool === "basin" && this.wrongSurface(points, true)) return;
     this.saveUndo();
+    const basinShape = this.shapeKind as BasinShape;
     if (tool === "building") this.map.addBuilding(shape, points);
     else if (tool === "castle") this.map.addCastle(castle.shape, castle.towers, castle.points);
     else if (tool === "square") this.map.addSquare(shape as ShapeKind, points);
-    else if (tool === "island") this.map.addIsland(this.shapeKind as BasinShape, points, this.islandType(points));
-    else this.map.addBasin(this.shapeKind as BasinShape, points);
+    else if (tool === "island") this.map.addIsland(basinShape, points, this.islandType(points));
+    else {
+      const bay = isBay(shapeOutline(basinShape, points), this.map.shores());
+      this.map.addBasin(basinShape, points, bay);
+    }
     this.pending = [];
     this.changed();
   }
 
   /**
-   * What the island tool makes of a shape of these points: an island if all
+   * What the island tool makes of a shape of these points, lying over these
+   * shores (all, by default: drawn now, it lies over all): an island if all
    * lie on water, a hill if all on land (islands' included), a peninsula if
    * some on either.
    */
-  private islandType(points: Point[]): IslandType {
-    const wet = points.filter((p) => this.wetAt(p)).length;
+  private islandType(points: Point[], shores = this.map.shores()): IslandType {
+    const wet = points.filter((p) => this.wetAt(p, shores)).length;
     return wet === points.length ? "island" : wet === 0 ? "hill" : "peninsula";
   }
 
   /**
-   * New water (water true) may not have all its points on water, nor new
-   * land (a seashore's land) all on land, islands' included; lying partly
-   * on either is allowed. If it would, alerts and returns true.
+   * Water (water true) may not have all its points on water, nor land (a
+   * seashore's land) all on land, islands' included, of the shores it lies
+   * over (see islandType); lying partly on either is allowed. If it would,
+   * returns the message; with `alert`, shows it too.
    */
-  private wrongSurface(points: Point[], water: boolean): boolean {
-    if (!points.every((p) => this.wetAt(p) === water)) return false;
-    window.alert(SURFACE_MESSAGES[water ? "water" : "land"]);
-    return true;
+  private wrongSurface(points: Point[], water: boolean, shores = this.map.shores(), alert = true): string | null {
+    if (!points.every((p) => this.wetAt(p, shores) === water)) return null;
+    const message = SURFACE_MESSAGES[water ? "water" : "land"];
+    if (alert) window.alert(message);
+    return message;
   }
 
   /**
-   * The point lies on water: the topmost water or land there (by id, see
-   * shoreLayers) is water. Where none is, on the background: the open sea
-   * is the bottom water.
+   * The point lies on water: the topmost water or land there of these
+   * shores (by id, see shoreLayers) is water. Where none is, on the
+   * background: the open sea is the bottom water.
    */
-  private wetAt(p: Point): boolean {
+  private wetAt(p: Point, shores = this.map.shores()): boolean {
     let top: Shore | null = null;
-    for (const s of this.map.shores()) {
+    for (const s of shores) {
       if ((!top || s.id > top.id) && pointInPolygon(p, roadOutline(s))) top = s;
     }
     return top !== null && !isIsland(top);
+  }
+
+  /**
+   * The water and islands among `refs`, where they lie now, take what drawing
+   * them there would give them. Water lies on all other water and land
+   * there, whatever their order (water meets water alike); land, an island
+   * or a seashore's, keeps its layer: it lies over the shores of lower ids
+   * only (see shoreLayers). A basin, waterway, sea or seashore's land on the
+   * wrong surface (see wrongSurface) is refused, all of them then left
+   * unchanged, and the message returned; otherwise an island takes its type
+   * (see islandType) and a basin is a bay or not (see geometry.isBay),
+   * renamed to match if its name is still automatic.
+   */
+  private settleSurfaces(refs: ObjectRef[]): string | null {
+    const map = this.map;
+    const others = (id: number) => map.shores().filter((s) => s.id !== id);
+    const under = (id: number) => map.shores().filter((s) => s.id < id);
+    for (const ref of refs) {
+      let wrong: string | null = null;
+      if (ref.kind === "basin") {
+        wrong = this.wrongSurface(map.get("basin", ref.id)!.points, true, others(ref.id), false);
+      } else if (ref.kind === "sea") {
+        const s = map.get("sea", ref.id)!;
+        const water = s.type === "sea";
+        wrong = this.wrongSurface(seaInnerPoints(s.points), water, water ? others(s.id) : under(s.id), false);
+      } else if (ref.kind === "street") {
+        const s = map.get("street", ref.id)!;
+        // Waterways of grids are not tested when drawn either.
+        const ofGrid = map.grids.some((g) => g.streets.includes(s.id));
+        if (s.type === "water" && !ofGrid) wrong = this.wrongSurface(s.points, true, others(s.id), false);
+      }
+      if (wrong) return wrong;
+    }
+    for (const ref of refs) {
+      if (ref.kind === "island") {
+        const i = map.get("island", ref.id)!;
+        const type = this.islandType(i.points, under(i.id));
+        if (type === i.type) continue;
+        if (isAutoName(i.name, ISLAND_NAME_KINDS)) i.name = map.islandName(type);
+        i.type = type;
+      } else if (ref.kind === "basin") {
+        const b = map.get("basin", ref.id)!;
+        const bay = isBay(shapeOutline(b.shape, b.points), others(b.id));
+        if (isAutoName(b.name, [bay ? "Basin" : "Bay"])) b.name = map.basinName(bay);
+      }
+    }
+    return null;
   }
 
   /** The building, castle, square or station of the map, as far as overlapping goes. */
@@ -1198,7 +1268,7 @@ export class Editor {
   }
 
   /**
-   * View > Coordinate grid: thin grey lines every coordinateSpacing map px,
+   * View > Hide/show > Coordinate grid: thin grey lines every coordinateSpacing map px,
    * over the whole map, in the editor only.
    */
   private addCoordinateGrid(): void {
@@ -1387,11 +1457,23 @@ export class Editor {
     if (!at) return false;
     const step = this.coordinateGrid && this.coordinateSpacing > 0 ? this.coordinateSpacing : 1;
     if (!repeat) this.saveUndo();
+    // A repeat's step is undone by itself, if water or an island is refused where it ends.
+    const settled = ref.kind === "basin" || ref.kind === "sea" || ref.kind === "island" || ref.kind === "street";
+    const before = repeat && settled ? this.map.clone() : null;
     this.clashed = null;
     if (!this.moveControlPoint(ref, index, at, [at[0] + dx * step, at[1] + dy * step])) {
       if (!repeat) this.undoStack.pop();
       if (this.clashed && !repeat) window.alert(CLASH_MESSAGES[this.clashed]);
       this.clashed = null;
+      return true;
+    }
+    const refused = this.settleSurfaces([ref]);
+    if (refused) {
+      this.map = before ?? this.undoStack.pop()!;
+      this.changed();
+      if (!repeat) window.alert(refused);
+    } else if (ref.kind === "basin" || ref.kind === "island") {
+      this.changed(); // a new name or type
     }
     return true;
   }
@@ -1627,29 +1709,30 @@ export class Editor {
 
   /**
    * The drag ends. Where it took the dragged objects, none may overlap one it
-   * may not (see clashing; not tested on the way, see clashes): if one does,
-   * all goes back to where the drag began, with a message.
+   * may not (see clashing; not tested on the way, see clashes), and water and
+   * islands take what drawing them there would give them (see
+   * settleSurfaces): if one overlaps, or water is refused, all goes back to
+   * where the drag began, with a message.
    */
   private onDragEnd(): void {
     const drag = this.drag;
     if (!drag) return;
     this.drag = null;
+    let refused: string | null = null;
     if (drag.last && !drag.end) {
-      const refs = this.draggedRefs().filter((r): r is ObjectRef & { kind: Shaped } => isShaped(r.kind));
+      const dragged = this.draggedRefs();
+      const refs = dragged.filter((r): r is ObjectRef & { kind: Shaped } => isShaped(r.kind));
       const clash = this.clashTest(refs)(refs.map((r) => this.shapedRef(r)));
-      if (clash) {
+      refused = clash ? CLASH_MESSAGES[clash] : this.settleSurfaces(dragged);
+      if (refused) {
         this.map = this.undoStack.pop()!; // as saved when the drag began
-        this.clashed = clash;
         this.stale = true;
       }
     }
     if (this.stale) this.redraw(); // the drag's changes, drawn once it ends
     if (!drag.last) drag.click?.();
     else drag.end?.();
-    if (this.clashed) {
-      window.alert(CLASH_MESSAGES[this.clashed]);
-      this.clashed = null;
-    }
+    if (refused) window.alert(refused);
   }
 
   // ---------- editing ----------
@@ -1871,7 +1954,7 @@ export class Editor {
 
   /**
    * A right-drag of control point `index`: rotates the object as
-   * rotateControlPoint, or with Edit > Rotate in 15° steps by steps: a
+   * rotateControlPoint, or with Rotate in 15° steps (Edit > Settings) by steps: a
    * straight street or a shape drawn by its box comes to compass directions,
    * whole steps from upright (see compassAngle); another turns by whole
    * steps of the angle turned since the drag began.
@@ -2099,16 +2182,22 @@ export class Editor {
         label ? Number(label.getAttribute("data-label")) : undefined));
     } else {
       this.select(null);
-      const frame = e.target instanceof Element ? e.target.closest("[data-border], [data-title]") : null;
+      const frame = e.target instanceof Element
+        ? e.target.closest("[data-border], [data-title], [data-scale-bar]") : null;
       if (frame?.hasAttribute("data-border")) {
         showContextMenu(e.clientX, e.clientY, [
           { label: "Border width…", action: () => void this.editBorder() },
           { label: "Delete border", action: () => this.setFrame("border", null) },
         ]);
-      } else if (frame) {
+      } else if (frame?.hasAttribute("data-title")) {
         showContextMenu(e.clientX, e.clientY, [
           { label: "Title settings…", action: () => void this.editTitle() },
           { label: "Delete title", action: () => this.setFrame("title", null) },
+        ]);
+      } else if (frame) {
+        showContextMenu(e.clientX, e.clientY, [
+          { label: "Scale bar settings…", action: () => void this.editScaleBar() },
+          { label: "Delete scale bar", action: () => this.setFrame("scaleBar", null) },
         ]);
       }
     }
@@ -2127,15 +2216,32 @@ export class Editor {
   /**
    * Draw > Title, or its menu: ask the title's settings (see askTitle),
    * starting from the title's or the default, and set them; the map gets a
-   * title if it had none. Emptying its text deletes it.
+   * title if it had none. Emptying its text deletes it. Placed where the
+   * scale bar is, it is refused, with a message.
    */
   async editTitle(): Promise<void> {
     const title = await this.askTitle(this.map.title ?? { ...DEFAULT_TITLE });
-    if (title) this.setFrame("title", title.text.trim() ? title : null);
+    if (!title) return;
+    if (!title.text.trim()) this.setFrame("title", null);
+    else if (this.map.scaleBar && sameSlot(title, this.map.scaleBar)) window.alert(SLOT_MESSAGES.title);
+    else this.setFrame("title", title);
   }
 
-  /** Give the map this border or title, or none: one undo step. */
-  private setFrame<K extends "border" | "title">(kind: K, value: CityMap[K]): void {
+  /**
+   * Draw > Scale bar, or its menu: ask the scale bar's settings (see
+   * askScaleBar), starting from the scale bar's or the default, and set
+   * them; the map gets a scale bar if it had none. Placed where the title
+   * is, it is refused, with a message.
+   */
+  async editScaleBar(): Promise<void> {
+    const scaleBar = await this.askScaleBar(this.map.scaleBar ?? { ...DEFAULT_SCALE_BAR });
+    if (!scaleBar) return;
+    if (this.map.title && sameSlot(scaleBar, this.map.title)) window.alert(SLOT_MESSAGES.scaleBar);
+    else this.setFrame("scaleBar", scaleBar);
+  }
+
+  /** Give the map this border, title or scale bar, or none: one undo step. */
+  private setFrame<K extends "border" | "title" | "scaleBar">(kind: K, value: CityMap[K]): void {
     this.saveUndo();
     this.map[kind] = value;
     this.changed();
@@ -3203,7 +3309,9 @@ export class Editor {
    * one object, or a group. The next paste goes PASTE_OFFSET further.
    * Copies of buildings, castles, squares and stations go, all together, to
    * the place nearest to that where none overlaps one it may not (see
-   * clashing). A station's copy has copies of its railways.
+   * clashing). A station's copy has copies of its railways. Copies of water
+   * and islands are as if drawn where they land (see settleSurfaces): water
+   * landing on the wrong surface refuses the paste, with a message.
    */
   paste(): void {
     const clip = this.clipboard;
@@ -3222,6 +3330,13 @@ export class Editor {
       return { kind: c.kind, id: copy.id };
     });
     for (const ref of refs) this.shiftObject(ref, ...move);
+    // Water and islands pasted are as if drawn where they land (see settleSurfaces).
+    const refused = this.settleSurfaces(refs);
+    if (refused) {
+      this.map = this.undoStack.pop()!;
+      window.alert(refused);
+      return;
+    }
     this.selection = refs.length === 1 ? refs[0] : { kind: "group", refs };
     this.clipboard = refs.map((ref) => this.copied(ref));
     this.changed();

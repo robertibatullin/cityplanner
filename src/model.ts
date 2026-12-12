@@ -252,6 +252,21 @@ export interface Island extends Park {
 export const ISLAND_TYPES = ["island", "peninsula", "hill"] as const;
 export type IslandType = (typeof ISLAND_TYPES)[number];
 
+function capitalize(word: string): string {
+  return word[0].toUpperCase() + word.slice(1);
+}
+
+/**
+ * The name is one given automatically to a new object of one of the kinds
+ * (as "Bay #3" of the kind "Bay"), not one of the user's.
+ */
+export function isAutoName(name: string, kinds: string[]): boolean {
+  return kinds.some((kind) => new RegExp(`^${kind} #\\d+$`).test(name));
+}
+
+/** The kinds of the automatic names of islands, by type: "Island", "Peninsula", "Hill". */
+export const ISLAND_NAME_KINDS = ISLAND_TYPES.map(capitalize);
+
 /** What has a shoreline: water, or an island or a seashore's land. */
 export type Shore = Road | Island;
 
@@ -510,6 +525,28 @@ export const DEFAULT_TITLE: Title = {
   text: "Title", vertical: "top", horizontal: "center", enclosed: true, fontSize: 36, color: "#222222",
 };
 
+/**
+ * The map's scale bar: a bar of a length on the map, marked with it in
+ * meters, kept by its placement as the title is. It may not take the
+ * title's place (see sameSlot).
+ */
+export interface ScaleBar {
+  /**
+   * Meters, unlike all other sizes: it keeps its length in meters, so a new
+   * scale (MapStyle.metersPerPixel) redraws it longer or shorter.
+   */
+  length: number;
+  vertical: Title["vertical"];
+  horizontal: Title["horizontal"];
+}
+
+export const DEFAULT_SCALE_BAR: ScaleBar = { length: 200, vertical: "bottom", horizontal: "left" };
+
+/** The title and scale bar are placed at the same canvas edges, which only one of them may take. */
+export function sameSlot(a: Pick<Title, "vertical" | "horizontal">, b: Pick<Title, "vertical" | "horizontal">): boolean {
+  return a.vertical === b.vertical && a.horizontal === b.horizontal;
+}
+
 export interface MapObjects {
   street: Street;
   landmark: Landmark;
@@ -755,9 +792,10 @@ export class CityMap {
    * editor. Null on a map of land background. Set when the map is made.
    */
   openSea: Sea | null = null;
-  /** The map's border and title, one at most of each (see Border and Title). */
+  /** The map's border, title and scale bar, one at most of each (see Border, Title and ScaleBar). */
   border: Border | null = null;
   title: Title | null = null;
+  scaleBar: ScaleBar | null = null;
 
   constructor(width = DEFAULT_MAP_WIDTH, height = DEFAULT_MAP_HEIGHT, seaBackground = false) {
     this.width = width;
@@ -791,6 +829,7 @@ export class CityMap {
     copy.openSea = structuredClone(this.openSea);
     copy.border = structuredClone(this.border);
     copy.title = structuredClone(this.title);
+    copy.scaleBar = structuredClone(this.scaleBar);
     return copy;
   }
 
@@ -970,11 +1009,13 @@ export class CityMap {
     return square;
   }
 
-  /** points: see BASIN_SHAPES. Basins are numbered by name apart from streets. */
-  addBasin(shape: BasinShape, points: Point[]): Basin {
-    const number = this.basins.length + 1;
+  /**
+   * points: see BASIN_SHAPES. A bay is a basin overlapping a waterway or
+   * sea (see geometry.isBay): only its name differs (see basinName).
+   */
+  addBasin(shape: BasinShape, points: Point[], bay = false): Basin {
     const basin: Basin = {
-      id: this.nextStreetId(), name: `Basin #${number}`, type: "basin", shape, points,
+      id: this.nextStreetId(), name: this.basinName(bay), type: "basin", shape, points,
       labelDx: 0, labelDy: 0, over: [],
     };
     this.basins.push(basin);
@@ -982,17 +1023,30 @@ export class CityMap {
   }
 
   /**
-   * points: see BASIN_SHAPES. Named and numbered per type, apart from
-   * streets: "Island #1", "Peninsula #1", "Hill #1".
+   * The name of a new basin, or bay: "Basin #1" or "Bay #1", numbered apart
+   * from streets and from each other (basins of other names count as basins).
    */
+  basinName(bay: boolean): string {
+    const bays = this.basins.filter((b) => isAutoName(b.name, ["Bay"])).length;
+    return bay ? `Bay #${bays + 1}` : `Basin #${this.basins.length - bays + 1}`;
+  }
+
+  /** points: see BASIN_SHAPES. Named by type (see islandName). */
   addIsland(shape: BasinShape, points: Point[], type: IslandType = "island"): Island {
-    const number = this.islands.filter((i) => i.type === type).length + 1;
     const island: Island = {
-      id: this.nextStreetId(), name: `${type[0].toUpperCase()}${type.slice(1)} #${number}`, type, shape,
+      id: this.nextStreetId(), name: this.islandName(type), type, shape,
       points, labelDx: 0, labelDy: 0,
     };
     this.islands.push(island);
     return island;
+  }
+
+  /**
+   * The name of a new island of the type, numbered per type, apart from
+   * streets: "Island #1", "Peninsula #1", "Hill #1".
+   */
+  islandName(type: IslandType): string {
+    return `${capitalize(type)} #${this.islands.filter((i) => i.type === type).length + 1}`;
   }
 
   /**

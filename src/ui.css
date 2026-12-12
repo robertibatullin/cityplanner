@@ -227,7 +227,7 @@ body {
   pointer-events: none;
 }
 
-/* View > Coordinate grid: over the whole map. */
+/* View > Hide/show > Coordinate grid: over the whole map. */
 .workspace .coordinate-grid {
   stroke: #808080;
   stroke-width: 0.5;
@@ -235,10 +235,15 @@ body {
   pointer-events: none;
 }
 
-/* View > Hide districts. */
+/* View > Hide/show: hidden on screen only, still saved. Icons: of landmarks and of buildings. */
 .workspace.hide-districts g.districts,
 .workspace.hide-districts g.district-areas,
-.workspace.hide-districts text.label[data-district] {
+.workspace.hide-districts text.label[data-district],
+.workspace.hide-border [data-border],
+.workspace.hide-title [data-title],
+.workspace.hide-scale-bar [data-scale-bar],
+.workspace.hide-icons g.landmark path,
+.workspace.hide-icons path[data-building] {
   display: none;
 }
 

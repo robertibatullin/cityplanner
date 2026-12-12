@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeContextMenu } from "../src/contextMenu";
 import {
-  CLASH_MESSAGES, Editor, ISLAND_QUAY_MESSAGE, LABEL_OVERLAP_MESSAGE, PASTE_OFFSET, SURFACE_MESSAGES,
+  CLASH_MESSAGES, Editor, ISLAND_QUAY_MESSAGE, LABEL_OVERLAP_MESSAGE, PASTE_OFFSET, SLOT_MESSAGES, SURFACE_MESSAGES,
 } from "../src/editor";
 import { findJunctions, fringeShores, shoreRuns } from "../src/geometry";
 import {
@@ -2687,6 +2687,115 @@ describe("Sea background", () => {
     seaMap();
     expect(wayName(editor.map.openSea!)).toBe("Open sea");
   });
+
+  it("names a basin partly on the open sea a bay, but not a lake on an island", () => {
+    seaMap();
+    const box = (tool: "basin" | "island", x1: number, y1: number, x2: number, y2: number) => {
+      editor.tool = tool;
+      editor.boxClick(x1, y1);
+      editor.boxClick(x2, y2);
+    };
+    box("basin", 500, 100, 700, 300); // across the seashore
+    box("island", 100, 400, 400, 700);
+    box("basin", 150, 450, 250, 550); // all on the island
+    expect(editor.map.basins.map((b) => b.name)).toEqual(["Bay #1", "Basin #1"]);
+  });
+});
+
+describe("Basins and bays, moved water and islands", () => {
+  /** Mouse events at map (x, y): the view is stubbed to map client px to map px 1:1. */
+  function mouse(type: string, x: number, y: number, target?: Element): void {
+    (target ?? document.body).dispatchEvent(new MouseEvent(type, {
+      bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0,
+    }));
+  }
+  function box(tool: "basin" | "island", x1: number, y1: number, x2: number, y2: number): void {
+    editor.tool = tool;
+    editor.boxClick(x1, y1);
+    editor.boxClick(x2, y2);
+  }
+  /** Drag the object by its centre, from (x1, y1) to (x2, y2). */
+  function dragCentre(ref: ObjectRef, x1: number, y1: number, x2: number, y2: number): void {
+    editor.tool = "select";
+    editor.select(ref);
+    mouse("mousedown", x1, y1, host.querySelector("circle.handle.center")!);
+    mouse("mousemove", x2, y2);
+    mouse("mouseup", x2, y2);
+  }
+
+  beforeEach(() => {
+    vi.spyOn(editor as unknown as { toMapPoint: (x: number, y: number) => [number, number] },
+      "toMapPoint").mockImplementation((x, y) => [x, y]);
+  });
+
+  it("names a basin partly over a waterway a bay; over another basin only, a basin", () => {
+    editor.map.asWaterway(editor.map.addStreet([[0, 200], [1200, 200]]));
+    box("basin", 100, 150, 300, 350); // across the waterway
+    box("basin", 500, 300, 700, 500);
+    box("basin", 650, 450, 800, 600); // across the basin just drawn
+    box("basin", 900, 100, 1000, 300); // across the waterway
+    expect(editor.map.basins.map((b) => b.name)).toEqual(["Bay #1", "Basin #1", "Basin #2", "Bay #2"]);
+  });
+
+  it("makes a hill moved onto water an island, renamed only if its name is automatic", () => {
+    box("basin", 100, 100, 500, 500); // Basin #1, id 1
+    box("island", 700, 100, 800, 200); // Hill #1, id 2
+    box("island", 900, 100, 1000, 200); // Hill #2, id 3
+    editor.map.islands[1].name = "Mount Rose";
+    expect(editor.map.islands.map((i) => i.type)).toEqual(["hill", "hill"]);
+    dragCentre({ kind: "island", id: 2 }, 750, 150, 300, 300);
+    dragCentre({ kind: "island", id: 3 }, 950, 150, 420, 180); // clear of the other island
+    expect(editor.map.islands.map((i) => [i.type, i.name])).toEqual([
+      ["island", "Island #1"], ["island", "Mount Rose"],
+    ]);
+    expect(host.querySelectorAll("g.hill-shade")).toHaveLength(0);
+    // Halfway off the water: a peninsula.
+    dragCentre({ kind: "island", id: 2 }, 300, 300, 500, 300);
+    expect(editor.map.islands[0]).toMatchObject({ type: "peninsula", name: "Peninsula #1" });
+    editor.undo();
+    expect(editor.map.islands[0]).toMatchObject({ type: "island", name: "Island #1" });
+  });
+
+  it("puts back a basin moved all into water, with a message; one moved partly over a waterway is a bay", () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    box("basin", 100, 100, 500, 500); // Basin #1, id 1
+    box("basin", 700, 100, 800, 200); // Basin #2, id 2
+    dragCentre({ kind: "basin", id: 2 }, 750, 150, 300, 300);
+    expect(alert).toHaveBeenCalledWith(SURFACE_MESSAGES.water);
+    expect(editor.map.basins[1].points[0]).toEqual([700, 100]);
+    // Partly over the other basin: still a basin.
+    dragCentre({ kind: "basin", id: 2 }, 750, 150, 500, 150);
+    expect(editor.map.basins[1]).toMatchObject({ name: "Basin #2" });
+    expect(editor.map.basins[1].points[0]).toEqual([450, 100]);
+    // Partly over a waterway: a bay; and back on land, a basin again.
+    editor.map.asWaterway(editor.map.addStreet([[0, 700], [1200, 700]]));
+    dragCentre({ kind: "basin", id: 2 }, 500, 150, 900, 700);
+    expect(editor.map.basins[1].name).toBe("Bay #1");
+    dragCentre({ kind: "basin", id: 2 }, 900, 700, 900, 300);
+    expect(editor.map.basins[1].name).toBe("Basin #2");
+    expect(alert).toHaveBeenCalledTimes(1);
+  });
+
+  it("puts back water nudged by the arrow keys, or pasted, all into water", () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    box("basin", 100, 100, 500, 500); // Basin #1, id 1
+    box("basin", 400, 100, 510, 200); // Basin #2, id 2: its right side off Basin #1
+    editor.setCoordinateGrid(true, 50); // the arrow keys move by 50
+    editor.tool = "select";
+    editor.select({ kind: "basin", id: 2 });
+    // Its top right corner, pointed at, nudged left: the box all on Basin #1.
+    (editor as unknown as { hovered: unknown }).hovered = { ref: { kind: "basin", id: 2 }, index: 1 };
+    expect(editor.nudge(-1, 0, false)).toBe(true);
+    expect(alert).toHaveBeenCalledWith(SURFACE_MESSAGES.water);
+    expect(editor.map.basins[1].points[1]).toEqual([510, 100]);
+    // A copy pasted all into water.
+    alert.mockClear();
+    editor.map.basins[1].points = [[200, 200], [250, 200], [250, 250], [200, 250]];
+    editor.copy();
+    editor.paste();
+    expect(alert).toHaveBeenCalledWith(SURFACE_MESSAGES.water);
+    expect(editor.map.basins).toHaveLength(2);
+  });
 });
 
 describe("Several labels of a street", () => {
@@ -2894,6 +3003,54 @@ describe("Border and title", () => {
     editor.map.title = { ...DEFAULT_TITLE, fontSize: 30 };
     editor.zoomBy(2);
     expect(host.querySelector("g.title text")!.getAttribute("font-size")).toBe("30");
+  });
+});
+
+describe("Scale bar", () => {
+  it("is added and set by its dialog, keeping its length in meters on a new scale", async () => {
+    editor.setStyle({ ...editor.map.style, metersPerPixel: 2 });
+    editor.askScaleBar = async (s) => ({ ...s, length: 600, horizontal: "right" });
+    await editor.editScaleBar();
+    expect(editor.map.scaleBar).toEqual({ length: 600, vertical: "bottom", horizontal: "right" });
+    const marks = Array.from(host.querySelectorAll("g.scale-bar text")).map((t) => t.textContent);
+    expect(marks).toEqual(["0", "600 m"]);
+    const parts = () => Array.from(host.querySelectorAll("g.scale-bar rect")).slice(1); // after its box
+    expect(parts()).toHaveLength(4);
+    expect(Number(parts()[0].getAttribute("width"))).toBeCloseTo(300 / 4); // 600 m at 2 m/px
+    // A new scale: still 600 m, drawn twice as long.
+    editor.setStyle({ ...editor.map.style, metersPerPixel: 1 });
+    expect(editor.map.scaleBar!.length).toBe(600);
+    expect(host.querySelectorAll("g.scale-bar text")[1].textContent).toBe("600 m");
+    expect(Number(parts()[0].getAttribute("width"))).toBeCloseTo(600 / 4);
+    editor.undo();
+    editor.undo();
+    expect(editor.map.scaleBar).toBeNull();
+  });
+
+  it("may not take the title's place, nor the title its own", async () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    editor.map.title = { ...DEFAULT_TITLE, vertical: "bottom", horizontal: "left" };
+    editor.askScaleBar = async (s) => s; // the default place: bottom left
+    await editor.editScaleBar();
+    expect(alert).toHaveBeenLastCalledWith(SLOT_MESSAGES.scaleBar);
+    expect(editor.map.scaleBar).toBeNull();
+    editor.askScaleBar = async (s) => ({ ...s, horizontal: "center" });
+    await editor.editScaleBar();
+    expect(editor.map.scaleBar).toMatchObject({ vertical: "bottom", horizontal: "center" });
+    editor.askTitle = async (t) => ({ ...t, horizontal: "center" });
+    await editor.editTitle();
+    expect(alert).toHaveBeenLastCalledWith(SLOT_MESSAGES.title);
+    expect(editor.map.title).toMatchObject({ horizontal: "left" });
+  });
+
+  it("has a menu to change or delete it", () => {
+    editor.map.scaleBar = { length: 200, vertical: "top", horizontal: "left" };
+    editor.tool = "select";
+    editor.redraw();
+    rightClick(host.querySelector("g.scale-bar text")!);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Scale bar settings…", "Delete scale bar"]);
+    menuButtons()[1].click();
+    expect(editor.map.scaleBar).toBeNull();
   });
 });
 

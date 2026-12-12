@@ -8,7 +8,7 @@
  * and square side lines, shorelines, railways, tunnels, buildings (and
  * railway stations and city blocks), landmarks,
  * districts (see-through fills), labels, street grids (not drawn: their
- * streets are drawn as streets), the border, the title. Streets and squares are split into fills and
+ * streets are drawn as streets), the border, the title, the scale bar. Streets and squares are split into fills and
  * side lines so that no fill covers another street's side lines. Pedestrian
  * fills lie under the others: a crossing of an auto and a pedestrian street is
  * auto. All labels are on top, street and waterway labels last.
@@ -43,7 +43,7 @@
  * <polygon class="building">, <polygon class="castle">, <polygon class="square">,
  * <polygon class="basin">, <polygon class="sea">, <polygon class="island">, <g class="fringe">,
  * <polygon class="grid">, <polygon class="station">, <polygon class="block">, <path class="border">,
- * <g class="title">.
+ * <g class="title">, <g class="scale-bar">.
  * Every shape and label of an object carries data-<kind> with the object's
  * id; the main shape comes first. The map style is kept in data-* attributes
  * of the root <svg>.
@@ -64,7 +64,7 @@ import {
 } from "./labels";
 import {
   type AnyShape, type Basin, type Block, type Border, type Building, type Castle, type CityMap, type Title, type District, type Fringe, type Grid,
-  type Island, isIconless, isIsland, isSquare,
+  type Island, isIconless, isIsland, isSquare, type ScaleBar,
   isWater, type Landmark, type LandmarkKind, pairKey, type Park, type Road, roadKind, type Sea,
   type Shore, type ShoreEnd, type Square, type SquareType, type Station, type Street, type UpperOf,
   upperStreet,
@@ -73,7 +73,8 @@ import {
   AREA_FONT_SCALE, AREA_LABEL_COLOR, AREA_LETTER_SPACING, BORDER_COLOR, BORDER_FILL, BORDER_STROKE_WIDTH, TITLE_FRAME_WIDTH,
   TITLE_MARGIN, TITLE_PADDING, CASTLE_WALL_COLOR, CASTLE_WALL_WIDTH, DISTRICT_COLORS, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING, DISTRICT_STROKE_WIDTH,
   FONT_FAMILY, type MapStyle, PARK_STROKE_WIDTH, RAILWAY_LINE_WIDTH, RAILWAY_TIE_LENGTH, RAILWAY_TIE_SPACING,
-  RAILWAY_TIE_WIDTH, STREET_STROKE_WIDTH, TUNNEL_DASHES,
+  RAILWAY_TIE_WIDTH, SCALE_BAR_FONT_SIZE, SCALE_BAR_HEIGHT, SCALE_BAR_PARTS, STREET_STROKE_WIDTH, toPixels,
+  TUNNEL_DASHES,
 } from "./style";
 
 export const SVG_NS = "http://www.w3.org/2000/svg";
@@ -415,6 +416,7 @@ export function renderMap(
     buildings, landmarks, districts, labels, grids);
   if (map.border) svg.append(renderBorder(doc, map, map.border));
   if (map.title) svg.append(renderTitle(doc, map, map.title));
+  if (map.scaleBar) svg.append(renderScaleBar(doc, map, map.scaleBar));
   return svg;
 }
 
@@ -465,6 +467,58 @@ function renderTitle(doc: Document, map: CityMap, t: Title): SVGGElement {
   });
   text.textContent = t.text;
   g.append(text);
+  return g;
+}
+
+/** A length in meters as the scale bar marks it: in km from 1000 m. */
+export function lengthText(meters: number): string {
+  return meters >= 1000 ? `${+(meters / 1000).toFixed(6)} km` : `${+meters.toFixed(3)} m`;
+}
+
+/**
+ * The scale bar: a bar of its length in meters, on the map's scale, in SCALE_BAR_PARTS parts black and
+ * white in turn, marked "0" over its start and its length in meters over its
+ * end, in a framed box filled in the land color, placed at the canvas edges
+ * as the title is (see renderTitle).
+ */
+function renderScaleBar(doc: Document, map: CityMap, s: ScaleBar): SVGGElement {
+  const g = svgEl(doc, "g", {
+    class: "scale-bar", "data-scale-bar": "1", "data-length": s.length,
+    "data-vertical": s.vertical, "data-horizontal": s.horizontal,
+  });
+  const f = SCALE_BAR_FONT_SIZE;
+  const pad = TITLE_PADDING * f;
+  const end = lengthText(s.length);
+  const length = toPixels(s.length, map.style); // kept in meters, drawn on the map's scale
+  // The marks are centred over the bar's ends: half of each sticks out of it.
+  const [left, right] = [labelLength("0", f) / 2, labelLength(end, f) / 2];
+  const barHeight = SCALE_BAR_HEIGHT * f;
+  const [w, h] = [left + length + right + 2 * pad, f + barHeight + 2 * pad];
+  const inset = (map.border?.width ?? 0) + TITLE_MARGIN * f;
+  const x = s.horizontal === "left" ? inset
+    : s.horizontal === "right" ? map.width - inset - w : (map.width - w) / 2;
+  const y = s.vertical === "top" ? inset : map.height - inset - h;
+  g.append(svgEl(doc, "rect", {
+    "data-scale-bar": "1", x, y, width: w, height: h,
+    fill: map.style.landColor, stroke: BORDER_COLOR, "stroke-width": TITLE_FRAME_WIDTH,
+  }));
+  const [x0, barY] = [x + pad + left, y + pad + f];
+  const part = length / SCALE_BAR_PARTS;
+  for (let i = 0; i < SCALE_BAR_PARTS; i++) {
+    g.append(svgEl(doc, "rect", {
+      "data-scale-bar": "1", x: x0 + i * part, y: barY, width: part, height: barHeight,
+      fill: i % 2 === 0 ? BORDER_COLOR : BORDER_FILL, stroke: BORDER_COLOR, "stroke-width": 1,
+    }));
+  }
+  for (const [mark, at] of [["0", x0], [end, x0 + length]] as const) {
+    const text = svgEl(doc, "text", {
+      "data-scale-bar": "1", x: at, y: y + pad + f / 2,
+      "text-anchor": "middle", "dominant-baseline": "central",
+      "font-family": FONT_FAMILY, "font-size": f, fill: BORDER_COLOR,
+    });
+    text.textContent = mark;
+    g.append(text);
+  }
   return g;
 }
 

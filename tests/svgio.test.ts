@@ -518,21 +518,23 @@ describe("SVG file format", () => {
 
   const BOX: [number, number][] = [[100, 100], [200, 100], [200, 160], [100, 160]];
 
-  it("round-trips the border and the title, drawn over everything", () => {
+  it("round-trips the border, the title and the scale bar, drawn over everything", () => {
     const m = new CityMap();
     m.addStreet([[0, 0], [100, 0]]);
-    expect(parseMap(serializeMap(m))).toMatchObject({ border: null, title: null });
+    expect(parseMap(serializeMap(m))).toMatchObject({ border: null, title: null, scaleBar: null });
     m.border = { width: 12 };
     m.title = {
       text: "Old Town & Port", vertical: "bottom", horizontal: "right", enclosed: false,
       fontSize: 40, color: "#aa0000",
     };
+    m.scaleBar = { length: 250, vertical: "top", horizontal: "left" };
     const loaded = parseMap(serializeMap(m));
     expect(loaded.border).toEqual(m.border);
     expect(loaded.title).toEqual(m.title);
+    expect(loaded.scaleBar).toEqual(m.scaleBar);
     const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
     const layers = Array.from(doc.documentElement.children).map((el) => el.getAttribute("class"));
-    expect(layers.slice(-2)).toEqual(["border", "title"]);
+    expect(layers.slice(-3)).toEqual(["border", "title", "scale-bar"]);
     expect(doc.querySelector("g.title text")!.textContent).toBe("Old Town & Port");
     expect(doc.querySelector("g.title rect")).toBeNull(); // not enclosed
   });

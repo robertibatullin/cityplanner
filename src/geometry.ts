@@ -2116,6 +2116,20 @@ export function shoreLayers(s: Shore, shores: Shore[]): { layers: LineLayer[]; r
 }
 
 /**
+ * A basin of this outline, lying over these shores (layered by id, see
+ * shoreLayers), is a bay: somewhere along its outline the topmost of them
+ * is a waterway or a sea (the open sea included), not a basin, an island
+ * or land.
+ */
+export function isBay(outline: Point[], shores: Shore[]): boolean {
+  const box = boundingBox(outline);
+  const under = shores.filter((o) => boxesOverlap(box, boundingBox(roadOutline(o))))
+    .sort((a, b) => b.id - a.id);
+  const layers = under.map((o) => ({ pieces: roadPieces(o), keep: o.type === "water" || o.type === "sea" }));
+  return partsByLayer([...outline, outline[0]], layers, false).length > 0;
+}
+
+/**
  * A run of shoreline: a part of shoreline `side` of water or an island
  * `water` that shows (see shoreLayers), running with land on its right on
  * screen (along the normal (-dy, dx)). Runs join end to start into the

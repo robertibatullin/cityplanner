@@ -106,17 +106,24 @@ export function parseMap(text: string): CityMap {
   if (border) map.border = { width: requiredNumber(border, "data-width") };
   const title = root.querySelector("g.title[data-title]");
   if (title) map.title = parseTitle(title);
+  const scaleBar = root.querySelector("g.scale-bar[data-scale-bar]");
+  if (scaleBar) map.scaleBar = { length: requiredNumber(scaleBar, "data-length"), ...parsePlacement(scaleBar) };
   return map;
 }
 
-function parseTitle(el: Element): Title {
+/** The placement of the title or scale bar. */
+function parsePlacement(el: Element): Pick<Title, "vertical" | "horizontal"> {
   const vertical = el.getAttribute("data-vertical") as Title["vertical"];
   if (!TITLE_VERTICAL.includes(vertical)) malformed("data-vertical", vertical ?? "");
   const horizontal = el.getAttribute("data-horizontal") as Title["horizontal"];
   if (!TITLE_HORIZONTAL.includes(horizontal)) malformed("data-horizontal", horizontal ?? "");
+  return { vertical, horizontal };
+}
+
+function parseTitle(el: Element): Title {
   return {
     text: el.getAttribute("data-text") ?? "",
-    vertical, horizontal,
+    ...parsePlacement(el),
     enclosed: el.getAttribute("data-enclosed") === "true",
     fontSize: requiredNumber(el, "data-font-size"),
     color: el.getAttribute("data-color") ?? DEFAULT_TITLE.color,

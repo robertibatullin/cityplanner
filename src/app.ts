@@ -6,7 +6,7 @@ import { canChooseSaveTarget, chooseSaveTarget, downloadFile, openFile, writeFil
 import {
   type AnyShape, BASIN_SHAPES, BLOCK_PATTERNS, BUILDING_SHAPES, CASTLE_SHAPES, CASTLE_TOWERS, type CastleTowers, CityMap,
   type FringeType, type GridType, ICONLESS_KINDS, type IconlessKind, isIconless, LANDMARK_KINDS, SHAPE_KINDS, SHAPE_NAMES,
-  type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
+  type ScaleBar, type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
 } from "./model";
 import { type MapStyle, PT_PER_PX, toMeters, toPixels, toPoints } from "./style";
 import { parseMap, serializeMap } from "./svgio";
@@ -15,7 +15,7 @@ const APP_NAME = "CityPlanner";
 
 /**
  * Tools chosen by a plain key press (KeyboardEvent.code). L opens a menu of
- * landmark kinds, T of label kinds (landmarks with no icon), B and Q menus of building and square shapes, W a menu of
+ * landmark kinds, T of text kinds (landmarks with no icon), B of Draw > Building, Q of square shapes, W a menu of
  * waterway types, F a menu of shoreline fringe types, G a menu of street grid types.
  */
 const TOOL_KEYS: Record<string, Tool> = {
@@ -85,12 +85,26 @@ function metersRange(min: number, max: number, st: MapStyle): { min: number; max
   return { min: toMeters(min, st), max: toMeters(max, st) };
 }
 
+/** Choices of a yes-or-no setting. */
+const YES = "Yes";
+const NO = "No";
+
 /** Choices of the title's frame (see Title.enclosed). */
 const ENCLOSED = "Enclosed";
 const NOT_ENCLOSED = "Not enclosed";
 
 function capitalized(word: string): string {
   return word[0].toUpperCase() + word.slice(1);
+}
+
+/** The fields of the title's or scale bar's placement: vertical, then horizontal. */
+function placementFields(at: Pick<Title, "vertical" | "horizontal">): FormField[] {
+  return [
+    { label: "Vertical placement", type: "select", value: capitalized(at.vertical),
+      options: TITLE_VERTICAL.map(capitalized) },
+    { label: "Horizontal placement", type: "select", value: capitalized(at.horizontal),
+      options: TITLE_HORIZONTAL.map(capitalized) },
+  ];
 }
 
 /** The menu items in alphabetical order of their labels. */
@@ -243,10 +257,7 @@ export class App {
       const st = this.editor.map.style;
       const values = await showForm("Title", [
         { label: "Text", type: "text", value: title.text },
-        { label: "Vertical placement", type: "select", value: capitalized(title.vertical),
-          options: TITLE_VERTICAL.map(capitalized) },
-        { label: "Horizontal placement", type: "select", value: capitalized(title.horizontal),
-          options: TITLE_HORIZONTAL.map(capitalized) },
+        ...placementFields(title),
         { label: "Frame", type: "select", value: title.enclosed ? ENCLOSED : NOT_ENCLOSED,
           options: [ENCLOSED, NOT_ENCLOSED] },
         { label: "Font size (m)", type: "number", value: toMeters(title.fontSize, st), ...metersRange(4, 1000, st) },
@@ -259,6 +270,18 @@ export class App {
         enclosed: values[3] === ENCLOSED,
         fontSize: toPixels(Number(values[4]), st),
         color: values[5],
+      };
+    };
+    this.editor.askScaleBar = async (scaleBar) => {
+      const { style: st, width } = this.editor.map;
+      const values = await showForm("Scale bar", [
+        { label: "Length (m)", type: "number", value: scaleBar.length, ...metersRange(1, width / 2, st) },
+        ...placementFields(scaleBar),
+      ]);
+      return values && {
+        length: Number(values[0]), // kept in meters (see ScaleBar.length)
+        vertical: values[1].toLowerCase() as ScaleBar["vertical"],
+        horizontal: values[2].toLowerCase() as ScaleBar["horizontal"],
       };
     };
 
@@ -309,17 +332,17 @@ export class App {
         { label: "Redo", shortcut: "Ctrl+Y", disabled: !ed.canRedo, action: () => ed.redo() },
         { label: "Copy", shortcut: "Ctrl+C", disabled: !ed.canCopy, action: () => ed.copy() },
         { label: "Paste", shortcut: "Ctrl+V", disabled: !ed.canPaste, action: () => ed.paste() },
-        {
-          label: "Rotate in 15° steps", checked: ed.rotateSteps,
-          action: () => { ed.rotateSteps = !ed.rotateSteps; },
-        },
         { label: "Canvas size…", action: () => void this.askCanvasSize() },
         { label: "Colors…", action: () => void this.askColors() },
         { label: "Settings…", action: () => void this.askSettings() },
       ];
     }
     if (name === "View") {
-      const hidden = this.districtsHidden;
+      // Checked while shown; hidden on screen only, still saved (see ui.css).
+      const shown = (label: string, hide: string): MenuItem => ({
+        label, checked: !this.workspace.classList.contains(hide),
+        action: () => this.workspace.classList.toggle(hide),
+      });
       return [
         {
           label: "Zoom",
@@ -330,15 +353,19 @@ export class App {
           ],
         },
         {
-          label: hidden ? "Show districts" : "Hide districts",
-          action: () => this.workspace.classList.toggle("hide-districts", !hidden),
+          label: "Hide/show",
+          submenu: byLabel([
+            shown("Border", "hide-border"),
+            shown("Title", "hide-title"),
+            shown("Scale bar", "hide-scale-bar"),
+            {
+              label: "Coordinate grid", checked: ed.coordinateGrid,
+              action: () => ed.setCoordinateGrid(!ed.coordinateGrid),
+            },
+            shown("Districts", "hide-districts"),
+            shown("Icons", "hide-icons"),
+          ]),
         },
-        { label: "District opacity…", action: () => void this.askDistrictOpacity() },
-        {
-          label: "Coordinate grid", checked: ed.coordinateGrid,
-          action: () => ed.setCoordinateGrid(!ed.coordinateGrid),
-        },
-        { label: "Coordinate grid spacing…", action: () => void this.askGridSpacing() },
       ];
     }
     if (name === "Measure") {
@@ -348,77 +375,88 @@ export class App {
         { label: "Population", shortcut: "Alt+P", ...tool("population") },
       ];
     }
-    // Water and what lies in it or along it, in one submenu.
-    const water = byLabel([
-      {
-        label: "Waterway", shortcut: "W", checked: ed.tool === "waterway",
-        submenu: this.waterwayItems(),
-      },
-      {
-        label: "Waterway grid", checked: ed.tool === "grid" && ed.gridWater,
-        submenu: this.gridItems(true),
-      },
-      {
-        label: "Basin", checked: ed.tool === "basin",
-        submenu: this.shapeItems("basin"),
-      },
-      { label: "Seashore", ...tool("sea") },
-      {
-        label: "Shoreline fringe", shortcut: "F", checked: ed.tool === "fringe",
-        submenu: this.fringeItems(),
-      },
-    ]);
+    // Tools in groups, each a submenu checked if one of its items is; all sorted by label.
+    const group = (label: string, items: MenuItem[], shortcut?: string): MenuItem => {
+      const submenu = byLabel(items);
+      return { label, shortcut, checked: submenu.some((item) => item.checked), submenu };
+    };
     return byLabel([
+      group("Map elements", [
+        { label: "Border…", action: () => void ed.editBorder() },
+        { label: "Scale bar…", action: () => void ed.editScaleBar() },
+        { label: "Title…", action: () => void ed.editTitle() },
+      ]),
+      group("Building", this.buildingItems(), "B"),
+      group("Area", [
+        { label: "District", shortcut: "D", ...tool("district") },
+        { label: "Park", shortcut: "K", ...tool("park") },
+        {
+          label: "Island/peninsula/hill", checked: ed.tool === "island",
+          submenu: this.shapeItems("island"),
+        },
+        {
+          label: "Square", shortcut: "Q", checked: ed.tool === "square",
+          submenu: this.shapeItems("square"),
+        },
+      ]),
       {
-        label: "Street",
-        checked: ed.tool === "street" || ed.tool === "polyline" || ed.tool === "curve"
-          || ed.tool === "ring",
-        submenu: byLabel([
-          { label: "Straight", shortcut: "S", ...tool("street") },
-          { label: "Polyline", shortcut: "P", ...tool("polyline") },
-          { label: "Curved", shortcut: "C", ...tool("curve") },
-          { label: "Ring", ...tool("ring") },
-        ]),
+        label: "Text", shortcut: "T", checked: ed.tool === "landmark" && isIconless(ed.landmarkKind),
+        submenu: this.labelItems(),
       },
-      {
-        label: "Street grid", shortcut: "G", checked: ed.tool === "grid" && !ed.gridWater,
-        submenu: this.gridItems(false),
-      },
-      { label: "Railway", shortcut: "R", ...tool("railway") },
-      { label: "Railway network", ...tool("station") },
       {
         label: "Landmark", shortcut: "L", checked: ed.tool === "landmark" && !isIconless(ed.landmarkKind),
         submenu: this.landmarkItems(),
       },
-      {
-        label: "Label", shortcut: "T", checked: ed.tool === "landmark" && isIconless(ed.landmarkKind),
-        submenu: this.labelItems(),
-      },
-      { label: "Park", shortcut: "K", ...tool("park") },
-      { label: "District", shortcut: "D", ...tool("district") },
-      {
-        label: "Building", shortcut: "B", checked: ed.tool === "building",
-        submenu: this.shapeItems("building"),
-      },
-      {
-        label: "Castle", checked: ed.tool === "castle",
-        submenu: this.castleItems(),
-      },
-      {
-        label: "City block", checked: ed.tool === "block",
-        submenu: this.blockItems(),
-      },
-      {
-        label: "Square", shortcut: "Q", checked: ed.tool === "square",
-        submenu: this.shapeItems("square"),
-      },
-      { label: "Water", checked: water.some((item) => item.checked), submenu: water },
-      {
-        label: "Island/peninsula/hill", checked: ed.tool === "island",
-        submenu: this.shapeItems("island"),
-      },
-      { label: "Border…", action: () => void ed.editBorder() },
-      { label: "Title…", action: () => void ed.editTitle() },
+      group("Railways", [
+        { label: "Single railway", shortcut: "R", ...tool("railway") },
+        { label: "Railway network", ...tool("station") },
+      ]),
+      group("Streets", [
+        {
+          label: "Street",
+          checked: ed.tool === "street" || ed.tool === "polyline" || ed.tool === "curve"
+            || ed.tool === "ring",
+          submenu: byLabel([
+            { label: "Straight", shortcut: "S", ...tool("street") },
+            { label: "Polyline", shortcut: "P", ...tool("polyline") },
+            { label: "Curved", shortcut: "C", ...tool("curve") },
+            { label: "Ring", ...tool("ring") },
+          ]),
+        },
+        {
+          label: "Street grid", shortcut: "G", checked: ed.tool === "grid" && !ed.gridWater,
+          submenu: this.gridItems(false),
+        },
+      ]),
+      group("Water", [
+        {
+          label: "Basin/bay", checked: ed.tool === "basin",
+          submenu: this.shapeItems("basin"),
+        },
+        { label: "Seashore", ...tool("sea") },
+        {
+          label: "Shoreline fringe", shortcut: "F", checked: ed.tool === "fringe",
+          submenu: this.fringeItems(),
+        },
+        {
+          label: "Waterway", shortcut: "W", checked: ed.tool === "waterway",
+          submenu: this.waterwayItems(),
+        },
+        {
+          label: "Waterway grid", checked: ed.tool === "grid" && ed.gridWater,
+          submenu: this.gridItems(true),
+        },
+      ]),
+    ]);
+  }
+
+  /** Choices of Draw > Building, also opened by B: castles, the building shapes, city blocks. */
+  private buildingItems(): MenuItem[] {
+    const ed = this.editor;
+    return byLabel([
+      ...this.shapeItems("building"),
+      { label: "Castle", checked: ed.tool === "castle", submenu: this.castleItems() },
+      { label: "City block", checked: ed.tool === "block", submenu: this.blockItems() },
     ]);
   }
 
@@ -542,11 +580,6 @@ export class App {
     }));
   }
 
-  /** View > Hide districts: hidden on screen only, still saved. */
-  private get districtsHidden(): boolean {
-    return this.workspace.classList.contains("hide-districts");
-  }
-
   private refresh(): void {
     const name = this.fileName ?? "Untitled";
     document.title = `${this.editor.dirty ? "*" : ""}${name} - ${APP_NAME}`;
@@ -616,7 +649,7 @@ export class App {
       case "basin":
       case "island": {
         const name = {
-          building: "Building", castle: "Castle", square: "Square", basin: "Basin",
+          building: "Building", castle: "Castle", square: "Square", basin: "Basin/bay",
           island: "Island/peninsula/hill",
         }[tool];
         const towers = tool === "castle" ? `, ${TOWER_NAMES[ed.castleTowers].toLowerCase()}` : "";
@@ -667,9 +700,10 @@ export class App {
       showContextMenu(this.mouse.x, this.mouse.y, this.fringeItems());
     } else if (plain && !e.shiftKey && e.code === "KeyG") {
       showContextMenu(this.mouse.x, this.mouse.y, this.gridItems(false));
-    } else if (plain && !e.shiftKey && (e.code === "KeyB" || e.code === "KeyQ")) {
-      const items = this.shapeItems(e.code === "KeyB" ? "building" : "square");
-      showContextMenu(this.mouse.x, this.mouse.y, items);
+    } else if (plain && !e.shiftKey && e.code === "KeyB") {
+      showContextMenu(this.mouse.x, this.mouse.y, this.buildingItems());
+    } else if (plain && !e.shiftKey && e.code === "KeyQ") {
+      showContextMenu(this.mouse.x, this.mouse.y, this.shapeItems("square"));
     } else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code in MEASURE_KEYS) {
       e.preventDefault(); // not the browser's own Alt shortcuts, where it lets the page have them
       this.editor.tool = MEASURE_KEYS[e.code];
@@ -721,51 +755,49 @@ export class App {
   }
 
   /**
-   * The map's scale, label font size (pt) and default street width (m). A
-   * new scale changes no drawing: the street width, if left as shown, stays
-   * as wide; if changed, it is taken in meters on the new scale.
+   * Settings of the map, kept in it: its scale, label font size (pt),
+   * default street width (m) and the opacity of all districts' fills (%);
+   * and of the editor: the coordinate grid's spacing (m; shown or not as
+   * before) and whether right-drags rotate in 15° steps. A new scale changes
+   * no drawing: a size in meters, if left as shown, stays as large; if
+   * changed, it is taken in meters on the new scale.
    */
   private async askSettings(): Promise<void> {
-    const style = this.editor.map.style;
+    const ed = this.editor;
+    const style = ed.map.style;
     const width = String(toMeters(style.streetWidth, style));
+    const spacing = String(toMeters(ed.coordinateSpacing, style));
     const values = await showForm("Settings", [
-      { label: "Meters per pixel", type: "number", value: style.metersPerPixel, min: 0.001, max: 1000 },
-      { label: "Font size (pt)", type: "number", value: toPoints(style.fontSize), min: 3, max: 54 },
-      { label: "Default street width (m)", type: "number", value: width, ...metersRange(1, 1000, style) },
+      { label: "Meters per pixel", type: "number", value: style.metersPerPixel, min: 0.001, max: 1000, group: "Map" },
+      { label: "Font size (pt)", type: "number", value: toPoints(style.fontSize), min: 3, max: 54, group: "Map" },
+      {
+        label: "Default street width (m)", type: "number", value: width, ...metersRange(1, 1000, style),
+        group: "Map",
+      },
+      {
+        label: "District opacity (%)", type: "number", value: Math.round(style.districtOpacity * 100),
+        min: 0, max: 100, group: "Map",
+      },
+      {
+        label: "Coordinate grid spacing (m)", type: "number", value: spacing, ...metersRange(5, 1000, style),
+        group: "Editor",
+      },
+      {
+        label: "Rotate in 15° steps", type: "select", value: ed.rotateSteps ? YES : NO, options: [YES, NO],
+        group: "Editor",
+      },
     ]);
     if (!values) return;
     const scaled = { ...style, metersPerPixel: Number(values[0]) };
-    this.editor.setStyle({
+    ed.rotateSteps = values[5] === YES;
+    ed.setCoordinateGrid(ed.coordinateGrid,
+      values[4] === spacing ? ed.coordinateSpacing : toPixels(Number(values[4]), scaled));
+    ed.setStyle({
       ...scaled,
       fontSize: Number(values[1]) / PT_PER_PX,
       streetWidth: values[2] === width ? style.streetWidth : toPixels(Number(values[2]), scaled),
+      districtOpacity: Number(values[3]) / 100,
     });
-  }
-
-  // ---------- View menu dialogs ----------
-
-  /** The opacity of all districts' fills, in %: kept in the map. */
-  private async askDistrictOpacity(): Promise<void> {
-    const style = this.editor.map.style;
-    const values = await showForm("District opacity", [
-      {
-        label: "Opacity (%)", type: "number", value: Math.round(style.districtOpacity * 100),
-        min: 0, max: 100,
-      },
-    ]);
-    if (values) this.editor.setStyle({ ...style, districtOpacity: Number(values[0]) / 100 });
-  }
-
-  /** The spacing of the coordinate grid, which is then shown. */
-  private async askGridSpacing(): Promise<void> {
-    const st = this.editor.map.style;
-    const values = await showForm("Coordinate grid", [
-      {
-        label: "Spacing (m)", type: "number", value: toMeters(this.editor.coordinateSpacing, st),
-        ...metersRange(5, 1000, st),
-      },
-    ]);
-    if (values) this.editor.setCoordinateGrid(true, toPixels(Number(values[0]), st));
   }
 
   // ---------- files ----------
