@@ -4,7 +4,8 @@
  * the boxes its text covers and a priority; the more important are shown
  * first, and a label that would overlap one shown already is left out, as is
  * one longer than its street, or fitted into a street too narrow to read it
- * (MIN_LABEL_SIZE). Only the view is decluttered, never the file.
+ * (MIN_LABEL_SIZE); a label shown from its object's menu always shows.
+ * Only the view is decluttered, never the file.
  * No DOM.
  */
 
@@ -60,29 +61,33 @@ export function pathLabelBoxes(lp: CurvedLabelPlacement, length: number): Point[
 
 /**
  * A label as decluttering sees it: the convex boxes its text covers (none: it
- * does not fit), and how much it matters: by rank, then by weight.
+ * does not fit), how much it matters: by rank, then by weight; and whether it
+ * is forced: shown from its object's menu (see model.LabelMode).
  */
 export interface LabelArea {
   boxes: Point[][];
   rank: number;
   weight: number;
+  forced?: boolean;
 }
 
 /**
- * Which labels to show so that none overlaps another: the more important
- * first, each shown unless it overlaps one shown already; of equal ones, the
- * earlier. A label with no boxes is not shown.
+ * Which labels to show so that none overlaps another: forced ones first, all
+ * shown; then the more important first, each shown unless it overlaps one
+ * shown already; of equal ones, the earlier. A label with no boxes is not
+ * shown, unless forced.
  */
 export function declutterLabels(labels: LabelArea[]): boolean[] {
   const order = labels.map((_, i) => i)
-    .sort((i, j) => labels[j].rank - labels[i].rank || labels[j].weight - labels[i].weight || i - j);
+    .sort((i, j) => Number(!!labels[j].forced) - Number(!!labels[i].forced)
+      || labels[j].rank - labels[i].rank || labels[j].weight - labels[i].weight || i - j);
   const shown = labels.map(() => false);
   const placed: { box: Box; piece: Point[] }[] = [];
   for (const i of order) {
     const pieces = labels[i].boxes.map((piece) => ({ box: boundingBox(piece), piece }));
     const hit = pieces.some((a) => placed.some((b) => boxesOverlap(a.box, b.box)
       && convexIntersection(a.piece, b.piece).length > 0));
-    if (pieces.length === 0 || hit) continue;
+    if (!labels[i].forced && (pieces.length === 0 || hit)) continue;
     shown[i] = true;
     placed.push(...pieces);
   }

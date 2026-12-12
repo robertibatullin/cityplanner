@@ -11,6 +11,7 @@ import {
   GRID_TYPES, GRID_WINDING, type GridType, innerIndexes, isBoxShape, type Island, ISLAND_TYPES, type IslandType, LANDMARK_KINDS, type Landmark, type LandmarkKind, type Park, type Sea, SHAPE_KINDS,
   type ShapeKind, type ShoreEnd, type Square, type Station, STREET_TYPES, type Street, type StreetType,
   ICONLESS_KINDS, type IconlessKind, DEFAULT_TITLE, type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
+  type LabelMode,
 } from "./model";
 import { renderMap, styleAttr, SVG_NS } from "./render";
 import { DEFAULT_STYLE, DISTRICT_COLORS, type MapStyle } from "./style";
@@ -238,14 +239,21 @@ function parseFringe(g: Element): Fringe {
     via,
     width: requiredNumber(g, "data-width"),
     labels: parseLabelPositions(g),
-    ...parseLabelHidden(g),
+    ...parseLabelMode(g),
     over: parseIds(g, "data-over"),
   };
 }
 
-/** labelHidden, only for an object whose label is hidden; files of older versions have none. */
-function parseLabelHidden(el: Element): { labelHidden?: boolean } {
-  return el.getAttribute("data-label-hidden") === "true" ? { labelHidden: true } : {};
+/**
+ * labelMode, only for an object whose label is hidden or shown from its menu;
+ * files of older versions have none, or data-label-hidden for hidden.
+ */
+function parseLabelMode(el: Element): { labelMode?: LabelMode } {
+  const mode = el.getAttribute("data-label-mode")
+    ?? (el.getAttribute("data-label-hidden") === "true" ? "hidden" : null);
+  if (mode === null) return {};
+  if (mode !== "hidden" && mode !== "shown") malformed("data-label-mode", mode);
+  return { labelMode: mode as LabelMode };
 }
 
 function parseStyle(root: Element): MapStyle {
@@ -291,7 +299,7 @@ function parseStreet(g: Element): Street {
     ring,
     width: requiredNumber(g, "data-width"),
     labels: parseLabelPositions(g),
-    ...parseLabelHidden(g),
+    ...parseLabelMode(g),
     over: parseIds(g, "data-over"),
   };
 }
@@ -315,7 +323,7 @@ function parseLandmark(g: Element): Landmark {
     y: requiredNumber(g, "data-y"),
     labelDx: optionalNumber(g, "data-label-dx", 0),
     labelDy: optionalNumber(g, "data-label-dy", 0),
-    ...parseLabelHidden(g),
+    ...parseLabelMode(g),
   };
 }
 
@@ -326,7 +334,7 @@ function parseArea(el: Element, kind: string): Park {
     points: parsePoints(el, "points", 3),
     labelDx: optionalNumber(el, "data-label-dx", 0),
     labelDy: optionalNumber(el, "data-label-dy", 0),
-    ...parseLabelHidden(el),
+    ...parseLabelMode(el),
   };
 }
 

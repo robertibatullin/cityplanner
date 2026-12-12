@@ -2938,7 +2938,7 @@ describe("Several labels of a street", () => {
     editor.addLabel(street(), [120, 100]);
     rightClick(labels()[0]);
     menuButtons().find((b) => b.textContent === "Hide label")!.click();
-    expect(street().labelHidden).toBe(true);
+    expect(street().labelMode).toBe("hidden");
     expect(labels()).toHaveLength(0);
     expect(editor.selection).toEqual({ kind: "street", id: 1 });
     // Hidden, its menu offers only to show them: no labels to add or remove.
@@ -2948,14 +2948,33 @@ describe("Several labels of a street", () => {
     expect(items).not.toContain("Add label");
     expect(items).not.toContain("Hide label");
     menuButtons().find((b) => b.textContent === "Show label")!.click();
-    expect(street().labelHidden).toBeUndefined();
+    expect(street().labelMode).toBe("shown");
     expect(labels()).toHaveLength(2);
     editor.undo();
     expect(labels()).toHaveLength(0);
   });
 
+  it("shows a label left out by decluttering from its menu, whatever decluttering decides", () => {
+    const short = editor.map.addStreet([[0, 300], [40, 300]]);
+    short.name = "A name far too long for it";
+    editor.redraw();
+    const shortLabels = () => host.querySelectorAll(`text.label[data-street="${short.id}"]`);
+    expect(shortLabels()).toHaveLength(0); // longer than the street
+    const items = () => {
+      rightClick(host.querySelector(`.fills [data-street="${short.id}"]`)!);
+      return menuButtons().map((b) => b.textContent);
+    };
+    expect(items()).toContain("Show label");
+    expect(items()).not.toContain("Hide label");
+    menuButtons().find((b) => b.textContent === "Show label")!.click();
+    expect(short.labelMode).toBe("shown");
+    expect(shortLabels()).toHaveLength(1);
+    expect(items()).toContain("Hide label");
+    expect(items()).not.toContain("Show label");
+  });
+
   it("shows a new name of an object whose label was hidden and its name emptied", () => {
-    editor.setLabelHidden(street(), true);
+    editor.setLabelMode(street(), "hidden");
     editor.setName(street(), "");
     editor.setName(street(), "Short");
     expect(labels()).toHaveLength(1);

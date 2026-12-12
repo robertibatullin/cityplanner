@@ -517,19 +517,29 @@ describe("SVG file format", () => {
     expect(loaded.districts).toEqual(m.districts);
   });
 
-  it("keeps hidden labels hidden, writing none of them", () => {
+  it("keeps labels hidden or shown from the menu, writing none of the hidden", () => {
     const m = new CityMap();
-    m.addLandmark("Theatre", 10, 20).labelHidden = true;
-    m.addPark([[0, 0], [100, 0], [50, 80]]).labelHidden = true;
-    m.addStreet([[0, 200], [300, 200]]).labelHidden = true;
+    m.addLandmark("Theatre", 10, 20).labelMode = "hidden";
+    m.addPark([[0, 0], [100, 0], [50, 80]]).labelMode = "hidden";
+    m.addStreet([[0, 200], [300, 200]]).labelMode = "hidden";
     const shown = m.addStreet([[0, 300], [300, 300]]);
+    shown.labelMode = "shown";
+    const plain = m.addStreet([[0, 400], [300, 400]]);
     const text = serializeMap(m);
     const doc = new DOMParser().parseFromString(text, "image/svg+xml");
-    expect(Array.from(doc.querySelectorAll("text.label"), (el) => el.textContent?.trim())).toEqual([shown.name]);
+    expect(Array.from(doc.querySelectorAll("text.label"), (el) => el.textContent?.trim()))
+      .toEqual([shown.name, plain.name]);
     const loaded = parseMap(text);
     expect(loaded.landmarks).toEqual(m.landmarks);
     expect(loaded.parks).toEqual(m.parks);
-    expect(loaded.streets.map((s) => s.labelHidden)).toEqual([true, undefined]);
+    expect(loaded.streets.map((s) => s.labelMode)).toEqual(["hidden", "shown", undefined]);
+  });
+
+  it("reads a label hidden in files of the previous version (data-label-hidden)", () => {
+    const m = new CityMap();
+    m.addStreet([[0, 200], [300, 200]]);
+    const text = serializeMap(m).replace('class="street"', 'class="street" data-label-hidden="true"');
+    expect(parseMap(text).streets[0].labelMode).toBe("hidden");
   });
 
   const BOX: [number, number][] = [[100, 100], [200, 100], [200, 160], [100, 160]];

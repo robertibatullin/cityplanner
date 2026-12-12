@@ -64,7 +64,7 @@ import {
 } from "./labels";
 import {
   type AnyShape, type Basin, type Block, type Border, type Building, type Castle, type CityMap, type Title, type District, type Fringe, type Grid,
-  hasLabel, type Island, isIconless, isIsland, isSquare, type ScaleBar,
+  hasLabel, type Island, type LabelMode, isIconless, isIsland, isSquare, type ScaleBar,
   isWater, type Landmark, type LandmarkKind, pairKey, type Park, type Road, roadKind, type Sea,
   type Shore, type ShoreEnd, type Square, type SquareType, type Station, type Street, type UpperOf,
   upperStreet,
@@ -223,28 +223,31 @@ export function renderMap(
   const landmarks = svgEl(doc, "g", { class: "landmarks" });
   // Labels, each with the area it covers, appended at the end: only those shown.
   const labelled: { texts: SVGTextElement[]; area: LabelArea }[] = [];
-  const addLabel = (texts: SVGTextElement[], rank: number, boxes: Point[][], weight = 0) => {
-    labelled.push({ texts, area: { boxes, rank, weight } });
+  /** A label of the object; forced if shown from its menu (see LabelArea). */
+  const addLabel = (
+    of: { labelMode?: LabelMode }, texts: SVGTextElement[], rank: number, boxes: Point[][], weight = 0,
+  ) => {
+    labelled.push({ texts, area: { boxes, rank, weight, forced: of.labelMode === "shown" } });
   };
   /** A label in one straight line, centred at the point. */
   const addPointLabel = (
-    kind: keyof typeof LABEL_RANKS | "basin" | "sea", id: number, name: string, [x, y]: Point,
+    kind: keyof typeof LABEL_RANKS | "basin" | "sea", of: Landmark | Park, [x, y]: Point,
     color: string, fontSize = st.fontSize, letterSpacing = 0,
   ) => {
-    const text = renderLabel(doc, kind, id, name, x, y, fontSize, color);
+    const text = renderLabel(doc, kind, of.id, of.name, x, y, fontSize, color);
     if (letterSpacing) text.setAttribute("letter-spacing", fmt(letterSpacing));
     const rank = kind === "basin" || kind === "sea" ? LABEL_RANKS.water : LABEL_RANKS[kind];
-    addLabel([text], rank, [labelBox([x, y], labelLength(name, fontSize, letterSpacing), fontSize)]);
+    addLabel(of, [text], rank, [labelBox([x, y], labelLength(of.name, fontSize, letterSpacing), fontSize)]);
   };
   const addAreaLabel = (kind: Parameters<typeof addPointLabel>[0], a: Park, color: string) => {
-    addPointLabel(kind, a.id, a.name, areaLabelCenter(a), color);
+    addPointLabel(kind, a, areaLabelCenter(a), color);
   };
   // A nameless object has no label, nor one whose label is hidden.
   for (const d of map.districts) {
     districts.append(renderDistrict(doc, d, st));
     if (!hasLabel(d)) continue;
     const fontSize = st.fontSize * DISTRICT_FONT_SCALE;
-    addPointLabel("district", d.id, d.name, areaLabelCenter(d), DISTRICT_COLORS[d.color].dark,
+    addPointLabel("district", d, areaLabelCenter(d), DISTRICT_COLORS[d.color].dark,
       fontSize, fontSize * DISTRICT_LETTER_SPACING);
   }
   for (const p of map.parks) {
@@ -259,11 +262,11 @@ export function renderMap(
       // Its color is that of the district it lies in, the topmost if any overlap.
       const district = map.districts.slice().reverse().find((d) => pointInPolygon([l.x, l.y], d.points));
       const fontSize = st.fontSize * AREA_FONT_SCALE;
-      addPointLabel("landmark", l.id, l.name, at,
+      addPointLabel("landmark", l, at,
         district ? DISTRICT_COLORS[district.color].dark : AREA_LABEL_COLOR, fontSize, fontSize * AREA_LETTER_SPACING);
       labelled[labelled.length - 1].area.rank = LABEL_RANKS.area;
     } else {
-      addPointLabel("landmark", l.id, l.name, at, st.labelColor);
+      addPointLabel("landmark", l, at, st.labelColor);
     }
   }
   for (const b of map.buildings) {
@@ -396,7 +399,7 @@ export function renderMap(
     // Each label of a street is shown or left out on its own.
     for (const { texts, boxes, length, fontSize } of renderStreetLabels(doc, defs, s,
       isWater(s) ? st.waterStroke : st.labelColor, st)) {
-      addLabel(texts, isWater(s) ? LABEL_RANKS.water : LABEL_RANKS.street,
+      addLabel(s, texts, isWater(s) ? LABEL_RANKS.water : LABEL_RANKS.street,
         readable(fontSize) ? boxes : [], s.width * length);
     }
   }
@@ -409,7 +412,7 @@ export function renderMap(
       const boxes = readable(lp.fontSize) ? pathLabelBoxes(lp, labelLength(f.name, lp.fontSize)) : null;
       const text = renderPathLabel(doc, defs, "fringe", f.id, f.name, lp, color, k === 0 ? "" : `-label${k + 1}`);
       text.setAttribute("data-label", String(k));
-      addLabel([text], LABEL_RANKS.street, boxes ?? [], f.width * pathLength(line));
+      addLabel(f, [text], LABEL_RANKS.street, boxes ?? [], f.width * pathLength(line));
     });
   }
   const shown = zoom !== undefined ? declutterLabels(labelled.map((l) => l.area))
@@ -859,7 +862,7 @@ function renderFringe(
     "data-via": f.via.map(([w, s]) => `${w},${s}`).join(" "),
     "data-width": f.width,
     "data-label-pos": f.labels.map(fmt).join(" "),
-    ...labelHiddenAttr(f),
+    ...labelModeAttr(f),
   });
   if (f.over.length > 0) g.setAttribute("data-over", f.over.join(" "));
   const id = String(f.id);
@@ -903,7 +906,7 @@ function streetGroup(doc: Document, s: Street): SVGGElement {
     "data-points": pointsAttr(s.points),
     "data-width": s.width,
     "data-label-pos": s.labels.map(fmt).join(" "),
-    ...labelHiddenAttr(s),
+    ...labelModeAttr(s),
   };
   if (s.controls.length > 0) attrs["data-controls"] = s.controls.join(" ");
   if (s.ring) attrs["data-ring"] = "true";
@@ -1159,7 +1162,7 @@ function renderLandmark(doc: Document, l: Landmark, st: MapStyle): SVGGElement {
     "data-name": l.name,
     "data-x": l.x, "data-y": l.y,
     "data-label-dx": l.labelDx, "data-label-dy": l.labelDy,
-    ...labelHiddenAttr(l),
+    ...labelModeAttr(l),
     transform: `translate(${fmt(l.x)} ${fmt(l.y)})`,
   });
   // One with no icon is only its label: its group is empty.
@@ -1177,14 +1180,14 @@ function areaAttrs(kind: string, a: Park): Record<string, string | number> {
     [`data-${kind}`]: String(a.id),
     "data-name": a.name,
     "data-label-dx": a.labelDx, "data-label-dy": a.labelDy,
-    ...labelHiddenAttr(a),
+    ...labelModeAttr(a),
     points: pointsAttr(a.points),
   };
 }
 
-/** data-label-hidden, only on an object whose label is hidden. */
-function labelHiddenAttr(o: { labelHidden?: boolean }): Record<string, string> {
-  return o.labelHidden ? { "data-label-hidden": "true" } : {};
+/** data-label-mode, only on an object whose label is hidden or shown from its menu. */
+function labelModeAttr(o: { labelMode?: LabelMode }): Record<string, string> {
+  return o.labelMode ? { "data-label-mode": o.labelMode } : {};
 }
 
 /** A building's, square's or basin's polygon shows its outline; data-points holds its points. */

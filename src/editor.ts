@@ -26,7 +26,7 @@ import {
   type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, pairKey, possibleLayers,
   type Park, type Road, type Sea, type Shore, type ShoreEnd,
   setUpperStreet, type ShapeKind, type Square, type SquareType, type Station, type Street,
-  type IconlessKind, isIconless, upperIn,
+  type IconlessKind, isIconless, upperIn, type LabelMode,
   type UpperOf, upperStreet, validLayers, wayLevels, wayName,
 } from "./model";
 import { type MapLayout, mapLayout, pointsAttr, renderMap, svgEl } from "./render";
@@ -2288,7 +2288,8 @@ export class Editor {
    * nearest place with room for it (see addLabel); and,
    * right-clicked on one of its labels (`label`, its index), if it has more,
    * "Remove label". A named object, other than a landmark with no icon, which is only its
-   * label, offers "Hide label" (all its labels), or, if hidden, only "Show label".
+   * label, offers "Show label" if any of its labels is not shown, hidden or left out by
+   * decluttering (see LabelMode), and "Hide label" if any is; hidden, only "Show label".
    */
   private objectMenu(ref: ObjectRef, at: Point, label?: number): MenuItem[] {
     const obj = this.map.get(ref.kind, ref.id)!;
@@ -2300,8 +2301,13 @@ export class Editor {
     }
     if (!obj.name) return [{ label: "Add label", action: () => this.editName(ref, at) }, ...items];
     if (this.isIconless(ref)) return items;
-    if (obj.labelHidden) return [{ label: "Show label", action: () => this.setLabelHidden(obj, false) }, ...items];
+    const show: MenuItem = { label: "Show label", action: () => this.setLabelMode(obj, "shown") };
+    if (obj.labelMode === "hidden") return [show, ...items];
     const labels: MenuItem[] = [];
+    // Its labels on screen, by index (a ring's label is 2 texts of one index).
+    const onScreen = new Set(Array.from(this.svg.querySelectorAll(`text.label[data-${ref.kind}="${ref.id}"]`),
+      (text) => text.getAttribute("data-label") ?? "0"));
+    const count = ref.kind === "street" || ref.kind === "fringe" ? (obj as Street | Fringe).labels.length : 1;
     if (ref.kind === "street" || ref.kind === "fringe") {
       const way = obj as Street | Fringe;
       labels.push({
@@ -2315,15 +2321,15 @@ export class Editor {
         labels.push({ label: "Remove label", action: () => this.removeLabel(way, label) });
       }
     }
-    labels.push({ label: "Hide label", action: () => this.setLabelHidden(obj, true) });
+    if (onScreen.size < count) labels.push(show);
+    if (onScreen.size > 0) labels.push({ label: "Hide label", action: () => this.setLabelMode(obj, "hidden") });
     return [...labels, ...items];
   }
 
-  /** Hide the object's labels, or show them again: one undo step. */
-  setLabelHidden(obj: { labelHidden?: boolean }, hidden: boolean): void {
+  /** Hide the object's labels, or show them whatever decluttering would leave out: one undo step. */
+  setLabelMode(obj: { labelMode?: LabelMode }, mode: LabelMode): void {
     this.saveUndo();
-    if (hidden) obj.labelHidden = true;
-    else delete obj.labelHidden;
+    obj.labelMode = mode;
     if (this.selection?.kind === "label") this.selection = { kind: this.selection.of, id: this.selection.id };
     this.changed();
   }
@@ -3238,11 +3244,11 @@ export class Editor {
     this.setStreetWidth(street, width);
   }
 
-  /** Name the object; a name emptied takes its hidden label away, so a new name shows. */
-  setName(obj: { name: string; labelHidden?: boolean }, name: string): void {
+  /** Name the object; a name emptied takes its label's mode away, so a new name shows as any. */
+  setName(obj: { name: string; labelMode?: LabelMode }, name: string): void {
     this.saveUndo();
     obj.name = name;
-    if (!name) delete obj.labelHidden;
+    if (!name) delete obj.labelMode;
     this.changed();
   }
 

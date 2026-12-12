@@ -42,18 +42,23 @@ export interface Street {
    * render.renderStreetLabels).
    */
   labels: number[];
-  /** Its labels are hidden (see hasLabel). */
-  labelHidden?: boolean;
+  /** Its label hidden or shown from its menu (see LabelMode). */
+  labelMode?: LabelMode;
   /** Ids of the streets this one passes over by a bridge. */
   over: number[];
 }
 
 /**
- * The object's name is shown as a label: it has one, and its label is not
- * hidden (from its menu: Hide label, Show label).
+ * How an object's label is shown, set from its menu: hidden (Hide label), in
+ * the editor and the file; or shown (Show label) in the editor whatever
+ * decluttering would leave out (see labels.declutterLabels). Absent: shown
+ * as decluttering decides.
  */
-export function hasLabel(o: { name: string; labelHidden?: boolean }): boolean {
-  return o.name !== "" && !o.labelHidden;
+export type LabelMode = "hidden" | "shown";
+
+/** The object's name is drawn as a label: it has one, and its label is not hidden. */
+export function hasLabel(o: { name: string; labelMode?: LabelMode }): boolean {
+  return o.name !== "" && o.labelMode !== "hidden";
 }
 
 export const LANDMARK_KINDS = [
@@ -88,8 +93,8 @@ export interface Landmark {
   /** Label centre relative to the landmark. */
   labelDx: number;
   labelDy: number;
-  /** Its label is hidden (see hasLabel). */
-  labelHidden?: boolean;
+  /** Its label hidden or shown from its menu (see LabelMode). */
+  labelMode?: LabelMode;
 }
 
 /** A park: a closed polygon. */
@@ -100,8 +105,8 @@ export interface Park {
   /** Label centre relative to the polygon centre. */
   labelDx: number;
   labelDy: number;
-  /** Its label is hidden (see hasLabel). */
-  labelHidden?: boolean;
+  /** Its label hidden or shown from its menu (see LabelMode). */
+  labelMode?: LabelMode;
 }
 
 export interface District extends Park {
@@ -330,8 +335,8 @@ export interface Fringe {
    * geometry.fringeLabelLine), 0 = start, 1 = end: as a street's labels.
    */
   labels: number[];
-  /** Its labels are hidden (see hasLabel). */
-  labelHidden?: boolean;
+  /** Its label hidden or shown from its menu (see LabelMode). */
+  labelMode?: LabelMode;
   /** Ids of the ways a quay passes over by a bridge. */
   over: number[];
 }
