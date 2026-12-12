@@ -4,12 +4,14 @@
 
 # TODOs
 
-## Hiding labels
+## Crossing rendered with extra lines
 
-When a landmark is hidden, its label should also be hidden
+Triple crossing of 2 quays and a normal street produces extra lines
 
-## New from screen
+![alt text](image.png)
 
-To File, add "New from screen" or "New from visible" or whatever sounds better. Hotkey Ctrl-Shift-N. This makes a new map from the visible part of the existing one (first, the app offers to save the existing map, if unsaved changes exist; the same for normal New).
+![alt text](image-1.png)
 
-The new map created from the selection inherits the source map's title, border and scale bar, which move to the respective positions of the new map. All objects that lie completely out of the mew map are deleted. All objects that have at least one point inside the new map, remain but their labels move to the centers of their new positions (visible in the new map).
+## Show/hide labels individually
+
+I want to selectively show or hide labels via object's context menus

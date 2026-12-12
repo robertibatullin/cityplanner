@@ -304,27 +304,43 @@ export function offsetPolyline(line: Point[], d: number): Point[] {
  * moved by varying widths, too) without its loops. A loop
  * starts where a segment runs back against the line's own; the segments
  * before and after such a run cross: the points between them all go to
- * the nearest such crossing. A run with no crossing (at an end) stays.
+ * the nearest such crossing. With no crossing, if the line never gets out
+ * ahead again (along the line just before the run), as where it ends just
+ * past a bend tighter than it is moved, it ends where it turns back (all
+ * points after put there; likewise at its start); otherwise the run stays.
  */
 function cutLoops(line: Point[], moved: Point[]): Point[] {
   const out = moved.slice();
   const back = (i: number) => (out[i + 1][0] - out[i][0]) * (line[i + 1][0] - line[i][0])
     + (out[i + 1][1] - out[i][1]) * (line[i + 1][1] - line[i][1]) < 0;
+  /** How far ahead of out[from] the point out[k] lies, along the line's segment i. */
+  const ahead = (k: number, from: number, i: number) =>
+    (out[k][0] - out[from][0]) * (line[i + 1][0] - line[i][0])
+    + (out[k][1] - out[from][1]) * (line[i + 1][1] - line[i][1]);
+  const last = out.length - 1;
   let i = 0;
-  while (i < out.length - 1) {
+  while (i < last) {
     if (!back(i)) {
       i++;
       continue;
     }
     let end = i; // the run of segments running back: i..end
-    while (end + 1 < out.length - 1 && back(end + 1)) end++;
+    while (end + 1 < last && back(end + 1)) end++;
     const hit = loopCrossing(out, i, end);
     if (hit) {
       for (let k = hit.a + 1; k <= hit.b; k++) out[k] = hit.at;
       i = hit.b;
-    } else {
-      i = end + 1;
+      continue;
     }
+    const indexes = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, n) => from + n);
+    if (i > 0 && indexes(i + 1, last).every((k) => ahead(k, i, i - 1) <= 0)) {
+      for (const k of indexes(i + 1, last)) out[k] = out[i];
+      break;
+    }
+    if (end + 1 < last && indexes(0, end).every((k) => ahead(k, end + 1, end + 1) >= 0)) {
+      for (const k of indexes(0, end)) out[k] = out[end + 1];
+    }
+    i = end + 1;
   }
   return out;
 }
@@ -2380,9 +2396,10 @@ interface Stretch {
  * The bands of the fringes, by id: along each stretch of shoreline, the
  * outer border lies toward land for a quay or thicket, toward the water for a
  * beach. A quay keeps its width; a beach or thicket narrows to nothing at its ends. Where
- * fringes of one type overlap along a shoreline, they merge: across the
+ * beaches or thickets overlap along a shoreline, they merge: across the
  * overlap the width passes smoothly from the one's to the other's, and an
- * end inside another is not narrowed. Their bands there coincide.
+ * end inside another is not narrowed. Their bands there coincide. Quays never
+ * merge: overlapping, each keeps its own band, as streets do (see render.meetQuays).
  */
 export function fringeBands(all: FringeShores[]): Map<number, Band[]> {
   const stretches: Stretch[] = all.flatMap(({ fringe, shores }) => shores.map((shore) => {
@@ -2394,9 +2411,9 @@ export function fringeBands(all: FringeShores[]): Map<number, Band[]> {
     };
   }));
   const on = (s: Stretch, p: Point) => nearestOnPath(s.line, p).dist < JOIN_DISTANCE;
-  /** The others of its type it overlaps. */
+  /** The others of its type it overlaps; none for a quay. */
   const others = stretches.map((s) => stretches.filter((o) => o.fringe !== s.fringe
-    && o.fringe.type === s.fringe.type && boxesOverlap(s.box, o.box, 1)));
+    && o.fringe.type === s.fringe.type && s.fringe.type !== "quay" && boxesOverlap(s.box, o.box, 1)));
   stretches.forEach((s, i) => {
     const [start, end] = [s.line[0], s.line[s.line.length - 1]];
     for (const o of others[i]) {

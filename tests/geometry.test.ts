@@ -279,6 +279,12 @@ describe("street shape", () => {
     expectPoints(side, [[0, 10], [90, 10], [90, 100]]);
   });
 
+  it("ends a side where it turns back, just past a bend tighter than it is moved", () => {
+    // The last leg, 5 long, is shorter than the offset: its side would run back into a loop.
+    expectPoints(offsetPolyline([[0, 0], [100, 0], [100, 5]], 10), [[0, 10], [90, 10], [90, 10]]);
+    expectPoints(offsetPolyline([[100, 5], [100, 0], [0, 0]], -10), [[90, 10], [90, 10], [0, 10]]);
+  });
+
   it("cuts the loop of a side inside a turn tighter than the street is wide", () => {
     /** Segments of the line, not next to each other, that cross: none in a side without loops. */
     const crossings = (line: Point[]) => {
@@ -899,6 +905,22 @@ describe("shoreline fringes", () => {
     }
     expect(depthAt(bandA, 450)).toBeCloseTo(20, 0);
     expect(depthAt(bandA, 420)).toBeLessThan(depthAt(bandA, 480));
+  });
+
+  it("never merges quays: overlapping, each keeps its own width", () => {
+    const m = new CityMap();
+    const canal = m.addWaterway([[0, 100], [1000, 100]]);
+    const end = (pos: number): ShoreEnd => ({ water: canal.id, side: 0, pos });
+    const a = m.addFringe("quay", course(m, end(0.5), end(0.1))); // land on the right: the lower bank
+    a.width = 10;
+    const b = m.addFringe("quay", course(m, end(0.8), end(0.4)));
+    b.width = 30;
+    const waters = [canal];
+    const runs = shoreRuns(waters);
+    const bands = fringeBands([a, b].map((f) => ({ fringe: f, shores: fringeShores(f, runs, waters) })));
+    for (const [f, w] of [[a, 10], [b, 30]] as const) {
+      for (const [, y] of bands.get(f.id)![0][1]) expect(y - 110).toBeCloseTo(w);
+    }
   });
 });
 

@@ -177,7 +177,7 @@ describe("SVG file format", () => {
     const quay = addFringe(m, "quay",
       { water: canal.id, side: 0, pos: 0 }, { water: canal.id, side: 0, pos: 1 });
     const doc = () => new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
-    const outer = () => doc().querySelectorAll(`g.fringe polyline[data-fringe="${quay.id}"]`);
+    const outer = () => doc().querySelectorAll(`polyline[data-fringe="${quay.id}"]`);
     expect(outer()).toHaveLength(1);
     m.addWaterway([[200, 0], [200, 300]]);
     expect(outer()).toHaveLength(2);
@@ -194,11 +194,12 @@ describe("SVG file format", () => {
       { water: canal.id, side: 0, pos: 0 }, { water: canal.id, side: 0, pos: 1 });
     const cross = m.addWaterway([[200, 0], [200, 300]]); // x from 190 to 210
     const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
-    // One band, its outer side, and its shoreline side over the crossing canal.
+    // One band, its outer side (with the sides of streets), and its shoreline side over the crossing canal.
     expect(doc.querySelectorAll(`g.fringe polygon[data-fringe="${quay.id}"]`)).toHaveLength(1);
+    expect(doc.querySelectorAll(`g.sides polyline[data-fringe="${quay.id}"]`)).toHaveLength(1);
     const lines = doc.querySelectorAll(`g.fringe polyline[data-fringe="${quay.id}"]`);
-    expect(lines).toHaveLength(2);
-    const side = lines[1].getAttribute("points")!.split(" ");
+    expect(lines).toHaveLength(1);
+    const side = lines[0].getAttribute("points")!.split(" ");
     expect([side[0], side.at(-1)]).toEqual(["190,110", "210,110"]);
     // The crossing canal's shorelines stop at the quay's shoreline side.
     const ys = Array.from(doc.querySelectorAll(`g.shorelines [data-street="${cross.id}"]`),
@@ -312,9 +313,9 @@ describe("SVG file format", () => {
       { water: island.id, side: 0, pos: 0.25 }, shoreRuns(shores), shores, false)!);
     const lines = () => new DOMParser().parseFromString(serializeMap(m), "image/svg+xml")
       .querySelectorAll(`g.fringe polyline[data-fringe="${quay.id}"]`);
-    expect(lines()).toHaveLength(1); // no bridge over the lake it lies in
+    expect(lines()).toHaveLength(0); // no bridge over the lake it lies in
     m.addWaterway([[200, 0], [200, 200]]); // x from 190 to 210
-    const [, bridge] = xsOf(lines());
+    const [bridge] = xsOf(lines());
     expect([Math.min(...bridge), Math.max(...bridge)]).toEqual([190, 210]);
   });
 
@@ -514,6 +515,21 @@ describe("SVG file format", () => {
     expect(loaded.landmarks).toEqual(m.landmarks);
     expect(loaded.parks).toEqual(m.parks);
     expect(loaded.districts).toEqual(m.districts);
+  });
+
+  it("keeps hidden labels hidden, writing none of them", () => {
+    const m = new CityMap();
+    m.addLandmark("Theatre", 10, 20).labelHidden = true;
+    m.addPark([[0, 0], [100, 0], [50, 80]]).labelHidden = true;
+    m.addStreet([[0, 200], [300, 200]]).labelHidden = true;
+    const shown = m.addStreet([[0, 300], [300, 300]]);
+    const text = serializeMap(m);
+    const doc = new DOMParser().parseFromString(text, "image/svg+xml");
+    expect(Array.from(doc.querySelectorAll("text.label"), (el) => el.textContent?.trim())).toEqual([shown.name]);
+    const loaded = parseMap(text);
+    expect(loaded.landmarks).toEqual(m.landmarks);
+    expect(loaded.parks).toEqual(m.parks);
+    expect(loaded.streets.map((s) => s.labelHidden)).toEqual([true, undefined]);
   });
 
   const BOX: [number, number][] = [[100, 100], [200, 100], [200, 160], [100, 160]];

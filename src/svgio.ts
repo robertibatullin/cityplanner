@@ -238,8 +238,14 @@ function parseFringe(g: Element): Fringe {
     via,
     width: requiredNumber(g, "data-width"),
     labels: parseLabelPositions(g),
+    ...parseLabelHidden(g),
     over: parseIds(g, "data-over"),
   };
+}
+
+/** labelHidden, only for an object whose label is hidden; files of older versions have none. */
+function parseLabelHidden(el: Element): { labelHidden?: boolean } {
+  return el.getAttribute("data-label-hidden") === "true" ? { labelHidden: true } : {};
 }
 
 function parseStyle(root: Element): MapStyle {
@@ -285,6 +291,7 @@ function parseStreet(g: Element): Street {
     ring,
     width: requiredNumber(g, "data-width"),
     labels: parseLabelPositions(g),
+    ...parseLabelHidden(g),
     over: parseIds(g, "data-over"),
   };
 }
@@ -308,6 +315,7 @@ function parseLandmark(g: Element): Landmark {
     y: requiredNumber(g, "data-y"),
     labelDx: optionalNumber(g, "data-label-dx", 0),
     labelDy: optionalNumber(g, "data-label-dy", 0),
+    ...parseLabelHidden(g),
   };
 }
 
@@ -318,6 +326,7 @@ function parseArea(el: Element, kind: string): Park {
     points: parsePoints(el, "points", 3),
     labelDx: optionalNumber(el, "data-label-dx", 0),
     labelDy: optionalNumber(el, "data-label-dy", 0),
+    ...parseLabelHidden(el),
   };
 }
 

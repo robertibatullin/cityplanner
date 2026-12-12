@@ -42,8 +42,18 @@ export interface Street {
    * render.renderStreetLabels).
    */
   labels: number[];
+  /** Its labels are hidden (see hasLabel). */
+  labelHidden?: boolean;
   /** Ids of the streets this one passes over by a bridge. */
   over: number[];
+}
+
+/**
+ * The object's name is shown as a label: it has one, and its label is not
+ * hidden (from its menu: Hide label, Show label).
+ */
+export function hasLabel(o: { name: string; labelHidden?: boolean }): boolean {
+  return o.name !== "" && !o.labelHidden;
 }
 
 export const LANDMARK_KINDS = [
@@ -78,6 +88,8 @@ export interface Landmark {
   /** Label centre relative to the landmark. */
   labelDx: number;
   labelDy: number;
+  /** Its label is hidden (see hasLabel). */
+  labelHidden?: boolean;
 }
 
 /** A park: a closed polygon. */
@@ -88,6 +100,8 @@ export interface Park {
   /** Label centre relative to the polygon centre. */
   labelDx: number;
   labelDy: number;
+  /** Its label is hidden (see hasLabel). */
+  labelHidden?: boolean;
 }
 
 export interface District extends Park {
@@ -316,6 +330,8 @@ export interface Fringe {
    * geometry.fringeLabelLine), 0 = start, 1 = end: as a street's labels.
    */
   labels: number[];
+  /** Its labels are hidden (see hasLabel). */
+  labelHidden?: boolean;
   /** Ids of the ways a quay passes over by a bridge. */
   over: number[];
 }

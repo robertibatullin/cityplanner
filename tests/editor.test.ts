@@ -76,7 +76,7 @@ describe("Editor", () => {
     expect(menuButtons()).toHaveLength(0);
     rightClick(host.querySelector("g.street polygon")!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Add label", "Set width…", "Pedestrian", "Delete street"]);
+      .toEqual(["Add label", "Hide label", "Set width…", "Pedestrian", "Delete street"]);
   });
 
   it("does not make a street of a double click, e.g. on a street name", () => {
@@ -744,9 +744,9 @@ describe("Landmark", () => {
     expect(editor.selection).toEqual({ kind: "label", of: "landmark", id: 1 });
   });
 
-  it("has only Delete in its context menu", () => {
+  it("has only Hide label and Delete in its context menu", () => {
     rightClick(host.querySelector("g.landmark path")!);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Delete landmark"]);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Hide label", "Delete landmark"]);
   });
 
   it("is hidden with its label while icons are hidden; a text label and a building's label stay", () => {
@@ -912,8 +912,8 @@ describe("Park and district", () => {
     editor.finishDrawing();
     rightClick(host.querySelector("polygon.district")!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Color", ...DISTRICT_COLORS.map((c) => c.name), "Delete district"]);
-    menuButtons()[2].click(); // the second color, after the "Color" submenu title
+      .toEqual(["Hide label", "Color", ...DISTRICT_COLORS.map((c) => c.name), "Delete district"]);
+    menuButtons()[3].click(); // the second color, after the "Color" submenu title
     expect(editor.map.districts[0].color).toBe(1);
     expect(host.querySelector("polygon.district")!.getAttribute("fill"))
       .toBe(DISTRICT_COLORS[1].fill);
@@ -1550,14 +1550,14 @@ describe("Building and square", () => {
     editor.boxClick(100, 60);
     rightClick(host.querySelector("polygon.building")!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Add landmark icon", "Monument", "Church", "Museum", "Theatre", "Government",
+      .toEqual(["Hide label", "Add landmark icon", "Monument", "Church", "Museum", "Theatre", "Government",
         "Factory", "Science", "Delete building"]);
-    menuButtons()[2].click();
+    menuButtons()[3].click();
     expect(editor.map.buildings[0]).toMatchObject({ icon: "Church", labelDy: 20 });
     expect(host.querySelector('g.buildings path[data-building="1"]')).not.toBeNull();
     rightClick(host.querySelector("polygon.building")!);
-    expect(menuButtons()[0].textContent).toBe("Landmark icon");
-    menuButtons()[1].click(); // None
+    expect(menuButtons()[1].textContent).toBe("Landmark icon");
+    menuButtons()[2].click(); // None
     expect(editor.map.buildings[0].icon).toBeNull();
   });
 
@@ -1567,14 +1567,14 @@ describe("Building and square", () => {
     editor.boxClick(100, 60);
     rightClick(host.querySelector("polygon.square")!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Pedestrian", "Lawn", "Delete square"]);
-    menuButtons()[0].click();
+      .toEqual(["Hide label", "Pedestrian", "Lawn", "Delete square"]);
+    menuButtons()[1].click();
     expect(editor.map.squares[0].type).toBe("pedestrian");
     expect(host.querySelector("polygon.square")!.getAttribute("fill"))
       .toBe(editor.map.style.pedestrianFill);
     rightClick(host.querySelector("polygon.square")!);
-    expect(menuButtons()[0].classList.contains("checked")).toBe(true);
-    menuButtons()[0].click(); // toggled back
+    expect(menuButtons()[1].classList.contains("checked")).toBe(true);
+    menuButtons()[1].click(); // toggled back
     expect(editor.map.squares[0].type).toBe("auto");
   });
 
@@ -1719,12 +1719,12 @@ describe("Castle", () => {
     editor.tool = "select";
     const prompt = vi.spyOn(window, "prompt").mockReturnValue("50");
     rightClick(host.querySelector('g.castles polygon[data-castle="1"]')!);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Tower protrusion…", "Delete castle"]);
-    menuButtons()[0].click();
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Hide label", "Tower protrusion…", "Delete castle"]);
+    menuButtons()[1].click();
     expect(editor.map.castles[0].protrusion).toBe(50);
     prompt.mockReturnValue("100");
     rightClick(host.querySelector('g.castles polygon[data-castle="1"]')!);
-    menuButtons()[0].click();
+    menuButtons()[1].click();
     expect(editor.map.castles[0].protrusion).toBe(50);
     expect(alert).toHaveBeenCalledWith(CLASH_MESSAGES.castle);
   });
@@ -1767,11 +1767,11 @@ describe("Castle", () => {
     expect(editor.moveControlPoint(ref, 12, [200, 30], [190, 30])).toBe(false);
   });
 
-  it("has only Delete in its context menu", () => {
+  it("has only Hide label and Delete in its context menu", () => {
     drawCastle(0, 0);
     editor.tool = "select";
     rightClick(host.querySelector("polygon.castle")!);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Delete castle"]);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Hide label", "Delete castle"]);
   });
 });
 
@@ -1784,9 +1784,9 @@ describe("Lawn", () => {
     editor.boxClick(300, 100);
     editor.tool = "select";
     rightClick(host.querySelector('polygon.square[data-square="1"]')!);
-    expect(menuButtons()[1]).toMatchObject({ textContent: "Lawn", disabled: true });
+    expect(menuButtons()[2]).toMatchObject({ textContent: "Lawn", disabled: true });
     rightClick(host.querySelector('polygon.square[data-square="2"]')!);
-    menuButtons()[1].click();
+    menuButtons()[2].click();
     expect(editor.map.squares[1].lawn).toBe(true);
     const lawn = host.querySelector(`g.fills polygon[data-square="2"][fill="${DEFAULT_STYLE.parkFill}"]`);
     expect(lawn!.getAttribute("points")).toBe("220,20 280,20 280,80 220,80");
@@ -2243,7 +2243,7 @@ describe("Ring street", () => {
     editor.tool = "select";
     rightClick(host.querySelector('g.street polygon[data-street="1"]')!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Add label", "Set width…", "Pedestrian", "Delete street"]);
+      .toEqual(["Add label", "Hide label", "Set width…", "Pedestrian", "Delete street"]);
   });
 });
 
@@ -2374,7 +2374,7 @@ describe("Water", () => {
       ["water", [], false, "Waterway #3", w], ["water", [], true, "Waterway #4", w],
     ]);
     rightClick(host.querySelector(`g.water [data-street="2"]`)!);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Add label", "Set width…", "Delete waterway"]);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Add label", "Hide label", "Set width…", "Delete waterway"]);
   });
 
   it("offers a braided grid its numbers of streets and turns, widest width and winding", () => {
@@ -2581,9 +2581,9 @@ describe("Shoreline fringes", () => {
     editor.fringeClick(300, 200);
     editor.tool = "select";
     rightClick(host.querySelector("g.fringe path.hit")!);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Add label", "Set width…", "Delete quay"]);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Add label", "Hide label", "Set width…", "Delete quay"]);
     vi.spyOn(window, "prompt").mockReturnValue("35");
-    menuButtons()[1].click();
+    menuButtons()[2].click();
     expect(editor.map.fringes[0].width).toBe(35);
     expect(editor.canCopy).toBe(false);
     editor.deleteSelected();
@@ -2932,6 +2932,41 @@ describe("Several labels of a street", () => {
     expect(labels()).toHaveLength(1);
     rightClick(labels()[0]);
     expect(menuButtons().map((b) => b.textContent)).not.toContain("Remove label");
+  });
+
+  it("hides all its labels from its menu, and shows them again", () => {
+    editor.addLabel(street(), [120, 100]);
+    rightClick(labels()[0]);
+    menuButtons().find((b) => b.textContent === "Hide label")!.click();
+    expect(street().labelHidden).toBe(true);
+    expect(labels()).toHaveLength(0);
+    expect(editor.selection).toEqual({ kind: "street", id: 1 });
+    // Hidden, its menu offers only to show them: no labels to add or remove.
+    rightClick(host.querySelector('.fills [data-street="1"]')!);
+    const items = menuButtons().map((b) => b.textContent);
+    expect(items).toContain("Show label");
+    expect(items).not.toContain("Add label");
+    expect(items).not.toContain("Hide label");
+    menuButtons().find((b) => b.textContent === "Show label")!.click();
+    expect(street().labelHidden).toBeUndefined();
+    expect(labels()).toHaveLength(2);
+    editor.undo();
+    expect(labels()).toHaveLength(0);
+  });
+
+  it("shows a new name of an object whose label was hidden and its name emptied", () => {
+    editor.setLabelHidden(street(), true);
+    editor.setName(street(), "");
+    editor.setName(street(), "Short");
+    expect(labels()).toHaveLength(1);
+  });
+
+  it("offers no Hide label for a landmark with no icon, which is only its label", () => {
+    const l = editor.map.addLandmark("Label", 300, 300);
+    l.name = "Bridge";
+    editor.redraw();
+    rightClick(host.querySelector(`text.label[data-landmark="${l.id}"]`)!);
+    expect(menuButtons().map((b) => b.textContent)).not.toContain("Hide label");
   });
 
   it("keeps a ring's label as a pair, apart from its other labels", () => {

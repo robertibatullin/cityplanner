@@ -64,7 +64,7 @@ import {
 } from "./labels";
 import {
   type AnyShape, type Basin, type Block, type Border, type Building, type Castle, type CityMap, type Title, type District, type Fringe, type Grid,
-  type Island, isIconless, isIsland, isSquare, type ScaleBar,
+  hasLabel, type Island, isIconless, isIsland, isSquare, type ScaleBar,
   isWater, type Landmark, type LandmarkKind, pairKey, type Park, type Road, roadKind, type Sea,
   type Shore, type ShoreEnd, type Square, type SquareType, type Station, type Street, type UpperOf,
   upperStreet,
@@ -239,21 +239,21 @@ export function renderMap(
   const addAreaLabel = (kind: Parameters<typeof addPointLabel>[0], a: Park, color: string) => {
     addPointLabel(kind, a.id, a.name, areaLabelCenter(a), color);
   };
-  // A nameless object has no label.
+  // A nameless object has no label, nor one whose label is hidden.
   for (const d of map.districts) {
     districts.append(renderDistrict(doc, d, st));
-    if (!d.name) continue;
+    if (!hasLabel(d)) continue;
     const fontSize = st.fontSize * DISTRICT_FONT_SCALE;
     addPointLabel("district", d.id, d.name, areaLabelCenter(d), DISTRICT_COLORS[d.color].dark,
       fontSize, fontSize * DISTRICT_LETTER_SPACING);
   }
   for (const p of map.parks) {
     parks.append(renderPark(doc, p, st));
-    if (p.name) addAreaLabel("park", p, st.parkLabelColor);
+    if (hasLabel(p)) addAreaLabel("park", p, st.parkLabelColor);
   }
   for (const l of map.landmarks) {
     landmarks.append(renderLandmark(doc, l, st));
-    if (!l.name) continue;
+    if (!hasLabel(l)) continue;
     const at: Point = [l.x + l.labelDx, l.y + l.labelDy];
     if (l.kind === "Area") {
       // Its color is that of the district it lies in, the topmost if any overlap.
@@ -268,21 +268,21 @@ export function renderMap(
   }
   for (const b of map.buildings) {
     buildings.append(...renderBuilding(doc, b, st));
-    if (b.name) addAreaLabel("building", b, st.labelColor);
+    if (hasLabel(b)) addAreaLabel("building", b, st.labelColor);
   }
   for (const s of map.stations) {
     buildings.append(renderStation(doc, s, st));
-    if (s.name) addAreaLabel("station", s, st.labelColor);
+    if (hasLabel(s)) addAreaLabel("station", s, st.labelColor);
   }
   for (const b of map.blocks) {
     buildings.append(...renderBlock(doc, b, st));
-    if (b.name) addAreaLabel("block", b, st.labelColor);
+    if (hasLabel(b)) addAreaLabel("block", b, st.labelColor);
   }
-  for (const q of map.squares.filter((o) => o.name)) addAreaLabel("square", q, st.labelColor);
+  for (const q of map.squares.filter(hasLabel)) addAreaLabel("square", q, st.labelColor);
   for (const c of map.castles) {
     const parts = castleParts(c);
     castles.append(...renderCastle(doc, c, parts, st));
-    if (c.name) addAreaLabel("castle", c, st.labelColor);
+    if (hasLabel(c)) addAreaLabel("castle", c, st.labelColor);
     // Shorelines are hidden under castles.
     const pieces = parts.flatMap(convexPieces);
     const box = boundingBox(parts.flat());
@@ -301,12 +301,12 @@ export function renderMap(
     }
     if (!isIsland(s)) {
       water.append(renderWater(doc, s as Road, st));
-      if (!("controls" in s) && s.name) addAreaLabel(roadKind(s as Road) as "basin" | "sea", s, st.waterStroke);
+      if (!("controls" in s) && hasLabel(s)) addAreaLabel(roadKind(s as Road) as "basin" | "sea", s, st.waterStroke);
       continue;
     }
     const land = s as Island | Sea;
     water.append("corners" in land ? renderSeashore(doc, land, st.landColor) : renderIsland(doc, land, st));
-    if (land.name) addAreaLabel("corners" in land ? "sea" : "island", land, st.labelColor);
+    if (hasLabel(land)) addAreaLabel("corners" in land ? "sea" : "island", land, st.labelColor);
     const box = boundingBox(roadOutline(s));
     const onIt = map.parks.filter((p) => boxesOverlap(box, boundingBox(p.points)));
     if (onIt.length > 0) {
@@ -373,6 +373,15 @@ export function renderMap(
   for (const r of roads) {
     sides.append(...renderRoadSides(doc, r, (line) => visibleRuns(r, line), st));
   }
+  // A quay's land side, as a street's side line: hidden where others cover it (see meetQuays).
+  for (const { quay } of quays) {
+    for (const [, outer] of bands.get(quay.id)!) {
+      sides.append(...polylineOutside(outer, hiders.get(quay.id)!).map((line) => svgEl(doc, "polyline", {
+        "data-fringe": String(quay.id), points: pointsAttr(line),
+        fill: "none", stroke: st.streetStroke, "stroke-width": STREET_STROKE_WIDTH,
+      })));
+    }
+  }
   for (const s of map.streets.filter((r) => r.type === "railway")) {
     railways.append(renderRailway(doc, s, (line) => visibleRuns(s, line), st));
   }
@@ -383,7 +392,7 @@ export function renderMap(
   // A label fitted into a street, waterway or fringe too narrow to read on screen is left out.
   const readable = (fontSize: number) => zoom === undefined || fontSize * zoom >= MIN_LABEL_SIZE;
   // Street and waterway labels last.
-  for (const s of map.streets.filter((r) => r.name)) {
+  for (const s of map.streets.filter(hasLabel)) {
     // Each label of a street is shown or left out on its own.
     for (const { texts, boxes, length, fontSize } of renderStreetLabels(doc, defs, s,
       isWater(s) ? st.waterStroke : st.labelColor, st)) {
@@ -391,7 +400,7 @@ export function renderMap(
         readable(fontSize) ? boxes : [], s.width * length);
     }
   }
-  for (const f of map.fringes.filter((o) => o.name)) {
+  for (const f of map.fringes.filter(hasLabel)) {
     const line = fringeLabelLine(f, shores.get(f.id)!, allShores);
     const color = f.type === "beach" ? st.beachStroke : st.labelColor;
     // Each label shown or left out on its own, as a street's (see renderStreetLabels).
@@ -580,18 +589,28 @@ function quayBridges(
 }
 
 /**
- * Where quays meet streets, railways and squares (see findJunctions): unless
- * the way passes over the quay, its side lines (a railway's line) are hidden
- * on the quay. Under a quay, its fill is cut out there too, so that the quay
- * shows: returned, per id of way, as the outlines of the quays over it. A
- * quay is auto: where a pedestrian way crosses it, the crossing is filled auto
- * (patches).
+ * Where quays meet streets, railways, squares and one another (see
+ * findJunctions), as streets meet: unless a way passes over the quay, its
+ * side lines (a railway's line) are hidden on the quay; unless the quay
+ * passes over a street or square, the quay's land side is hidden on it (a
+ * railway hides none). Quays meeting hide each other's land side. Under a
+ * quay, a way's fill is cut out too, so that the quay shows: returned, per
+ * id of way, as the outlines of the quays over it. A quay is auto: where a
+ * pedestrian way crosses it, the crossing is filled auto (patches).
  */
 function meetQuays(
   quays: QuayPieces[], bands: Map<number, Band[]>, ways: Road[], hiders: Map<number, Point[][]>,
   patches: Patch[], upper: UpperOf,
 ): Map<number, Point[][]> {
   const under = new Map<number, Point[][]>();
+  for (const { quay } of quays) hiders.set(quay.id, []);
+  quays.forEach((a, i) => {
+    for (const b of quays.slice(i + 1)) {
+      if (sharedParts(a.pieces, b.pieces).length === 0) continue;
+      hiders.get(a.quay.id)!.push(...b.pieces);
+      hiders.get(b.quay.id)!.push(...a.pieces);
+    }
+  });
   for (const { quay, pieces } of quays) {
     const box = boundingBox(pieces.flat());
     for (const r of ways) {
@@ -599,6 +618,7 @@ function meetQuays(
       const areas = sharedAreas(roadPieces(r), pieces);
       if (areas.length === 0) continue;
       const top = upper(r, quay);
+      if (top !== quay.id && r.type !== "railway") hiders.get(quay.id)!.push(...roadPieces(r));
       if (top === r.id) continue;
       hiders.get(r.id)!.push(...pieces);
       if (top === null && r.type === "pedestrian") {
@@ -839,6 +859,7 @@ function renderFringe(
     "data-via": f.via.map(([w, s]) => `${w},${s}`).join(" "),
     "data-width": f.width,
     "data-label-pos": f.labels.map(fmt).join(" "),
+    ...labelHiddenAttr(f),
   });
   if (f.over.length > 0) g.setAttribute("data-over", f.over.join(" "));
   const id = String(f.id);
@@ -852,15 +873,16 @@ function renderFringe(
     : f.type === "beach" ? [st.beachFill, st.beachStroke, STREET_STROKE_WIDTH]
       : [st.parkFill, st.parkLabelColor, PARK_STROKE_WIDTH];
   for (const band of bands) {
-    g.append(
-      svgEl(doc, "polygon", {
-        "data-fringe": id, points: pointsAttr(bandOutline(band)), fill, stroke: "none",
-      }),
-      svgEl(doc, "polyline", {
+    g.append(svgEl(doc, "polygon", {
+      "data-fringe": id, points: pointsAttr(bandOutline(band)), fill, stroke: "none",
+    }));
+    // A quay's land side is drawn with the side lines of streets (see renderMap).
+    if (f.type !== "quay") {
+      g.append(svgEl(doc, "polyline", {
         "data-fringe": id, points: pointsAttr(band[1]), fill: "none",
         stroke, "stroke-width": strokeWidth,
-      }),
-    );
+      }));
+    }
   }
   for (const line of bridges) {
     g.append(svgEl(doc, "polyline", {
@@ -881,6 +903,7 @@ function streetGroup(doc: Document, s: Street): SVGGElement {
     "data-points": pointsAttr(s.points),
     "data-width": s.width,
     "data-label-pos": s.labels.map(fmt).join(" "),
+    ...labelHiddenAttr(s),
   };
   if (s.controls.length > 0) attrs["data-controls"] = s.controls.join(" ");
   if (s.ring) attrs["data-ring"] = "true";
@@ -1136,6 +1159,7 @@ function renderLandmark(doc: Document, l: Landmark, st: MapStyle): SVGGElement {
     "data-name": l.name,
     "data-x": l.x, "data-y": l.y,
     "data-label-dx": l.labelDx, "data-label-dy": l.labelDy,
+    ...labelHiddenAttr(l),
     transform: `translate(${fmt(l.x)} ${fmt(l.y)})`,
   });
   // One with no icon is only its label: its group is empty.
@@ -1153,8 +1177,14 @@ function areaAttrs(kind: string, a: Park): Record<string, string | number> {
     [`data-${kind}`]: String(a.id),
     "data-name": a.name,
     "data-label-dx": a.labelDx, "data-label-dy": a.labelDy,
+    ...labelHiddenAttr(a),
     points: pointsAttr(a.points),
   };
+}
+
+/** data-label-hidden, only on an object whose label is hidden. */
+function labelHiddenAttr(o: { labelHidden?: boolean }): Record<string, string> {
+  return o.labelHidden ? { "data-label-hidden": "true" } : {};
 }
 
 /** A building's, square's or basin's polygon shows its outline; data-points holds its points. */
