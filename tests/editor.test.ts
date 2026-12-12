@@ -1636,7 +1636,8 @@ describe("Castle", () => {
     const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
     editor.castleTowers = "round";
     drawCastle(100, 100);
-    drawCastle(270, 100); // 50 apart: towers 30 wide nearly meet at 100% protrusion
+    // 21 apart: the facing towers (30 wide, the other's at 25%) 32 apart at 50% protrusion, 27 at 100%.
+    drawCastle(241, 100);
     editor.tool = "select";
     const prompt = vi.spyOn(window, "prompt").mockReturnValue("50");
     rightClick(host.querySelector('g.castles polygon[data-castle="1"]')!);
@@ -1890,6 +1891,27 @@ describe("Curved street and railway", () => {
       controls: [], type: "auto", points: [[0, 100], [100, 0], [200, 100]],
     });
     expect(host.querySelector("text.label textPath")?.textContent).toBe("Street #1");
+  });
+
+  it("has its label dragged along it, drawn by its own path, not the map's as the drag began", () => {
+    editor.tool = "polyline";
+    drawArch();
+    editor.finishDrawing();
+    editor.tool = "select";
+    vi.spyOn(editor as unknown as { toMapPoint: (x: number, y: number) => [number, number] },
+      "toMapPoint").mockImplementation((x, y) => [x, y]);
+    const mouse = (type: string, x: number, y: number, target: Element) => target.dispatchEvent(
+      new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }));
+    mouse("mousedown", 100, 0, host.querySelector("text.label")!);
+    mouse("mousemove", 150, 50, document.body);
+    const text = host.querySelector(".drag-preview text.label textPath")!;
+    const href = text.getAttribute("href")!;
+    expect(href).toMatch(/^#drag-/);
+    expect(host.querySelectorAll(href)).toHaveLength(1);
+    expect(host.querySelector(href)!.closest(".drag-preview")).not.toBeNull();
+    mouse("mouseup", 150, 50, document.body);
+    expect(host.querySelector(".drag-preview")).toBeNull();
+    expect(editor.map.streets[0].labels[0]).toBeCloseTo(0.75, 1);
   });
 
   it("have a handle per control point and a centre", () => {
@@ -2501,16 +2523,19 @@ describe("Shoreline fringes", () => {
     editor.addLabel(quay, [400, 90]);
     expect(quay.labels).toHaveLength(2);
     expect(labels().map((l) => l.getAttribute("data-label"))).toEqual(["0", "1"]);
-    editor.addLabel(quay, [310, 90]); // on the middle one
-    expect(alert).toHaveBeenCalledWith(LABEL_OVERLAP_MESSAGE);
-    expect(quay.labels).toHaveLength(2);
+    editor.addLabel(quay, [310, 90]); // on the middle one: put next to it
+    expect(alert).not.toHaveBeenCalled();
+    expect(quay.labels).toHaveLength(3);
+    expect(Math.abs(quay.labels[2] - 0.5)).toBeGreaterThan(0.05); // a label's length, about 0.1
+    expect(Math.abs(quay.labels[2] - 0.5)).toBeLessThan(0.15);
+    expect(labels()).toHaveLength(3);
     const before = quay.labels[1];
     editor.moveLabel({ kind: "fringe", id: quay.id }, 300, 90, 1); // onto label 0: stays
     expect(quay.labels[1]).toBe(before);
     rightClick(labels()[1]);
     menuButtons().find((b) => b.textContent === "Remove label")!.click();
-    expect(quay.labels).toHaveLength(1);
-    expect(labels()).toHaveLength(1);
+    expect(quay.labels).toHaveLength(2);
+    expect(labels()).toHaveLength(2);
   });
 });
 
@@ -2685,11 +2710,25 @@ describe("Several labels of a street", () => {
     expect(street().labels).toEqual([0.5]);
   });
 
-  it("refuses a label overlapping another, added or moved", () => {
+  it("adds a label clicked on another next to it, on the side clicked", () => {
     const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
     editor.addLabel(street(), [305, 100]);
+    expect(alert).not.toHaveBeenCalled();
+    const [, added] = street().labels;
+    expect(added * 600 - 300).toBeGreaterThan(20); // a label's length and a letter to the right
+    expect(added * 600 - 300).toBeLessThan(40);
+    expect(labels()).toHaveLength(2);
+    editor.addLabel(street(), [298, 100]); // on the left of the middle one
+    expect(street().labels[2] * 600).toBeCloseTo(300 - (added * 600 - 300));
+  });
+
+  it("refuses a label with no room for it anywhere along the street, nor one moved onto another", () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const short = editor.map.addStreet([[0, 300], [40, 300]]); // room for one label only
+    short.name = "Long";
+    editor.addLabel(short, [30, 300]);
     expect(alert).toHaveBeenCalledWith(LABEL_OVERLAP_MESSAGE);
-    expect(street().labels).toEqual([0.5]);
+    expect(short.labels).toEqual([0.5]);
     editor.addLabel(street(), [120, 100]);
     editor.moveLabel({ kind: "street", id: 1 }, 290, 100, 1); // onto label 0: stays
     expect(street().labels).toEqual([0.5, 0.2]);
@@ -2713,11 +2752,15 @@ describe("Several labels of a street", () => {
     const ring = editor.map.addRing([[0, 300], [400, 300], [400, 700], [0, 700]]);
     ring.name = "Ring";
     ring.labels = [0.25];
-    editor.addLabel(ring, [200, 300]); // the top: 0.75, where the pair's other half is
-    expect(ring.labels).toEqual([0.25]);
-    editor.addLabel(ring, [400, 500]); // the right side: 0
+    editor.addLabel(ring, [200, 300]); // the top: 0.75, where the pair's other half is: put next to it
     expect(ring.labels).toHaveLength(2);
-    expect(host.querySelectorAll(`text.label[data-street="${ring.id}"]`)).toHaveLength(4);
+    const d = Math.abs(ring.labels[1] - 0.75);
+    expect(d).toBeGreaterThan(0);
+    expect(d).toBeLessThan(0.05);
+    editor.addLabel(ring, [400, 500]); // the right side: 0
+    expect(ring.labels).toHaveLength(3);
+    expect(ring.labels[2]).toBeCloseTo(0);
+    expect(host.querySelectorAll(`text.label[data-street="${ring.id}"]`)).toHaveLength(6);
   });
 });
 

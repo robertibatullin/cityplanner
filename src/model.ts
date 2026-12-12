@@ -176,9 +176,9 @@ export interface Castle extends Park {
   shape: CastleShape;
   towers: CastleTowers;
   /**
-   * Round towers: 0 to 100, how far each tower's centre stands out from its
-   * corner, along the corner's bisector, in % of the tower's width (0: centred
-   * on the corner; 50: touching it from outside).
+   * Round towers: 0 to 100, how far each tower stands out at its corner (0:
+   * inside the corner, touching both walls, so the corner is rounded; 100:
+   * outside it, touching the corner only; see geometry.castleParts).
    */
   protrusion: number;
 }

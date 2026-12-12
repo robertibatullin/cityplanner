@@ -932,7 +932,8 @@ function renderBlock(doc: Document, b: Block, st: MapStyle): SVGElement[] {
 
 /**
  * A castle of the parts (see geometry.castleParts): its main shape, the fill
- * of its own polygon, then the fills of its towers, all in the land color;
+ * of its own polygon (corners cut under round towers), then the fills of its
+ * towers, all in the land color;
  * then its walls (see geometry.castleWalls).
  */
 function renderCastle(doc: Document, c: Castle, parts: Point[][], st: MapStyle): SVGElement[] {
@@ -942,7 +943,7 @@ function renderCastle(doc: Document, c: Castle, parts: Point[][], st: MapStyle):
   const id = String(c.id);
   const paint = { fill: st.landColor, stroke: "none" };
   return [
-    svgEl(doc, "polygon", { ...attrs, ...paint }),
+    svgEl(doc, "polygon", { ...attrs, points: pointsAttr(parts[0]), ...paint }),
     ...parts.slice(1).map((tower) => svgEl(doc, "polygon", {
       "data-castle": id, points: pointsAttr(tower), ...paint,
     })),

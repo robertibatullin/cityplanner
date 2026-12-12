@@ -112,7 +112,7 @@ export const CLASH_MESSAGES = {
 } as const;
 type Shaped = keyof typeof CLASH_MESSAGES;
 
-export const LABEL_OVERLAP_MESSAGE = "There is no room for another label here: labels cannot overlap.";
+export const LABEL_OVERLAP_MESSAGE = "There is no room for another label anywhere along it: labels cannot overlap.";
 
 /** New water may not lie all on water, nor new land all on land (see Editor.wrongSurface). */
 export const SURFACE_MESSAGES = {
@@ -2145,7 +2145,8 @@ export class Editor {
    * The object's menu; a nameless object other than a railway or thicket, which have no
    * name, offers "Add label" first, opening the name editor at window point
    * `at`. A named street, waterway, quay or beach offers "Add label" too:
-   * another label of its name, at the point of it nearest `at`; and,
+   * another label of its name, at the point of it nearest `at`, or the
+   * nearest place with room for it (see addLabel); and,
    * right-clicked on one of its labels (`label`, its index), if it has more,
    * "Remove label".
    */
@@ -2175,14 +2176,17 @@ export class Editor {
 
   /**
    * Another label of the street's or fringe's name, at the point of it
-   * nearest p; refused, with a message, if it would overlap one of its labels.
+   * nearest p, or, if it would overlap one of its labels there, as near to
+   * it as it overlaps none (see freeLabelPos); refused, with a message, if
+   * there is no room for it anywhere along it.
    */
   addLabel(way: Street | Fringe, p: Point): void {
-    const labels = [...way.labels, this.labelPosAt(way, p)];
-    if (!this.labelsApart(way, labels)) {
+    const pos = this.freeLabelPos(way, this.labelPosAt(way, p));
+    if (pos === undefined) {
       window.alert(LABEL_OVERLAP_MESSAGE);
       return;
     }
+    const labels = [...way.labels, pos];
     this.saveUndo();
     way.labels = labels;
     this.selection = { kind: "label", of: this.wayKind(way), id: way.id, index: labels.length - 1 };
@@ -2226,13 +2230,42 @@ export class Editor {
    */
   private labelsApart(way: Street | Fringe, labels: number[]): boolean {
     const ring = "controls" in way && way.ring;
-    const line = "controls" in way ? streetPath(way) : this.fringeLabelPath(way);
-    const size = labelLength(way.name, labelFontSize(way.width, this.map.style.fontSize)) / pathLength(line);
+    const size = this.labelSize(way);
     const at = labels.flatMap((p, k) => (ring ? [p, (p + 0.5) % 1] : [p]).map((q) => ({ q, k })));
     return at.every((a, i) => at.slice(i + 1).every((b) => {
       const d = Math.abs(a.q - b.q);
       return a.k === b.k || (ring ? Math.min(d, 1 - d) : d) >= size - 1e-9;
     }));
+  }
+
+  /** How long a label of the street or fringe is, as a fraction of its length (see Street.labels). */
+  private labelSize(way: Street | Fringe): number {
+    const line = "controls" in way ? streetPath(way) : this.fringeLabelPath(way);
+    return labelLength(way.name, labelFontSize(way.width, this.map.style.fontSize)) / (pathLength(line) || 1);
+  }
+
+  /**
+   * The position nearest `pos` for another label of the street or fringe
+   * where it overlaps none of its labels (see labelsApart) and, unless the
+   * way is a ring, runs past neither of its ends: `pos` itself, or a letter
+   * beyond the end of another label; undefined if there is none.
+   */
+  private freeLabelPos(way: Street | Fringe, pos: number): number | undefined {
+    const ring = "controls" in way && way.ring;
+    const size = this.labelSize(way);
+    const half = Math.min(size / 2, 0.5);
+    const place = (q: number) => (ring ? ((q % 1) + 1) % 1 : Math.min(1 - half, Math.max(half, q)));
+    const apart = (q: number) => {
+      const d = Math.abs(q - pos);
+      return ring ? Math.min(d, 1 - d) : d;
+    };
+    // The nearest free place is the point clicked or next to another label: a letter apart, so
+    // that on a curve they do not overlap on its inner side.
+    const step = size * (1 + 1 / Math.max(1, way.name.length));
+    const taken = way.labels.flatMap((q) => (ring ? [q, q + 0.5] : [q]));
+    return [pos, ...taken.flatMap((q) => [q - step, q + step])].map(place)
+      .filter((q) => this.labelsApart(way, [...way.labels, q]))
+      .sort((a, b) => apart(a) - apart(b))[0];
   }
 
   /**
@@ -3276,6 +3309,16 @@ export class Editor {
     const picture = renderMap(document, this.viewMap(refs), this.zoom);
     const preview = svgEl(document, "g", { class: "drag-preview" });
     preview.append(...Array.from(picture.children).filter((el) => !el.matches("rect.land")));
+    // Its ids (label paths, masks, clips) are the map's too, where the first, as drawn when the
+    // drag began, would win: renamed, and referred to by the new names.
+    const ids = new Set(Array.from(preview.querySelectorAll("[id]"), (el) => el.id));
+    for (const el of [preview, ...Array.from(preview.querySelectorAll("*"))]) {
+      if (ids.has(el.id)) el.id = `drag-${el.id}`;
+      for (const attr of Array.from(el.attributes)) {
+        const value = attr.value.replace(/#([\w-]+)/g, (ref, id: string) => (ids.has(id) ? `#drag-${id}` : ref));
+        if (value !== attr.value) el.setAttribute(attr.name, value);
+      }
+    }
     this.scaleIcons(preview);
     for (const ref of refs) preview.querySelector(this.mainShapeSelector(ref))?.classList.add("selected");
     if (this.dragPreview) {

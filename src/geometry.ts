@@ -955,21 +955,54 @@ function withoutStraightCorners(poly: Point[]): Point[] {
  * The polygons a castle is made of: its own, then, if it has round towers, a
  * tower per corner (a bastion castle has its bastions in its polygon: see
  * bastionOutline). A round tower is CASTLE_TOWER_SIZE of the average length
- * of the two walls at its corner wide, its centre out from the corner along
- * the corner's bisector by the castle's protrusion (% of its width).
+ * of the two walls at its corner wide, its centre on the corner's bisector,
+ * placed by the castle's protrusion: at 0 inside the corner, touching both
+ * walls (the castle a polygon with rounded corners), at 100 outside it,
+ * touching the corner only, and in proportion between. Where the corner
+ * would stick out of its tower, the castle's own polygon is cut there, from
+ * wall to wall at the first points of the walls on the tower.
  */
 export function castleParts(c: Pick<Castle, "points" | "towers" | "protrusion">): Point[][] {
   if (c.towers !== "round") return [c.points];
-  const towers = corners(c.points).map(({ p, size, dir }): Point[] => {
-    const out = (c.protrusion / 100) * size;
-    const centre: Point = [p[0] + out * dir[0], p[1] + out * dir[1]];
+  const own: Point[] = [];
+  const towers = corners(c.points).map(({ p, a, b, size, n1, n2, dir }): Point[] => {
     const r = size / 2;
-    return Array.from({ length: 4 * QUARTER_SEGMENTS }, (_, k): Point => {
-      const t = (k * Math.PI) / (2 * QUARTER_SEGMENTS);
-      return [centre[0] + r * Math.cos(t), centre[1] + r * Math.sin(t)];
-    });
+    // Inside the corner, touching both walls: r / sin(half the corner's angle) back from it.
+    const k = 1 + n1[0] * n2[0] + n1[1] * n2[1];
+    const inner = k > 1e-6 ? -r * Math.SQRT2 / Math.sqrt(k) : -r;
+    const out = inner + ((r - inner) * c.protrusion) / 100;
+    const centre: Point = [p[0] + out * dir[0], p[1] + out * dir[1]];
+    const circle = Array.from({ length: 4 * QUARTER_SEGMENTS }, (_, i) => (i * Math.PI) / (2 * QUARTER_SEGMENTS));
+    const ends = dist(p, centre) > r ? [wallOnCircle(p, a, centre, r), wallOnCircle(p, b, centre, r)] : [];
+    if (ends.length === 2 && ends[0] && ends[1]) {
+      own.push(ends[0], ends[1]);
+      // The cut's ends on the tower's outline too, so that the tower covers the cut exactly.
+      circle.push(...ends.map((e) => Math.atan2(e![1] - centre[1], e![0] - centre[0])));
+    } else {
+      own.push(p);
+    }
+    const angles = circle.map((t) => (t + 2 * Math.PI) % (2 * Math.PI)).sort((s, t) => s - t)
+      .filter((t, i, all) => i === 0 || (t - all[i - 1] > 1e-9 && all[0] + 2 * Math.PI - t > 1e-9));
+    return angles.map((t): Point => [centre[0] + r * Math.cos(t), centre[1] + r * Math.sin(t)]);
   });
-  return [c.points, ...towers];
+  return [withoutStraightCorners(own), ...towers];
+}
+
+/**
+ * The first point of the wall from p toward q on the circle, if p is outside
+ * it, no further than halfway along the wall; a wall touching the circle
+ * meets it where it touches.
+ */
+function wallOnCircle(p: Point, q: Point, centre: Point, r: number): Point | undefined {
+  const len = dist(p, q);
+  if (len < 1e-9) return undefined;
+  const u: Point = [(q[0] - p[0]) / len, (q[1] - p[1]) / len];
+  const w: Point = [p[0] - centre[0], p[1] - centre[1]];
+  const half = w[0] * u[0] + w[1] * u[1];
+  const disc = half * half - (w[0] * w[0] + w[1] * w[1] - r * r);
+  if (disc < -1e-9 * r * r) return undefined;
+  const t = -half - Math.sqrt(Math.max(0, disc));
+  return t >= 0 && t <= len / 2 ? [p[0] + t * u[0], p[1] + t * u[1]] : undefined;
 }
 
 /**
@@ -2903,15 +2936,34 @@ export function curvedLabelPlacement(s: Street, fontSize: number, pos: number): 
 
 /**
  * Label at b.labelPos along a band of b.width around the centre line `path`,
- * bent along it, inside the band, in the font size that fits.
+ * bent along it, inside the band, in the font size that fits. The text runs
+ * the way the line goes at the label's centre that is not upside down:
+ * rightwards, or up if the line is vertical there.
  */
 export function pathLabelPlacement(
   path: Point[], b: { width: number; labelPos: number }, fontSize: number,
 ): CurvedLabelPlacement {
   let pos = b.labelPos;
-  if (path[path.length - 1][0] < path[0][0]) { // so the text is not upside down
+  if (leftwardsAt(path, pos)) {
     path = path.slice().reverse();
     pos = 1 - pos;
   }
   return { path, pos, fontSize: labelFontSize(b.width, fontSize) };
+}
+
+/** The polyline goes leftwards at position t (0 = start, 1 = end, by length), or down if vertical. */
+function leftwardsAt(path: Point[], t: number): boolean {
+  const along = pathDistances(path);
+  const s = t * along[along.length - 1];
+  // The segment at t (of the two meeting there, the one after it; at the end, the last),
+  // but none of no length.
+  let i = -1;
+  for (let k = 1; k < path.length; k++) {
+    if (along[k] <= along[k - 1]) continue;
+    i = k;
+    if (along[k] > s) break;
+  }
+  if (i < 0) return false;
+  const [dx, dy] = [path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]];
+  return Math.abs(dx) > 1e-9 * Math.abs(dy) ? dx < 0 : dy > 0;
 }

@@ -4,12 +4,16 @@
 
 # TODOs
 
-## New type of Shoreline fringe: thicket (?)
+## Castle with rounded towers
 
-Add a new type of a shoreline fringe, a band of vegetation growing alone the shorline (thicket? find a proper word). Its shape is like Beach (with tapering ends), but it is located like Quay (on land side) and painted green like parks. It is nameless.
+Castle with rounded towers is drawn incorrectly. Here is an example with protrusion=0:
 
-## Island/peninsula/hill
+![castle](image.png)
 
-Move Island out of Water submenu and rename "Island/peninsula/hill". An island drawn entirely on land is interpreted as a hill and named "Hill #N". An island partly on land, partly on water is interpreted as a peninsula; the land-running segment of its perimeter is not drawn.
+Protrusion=0 means no pprotrusion. It should look like a rectangle (or polygon) with rounded corners. With protrusion=100, towers are circles detached from the polygon (touching it at one point only).
 
-I'm not sure how to render a hill; if a kind of shadowed outline is possible and not difficult to implement, let it be so.
+## Labels on curved or merged (mixed type) streets
+
+![label upside down](image-1.png)
+
+Labeld on curved or merged streets sometimes are drawn upside down, and "Add label" is refused despite there is plenty of free space.

@@ -418,6 +418,19 @@ describe("curve", () => {
     expect(lp.fontSize).toBe(FONT);
   });
 
+  it("has its label upright where the street runs, whichever way it runs as a whole", () => {
+    // A polyline rightwards as a whole, but leftwards in its long middle stretch.
+    const s: Street = { ...curve([[0, 0], [100, 0], [100, 50], [-100, 50], [-100, 100], [200, 100]]), controls: [] };
+    const lp = curvedLabelPlacement(s, FONT, 0.4); // 280 of 700: in the middle stretch
+    expect(lp.path[0]).toEqual([200, 100]); // reversed: rightwards there
+    expect(lp.pos).toBeCloseTo(0.6);
+    // At its ends, where it runs rightwards, it is not reversed.
+    expect(curvedLabelPlacement(s, FONT, 0.05).pos).toBeCloseTo(0.05);
+    // Vertical: reads upwards.
+    const down: Street = { ...curve([[0, 0], [0, 100], [0, 200]]), controls: [] };
+    expect(curvedLabelPlacement(down, FONT, 0.3).pos).toBeCloseTo(0.7);
+  });
+
   it("has its label inside a narrow street, in a font scaled down to fit", () => {
     const lp = curvedLabelPlacement(curve([[0, 0], [100, 0], [200, 0]], 6), FONT, 0.5);
     expect(lp.fontSize).toBeCloseTo(6 / (1 + 2 * LABEL_PADDING));
@@ -1013,17 +1026,31 @@ describe("castle", () => {
     expect(direction(tip, faceA)).toBeCloseTo(direction([0, 0], [150, 260]));
   });
 
-  it("has round towers, 30 wide, their centres 7.5 out from the corners", () => {
-    const parts = castleParts({ points: rect, towers: "round", protrusion: 25 });
-    expect(parts).toHaveLength(5);
-    const [x1, y1, x2, y2] = boundingBox(parts[3]); // at (120, 60)
-    expect((x1 + x2) / 2).toBeCloseTo(120 + 7.5 / Math.SQRT2);
-    expect((y1 + y2) / 2).toBeCloseTo(60 + 7.5 / Math.SQRT2);
+  it("has round towers, 30 wide, rounding the corners at protrusion 0", () => {
+    const [own, ...towers] = castleParts({ points: rect, towers: "round", protrusion: 0 });
+    expect(towers).toHaveLength(4);
+    const [x1, y1, x2, y2] = boundingBox(towers[2]); // at (120, 60)
+    expect([(x1 + x2) / 2, (y1 + y2) / 2]).toEqual([expect.closeTo(105), expect.closeTo(45)]);
     expect(x2 - x1).toBeCloseTo(30);
-    // Protrusion 50: half a width out, touching the corner from outside.
-    const [u1, v1, u2] = boundingBox(castleParts({ points: rect, towers: "round", protrusion: 50 })[3]);
-    expect((u1 + u2) / 2).toBeCloseTo(120 + 15 / Math.SQRT2);
-    expect(v1).toBeGreaterThan(45);
+    // The corners cut off where the walls touch the towers; the towers cover the cuts.
+    const cut: Point[] = [[0, 15], [15, 0], [105, 0], [120, 15], [120, 45], [105, 60], [15, 60], [0, 45]];
+    expect(own).toHaveLength(8);
+    for (const [x, y] of cut) expect(own.some(([u, v]) => Math.hypot(u - x, v - y) < 1e-6)).toBe(true);
+    for (const tower of towers) {
+      expect(tower.filter((p) => own.some((q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1e-9))).toHaveLength(2);
+    }
+    // Walls only round the outside: no stubs left along the cuts.
+    const walls = castleWalls([own, ...towers]);
+    const length = walls.reduce((sum, w) => sum + pathLength(w), 0);
+    expect(length).toBeCloseTo(2 * (90 + 30) + 2 * Math.PI * 15, 0);
+  });
+
+  it("has round towers touching the corners from outside at protrusion 100", () => {
+    const [own, , , tower] = castleParts({ points: rect, towers: "round", protrusion: 100 });
+    expect(own).toEqual(rect);
+    const [x1, y1, x2] = boundingBox(tower);
+    expect((x1 + x2) / 2).toBeCloseTo(120 + 15 / Math.SQRT2);
+    expect(y1).toBeGreaterThan(45);
   });
 
   it("is walled along its outline", () => {
