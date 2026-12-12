@@ -8,7 +8,8 @@ import {
   gridAnchor, gridFrame, gridStreets, isBay,
   type Junction, junctionKey, minWidth, nearestEdgePoint, pathLength, type Point, pointInPolygon,
   polygonCenter,
-  pointOnPath, projectOnPath, projectOnStreet, resizeBox, roadOutline, roadSides,
+  pointOnPath, polylineOutside, projectOnPath, projectOnStreet, resizeBox, roadOutline, roadPieces, roadSides,
+  blockOutline, type Box,
   rotatePoint, seaOutline, signedArea, squareCorner, stationEnds, nearestShoreEnd, shoreRuns,
   lawnOutline, shapeBox, shapeFits, shapeOutline, sharedAreas, type ShoreRun, shorePoint,
   streetCenter, joinLines, splitLine, turnRadius, labelFontSize, streetPath,
@@ -311,11 +312,21 @@ export class Editor {
   gridWater = false;
   /** Pattern of city block the block tool draws. */
   blockPattern: BlockPattern = "perimeter";
-  selection: Selection = null;
+  private currentSelection: Selection = null;
+  /**
+   * The box last dragged over empty canvas (map px, within the canvas), shown
+   * until the selection or the map changes: the area File > New from selection takes.
+   */
+  selectionBox: Box | null = null;
   /** Scale of the view: screen px per map px. Shapes scale; labels and icons do not. */
   zoom = 1;
   /** View > Hide/show > Coordinate grid: shown over the map, in the editor only. */
   coordinateGrid = false;
+  /**
+   * View > Hide/show > Icons: while off, landmarks with an icon are left out of the view,
+   * with their labels, and buildings show no icon (their labels stay). Still saved.
+   */
+  icons = true;
   /** Spacing of the coordinate grid, map px. */
   coordinateSpacing = 50;
   /**
@@ -400,6 +411,16 @@ export class Editor {
     this.redraw();
   }
 
+  get selection(): Selection {
+    return this.currentSelection;
+  }
+
+  /** A new selection drops the selection box (see selectionBox). */
+  set selection(selection: Selection) {
+    this.currentSelection = selection;
+    this.selectionBox = null;
+  }
+
   get tool(): Tool {
     return this.currentTool;
   }
@@ -437,6 +458,7 @@ export class Editor {
     this.addHandles();
     this.addSnapVertices();
     this.addCoordinateGrid();
+    this.addSelectionBox();
     this.addMeasurement();
     this.applyZoom();
     this.preview = null;
@@ -517,11 +539,12 @@ export class Editor {
     const view = new CityMap(map.width, map.height);
     view.style = { ...map.style, fontSize: map.style.fontSize / zoom };
     view.streets = map.streets.filter(kept("street")).filter((s) => shown(s.width));
-    view.landmarks = map.landmarks.filter(kept("landmark"))
+    view.landmarks = map.landmarks.filter(kept("landmark")).filter((l) => this.icons || isIconless(l.kind))
       .map((l) => ({ ...l, labelDx: l.labelDx / zoom, labelDy: l.labelDy / zoom }));
     view.parks = map.parks.filter(kept("park")).filter(areaShown);
     view.districts = map.districts.filter(kept("district")).filter(areaShown);
-    view.buildings = map.buildings.filter(kept("building")).filter(areaShown);
+    view.buildings = map.buildings.filter(kept("building")).filter(areaShown)
+      .map((b) => this.icons || !b.icon ? b : { ...b, icon: null });
     view.castles = map.castles.filter(kept("castle")).filter(areaShown);
     view.squares = map.squares.filter(kept("square")).filter(areaShown);
     view.basins = map.basins.filter(kept("basin")).filter(areaShown);
@@ -1256,6 +1279,16 @@ export class Editor {
         class: "snap", cx: x, cy: y, r: HANDLE_RADIUS / this.zoom,
       }));
     }
+  }
+
+  /** View > Hide/show > Icons (see icons). A landmark it hides is no longer selected. */
+  setIcons(shown: boolean): void {
+    this.icons = shown;
+    const sel = this.selection;
+    const hidden = (kind: string, id: number) => !shown && kind === "landmark"
+      && !isIconless(this.map.landmarks.find((l) => l.id === id)?.kind ?? "Area");
+    if (sel && "id" in sel && hidden(sel.kind === "label" ? sel.of : sel.kind, sel.id)) this.selection = null;
+    this.redraw();
   }
 
   // ---------- coordinate grid ----------
@@ -2705,10 +2738,24 @@ export class Editor {
     this.selectGroup(this.movableRefs(() => true));
   }
 
-  /** Select as a group the objects wholly inside the box of corners a and b. */
+  /**
+   * Select as a group the objects wholly inside the box of corners a and b;
+   * the box, cut to the canvas, stays shown (see selectionBox), even with nothing in it.
+   */
   selectInBox(a: Point, b: Point): void {
     const [x1, y1, x2, y2] = boundingBox([a, b]);
-    this.selectGroup(this.movableRefs(([x, y]) => x >= x1 && x <= x2 && y >= y1 && y <= y2));
+    const refs = this.movableRefs(([x, y]) => x >= x1 && x <= x2 && y >= y1 && y <= y2);
+    this.selection = refs.length > 0 ? { kind: "group", refs } : null;
+    const box: Box = [Math.max(0, x1), Math.max(0, y1), Math.min(this.map.width, x2), Math.min(this.map.height, y2)];
+    this.selectionBox = box[2] > box[0] && box[3] > box[1] ? box : null;
+    this.redraw();
+  }
+
+  /** The selection box, if any, drawn over the map (see selectionBox). */
+  private addSelectionBox(): void {
+    if (!this.selectionBox) return;
+    const [x1, y1, x2, y2] = this.selectionBox;
+    this.svg.append(svgEl(document, "rect", { class: "box-selection", x: x1, y: y1, width: x2 - x1, height: y2 - y1 }));
   }
 
   /**
@@ -3249,6 +3296,119 @@ export class Editor {
     this.changed();
   }
 
+  /** The part of the canvas the view shows, map px, rounded outwards to whole px. */
+  private visibleBox(): Box {
+    const { host, zoom, map } = this;
+    const at = (scroll: number) => (scroll - WORKSPACE_PADDING) / zoom;
+    return [
+      Math.max(0, Math.floor(at(host.scrollLeft))), Math.max(0, Math.floor(at(host.scrollTop))),
+      Math.min(map.width, Math.ceil(at(host.scrollLeft + host.clientWidth))),
+      Math.min(map.height, Math.ceil(at(host.scrollTop + host.clientHeight))),
+    ];
+  }
+
+  /** File > New from visible: the map cut to the part of the canvas the view shows (see cropTo). */
+  newFromVisible(): void {
+    this.cropTo(this.visibleBox());
+  }
+
+  /** File > New from selection: the map cut to the selection box (see selectionBox, cropTo); none, nothing. */
+  newFromSelection(): void {
+    const box = this.selectionBox;
+    if (box) this.cropTo([Math.floor(box[0]), Math.floor(box[1]), Math.ceil(box[2]), Math.ceil(box[3])]);
+  }
+
+  /**
+   * The map cut to the box (map px, within the canvas), as a new map, with no
+   * undo. Border, title and scale bar keep their places by the canvas edges.
+   * What lies wholly outside is deleted: a grid or a railway network only if
+   * all of it does, a fringe with its water or if its label line does. What
+   * the edge cuts keeps its whole shape, and its label goes to the middle of
+   * its part inside: an area's to that part's centre, a street's or fringe's
+   * (one label) to the middle of its longest run inside. What lies wholly
+   * inside keeps its labels where they were.
+   */
+  private cropTo([x1, y1, x2, y2]: Box): void {
+    if (x2 - x1 < 1 || y2 - y1 < 1) return;
+    const map = this.map;
+    const frame: Point[] = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
+    const within = ([x, y]: Point) => x >= x1 && x <= x2 && y >= y1 && y <= y2;
+    /** Of a shape by its convex pieces: null if wholly inside, else its parts inside (none if outside). */
+    const cut = (pieces: Point[][]) => pieces.flat().every(within) ? null : sharedAreas(pieces, [frame]);
+    const centerLabel = (a: Park | Sea, inside: Point[][]) => {
+      let [sx, sy, sw] = [0, 0, 0];
+      for (const piece of inside) {
+        const w = Math.abs(signedArea(piece));
+        const [cx, cy] = polygonCenter(piece);
+        [sx, sy, sw] = [sx + cx * w, sy + cy * w, sw + w];
+      }
+      if (sw === 0) return;
+      const [cx, cy] = areaCenter(a);
+      a.labelDx = sx / sw - cx;
+      a.labelDy = sy / sw - cy;
+    };
+    const lineLabel = (way: Street | Fringe, line: Point[]) => {
+      const runs = polylineOutside(line, [frame], true);
+      if (!way.name || runs.length === 0) return;
+      const longest = runs.reduce((a, b) => (pathLength(b) > pathLength(a) ? b : a));
+      way.labels = [this.labelPosAt(way, pointOnPath(longest, 0.5))];
+    };
+    /** The street or area is (partly) inside, its label placed if cut. */
+    const kept = (o: Street | Park | Sea, pieces: Point[][]): boolean => {
+      const inside = cut(pieces);
+      if (inside === null) return true;
+      if (inside.length === 0) return false;
+      if ("controls" in o) lineLabel(o, streetPath(o));
+      else centerLabel(o, inside);
+      return true;
+    };
+    const doomed: ObjectRef[] = [];
+    const owned = new Set([...map.grids.flatMap((g) => g.streets), ...map.stations.flatMap((s) => s.railways)]);
+    for (const s of map.streets) {
+      if (!owned.has(s.id) && !kept(s, roadPieces(s))) doomed.push({ kind: "street", id: s.id });
+    }
+    for (const g of map.grids) {
+      const streets = g.streets.map((id) => map.getStreet(id)).filter((s): s is Street => s !== undefined);
+      if (cut(convexPieces(g.points))?.length === 0 && streets.every((s) => cut(roadPieces(s))?.length === 0)) {
+        doomed.push({ kind: "grid", id: g.id });
+      }
+    }
+    for (const s of map.stations) {
+      const railways = this.stationRailways(s).map((r) => kept(r, roadPieces(r)));
+      if (!kept(s, convexPieces(s.points)) && !railways.some(Boolean)) doomed.push({ kind: "station", id: s.id });
+    }
+    const polygon = (a: Park) => convexPieces(a.points);
+    const shaped = (a: Park) => convexPieces(shapeOutline((a as Building | Castle).shape, a.points));
+    const shore = (a: Park) => roadPieces(a as Shore);
+    const areas: [ObjectKind, (a: Park) => Point[][]][] = [
+      ["park", polygon], ["district", polygon], ["building", shaped], ["castle", shaped],
+      ["block", (a) => convexPieces(blockOutline(a as Block))],
+      ["square", shore], ["basin", shore], ["sea", shore], ["island", shore],
+    ];
+    for (const [kind, pieces] of areas) {
+      for (const a of map.items(kind) as Park[]) {
+        if (!kept(a, pieces(a))) doomed.push({ kind, id: a.id });
+      }
+    }
+    for (const l of map.landmarks) {
+      if (!within([l.x, l.y])) doomed.push({ kind: "landmark", id: l.id });
+    }
+    for (const f of map.fringes) {
+      const line = this.fringeLabelPath(f);
+      if (line.length < 2 || line.every(within)) continue;
+      if (polylineOutside(line, [frame], true).length === 0) doomed.push({ kind: "fringe", id: f.id });
+      else lineLabel(f, line);
+    }
+    for (const ref of doomed) map.delete(ref);
+    for (const ref of this.movableRefs(() => true)) this.shiftObject(ref, -x1, -y1);
+    for (const sea of map.seas) sea.points = sea.points.map(([x, y]): Point => [x - x1, y - y1]);
+    map.width = x2 - x1;
+    map.height = y2 - y1;
+    for (const sea of map.seas) fitSea(sea, map.width, map.height);
+    if (map.openSea) fitSea(map.openSea, map.width, map.height);
+    this.setMap(map);
+  }
+
   /**
    * Delete the selected object, or objects, or group. Names and junctions
    * belong to streets: not deletable. A railway of a railway network goes
@@ -3386,6 +3546,7 @@ export class Editor {
    */
   private changed(): void {
     this.dirty = true;
+    this.selectionBox = null; // it marks a part of the canvas, not the objects moved
     if (this.drag?.last) {
       this.stale = true;
       this.showDragged();

@@ -206,6 +206,45 @@ function showForm(title: string, fields: FormField[]): Promise<string[] | null> 
   });
 }
 
+/** A modal message with a button per choice. Resolves to the choice clicked, or null on Esc. */
+function showChoice(message: string, choices: string[]): Promise<string | null> {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "dialog-overlay";
+    const box = document.createElement("div");
+    box.className = "dialog";
+    box.tabIndex = -1;
+    const heading = document.createElement("h2");
+    heading.textContent = message;
+    const buttons = document.createElement("div");
+    buttons.className = "dialog-buttons";
+    const close = (choice: string | null) => {
+      overlay.remove();
+      resolve(choice);
+    };
+    for (const choice of choices) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = choice;
+      button.addEventListener("click", () => close(choice));
+      buttons.append(button);
+    }
+    box.addEventListener("keydown", (e) => {
+      e.stopPropagation(); // not editor hotkeys
+      if (e.key === "Escape") close(null);
+    });
+    box.append(heading, buttons);
+    overlay.append(box);
+    document.body.append(overlay);
+    (buttons.firstElementChild as HTMLElement | null)?.focus();
+  });
+}
+
+/** Choices of the offer to save unsaved changes. */
+const SAVE = "Save";
+const DONT_SAVE = "Don't save";
+const CANCEL = "Cancel";
+
 export class App {
   readonly editor: Editor;
   private fileName: string | null = null;
@@ -318,7 +357,12 @@ export class App {
     const tool = (t: Tool) => ({ checked: ed.tool === t, action: () => { ed.tool = t; } });
     if (name === "File") {
       return [
-        { label: "New…", shortcut: "Ctrl+N", action: () => void this.newMap() },
+        { label: "New…", shortcut: "Alt+N", action: () => void this.newMap() },
+        { label: "New from visible", shortcut: "Alt+V", action: () => void this.newFromVisible() },
+        {
+          label: "New from selection", shortcut: "Alt+S", disabled: !ed.selectionBox,
+          action: () => void this.newFrom(() => ed.newFromSelection()),
+        },
         { label: "Open…", shortcut: "Ctrl+O", action: () => void this.open() },
         { label: "Save", shortcut: "Ctrl+S", action: () => void this.save() },
         { label: "Save As…", shortcut: "Ctrl+Shift+S", action: () => void this.saveAs() },
@@ -363,7 +407,7 @@ export class App {
               action: () => ed.setCoordinateGrid(!ed.coordinateGrid),
             },
             shown("Districts", "hide-districts"),
-            shown("Icons", "hide-icons"),
+            { label: "Icons", checked: ed.icons, action: () => ed.setIcons(!ed.icons) },
           ]),
         },
       ];
@@ -721,9 +765,12 @@ export class App {
     } else if (e.ctrlKey && e.code === "KeyZ") {
       e.preventDefault();
       this.editor.undo();
-    } else if (e.ctrlKey && e.code === "KeyN") {
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && ["KeyN", "KeyV", "KeyS"].includes(e.code)) {
+      // Not Ctrl+N or Ctrl+Shift+N: browsers keep those for new windows.
       e.preventDefault();
-      void this.newMap();
+      if (e.code === "KeyN") void this.newMap();
+      else if (e.code === "KeyV") void this.newFromVisible();
+      else if (this.editor.selectionBox) void this.newFrom(() => this.editor.newFromSelection());
     } else if (e.ctrlKey && e.code === "KeyO") {
       e.preventDefault();
       void this.open();
@@ -802,13 +849,20 @@ export class App {
 
   // ---------- files ----------
 
-  private confirmDiscard(): boolean {
-    return !this.editor.dirty || window.confirm("The map has unsaved changes. Discard them?");
+  /**
+   * With unsaved changes, offer to save them first. True to go on: saved,
+   * or not to be saved; false if cancelled, or the save did not happen.
+   */
+  private async offerSave(): Promise<boolean> {
+    if (!this.editor.dirty) return true;
+    const choice = await showChoice("The map has unsaved changes. Save them?", [SAVE, DONT_SAVE, CANCEL]);
+    if (choice === SAVE) await this.save();
+    return choice === DONT_SAVE || (choice === SAVE && !this.editor.dirty);
   }
 
   /** A new map of the background chosen: land, or sea. It cannot be changed later. */
   async newMap(): Promise<void> {
-    if (!this.confirmDiscard()) return;
+    if (!(await this.offerSave())) return;
     const values = await showForm("New map", [
       { label: "Background", type: "select", value: LAND, options: [LAND, SEA] },
     ]);
@@ -818,8 +872,21 @@ export class App {
     this.editor.setMap(new CityMap(undefined, undefined, values[0] === SEA));
   }
 
+  /** File > New from visible: a new map of the part of this one the view shows (see Editor.newFromVisible). */
+  newFromVisible(): Promise<void> {
+    return this.newFrom(() => this.editor.newFromVisible());
+  }
+
+  /** A new map cut from this one by `crop` (File > New from visible, New from selection), with no file yet. */
+  private async newFrom(crop: () => void): Promise<void> {
+    if (!(await this.offerSave())) return;
+    this.fileName = null;
+    this.fileHandle = null;
+    crop();
+  }
+
   async open(): Promise<void> {
-    if (!this.confirmDiscard()) return;
+    if (!(await this.offerSave())) return;
     try {
       const file = await openFile();
       if (!file) return;

@@ -235,15 +235,13 @@ body {
   pointer-events: none;
 }
 
-/* View > Hide/show: hidden on screen only, still saved. Icons: of landmarks and of buildings. */
+/* View > Hide/show: hidden on screen only, still saved. Icons are left out by the editor (Editor.icons). */
 .workspace.hide-districts g.districts,
 .workspace.hide-districts g.district-areas,
 .workspace.hide-districts text.label[data-district],
 .workspace.hide-border [data-border],
 .workspace.hide-title [data-title],
-.workspace.hide-scale-bar [data-scale-bar],
-.workspace.hide-icons g.landmark path,
-.workspace.hide-icons path[data-building] {
+.workspace.hide-scale-bar [data-scale-bar] {
   display: none;
 }
 

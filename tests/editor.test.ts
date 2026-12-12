@@ -748,6 +748,84 @@ describe("Landmark", () => {
     rightClick(host.querySelector("g.landmark path")!);
     expect(menuButtons().map((b) => b.textContent)).toEqual(["Delete landmark"]);
   });
+
+  it("is hidden with its label while icons are hidden; a text label and a building's label stay", () => {
+    editor.landmarkKind = "Label";
+    editor.placeLandmark(300, 300);
+    const b = editor.map.addBuilding("rectangle", [[500, 500], [560, 500], [560, 540], [500, 540]]);
+    b.icon = "Church";
+    editor.select({ kind: "landmark", id: 1 });
+    editor.setIcons(false);
+    expect(editor.selection).toBeNull();
+    expect(host.querySelector('[data-landmark="1"]')).toBeNull();
+    expect(host.querySelector('text.label[data-landmark="2"]')).not.toBeNull();
+    expect(host.querySelector("path[data-building]")).toBeNull();
+    expect(host.querySelector("text.label[data-building]")).not.toBeNull();
+    expect(serializeMap(editor.map)).toContain("Museum #1"); // still saved
+    editor.setIcons(true);
+    expect(host.querySelector('text.label[data-landmark="1"]')).not.toBeNull();
+    expect(host.querySelector("path[data-building]")).not.toBeNull();
+  });
+});
+
+describe("New from visible", () => {
+  /** The view showing the canvas from (100, 50) to (500, 350), at 1:1, padded by 16 px. */
+  function viewPart(): void {
+    const set = (name: string, value: number) => Object.defineProperty(host, name, { configurable: true, value });
+    set("clientWidth", 400);
+    set("clientHeight", 300);
+    set("scrollLeft", 116);
+    set("scrollTop", 66);
+  }
+
+  it("keeps what is inside, deletes what is outside, and moves the labels of what is cut", () => {
+    const map = editor.map;
+    const cutStreet = map.addStreet([[0, 200], [300, 200]]);
+    map.addStreet([[600, 600], [700, 600]]);
+    const inner = map.addPark([[200, 100], [300, 100], [300, 200], [200, 200]]);
+    inner.labelDx = 10;
+    const cutPark = map.addPark([[450, 100], [600, 100], [600, 200], [450, 200]]);
+    map.addLandmark("Museum", 150, 100);
+    map.addLandmark("Museum", 1000, 700);
+    map.title = { ...DEFAULT_TITLE };
+    editor.dirty = true;
+    viewPart();
+    editor.newFromVisible();
+
+    expect([editor.map.width, editor.map.height]).toEqual([400, 300]);
+    expect(editor.dirty).toBe(false);
+    expect(editor.canUndo).toBe(false);
+    expect(editor.map.title).not.toBeNull();
+    expect(editor.map.streets.map((s) => s.id)).toEqual([cutStreet.id]);
+    expect(editor.map.streets[0].points).toEqual([[-100, 150], [200, 150]]);
+    expect(editor.map.streets[0].labels[0]).toBeCloseTo(2 / 3); // middle of its part inside
+    expect(editor.map.parks.map((p) => p.id)).toEqual([inner.id, cutPark.id]);
+    expect(editor.map.parks[0]).toMatchObject({ points: [[100, 50], [200, 50], [200, 150], [100, 150]], labelDx: 10 });
+    expect(editor.map.parks[1].labelDx).toBeCloseTo(-50);
+    expect(editor.map.parks[1].labelDy).toBeCloseTo(0);
+    expect(editor.map.landmarks).toMatchObject([{ x: 50, y: 50 }]);
+  });
+
+  it("from selection: cuts the map to the box selected, shown until the selection changes", () => {
+    const map = editor.map;
+    map.addPark([[200, 100], [300, 100], [300, 200], [200, 200]]);
+    map.addLandmark("Museum", 1000, 700);
+    editor.newFromSelection();
+    expect(editor.map.width).toBe(1200); // no box, nothing
+    editor.selectInBox([500, 350], [100.5, 50.5]);
+    expect(editor.selectionBox).toEqual([100.5, 50.5, 500, 350]);
+    expect(host.querySelector("rect.box-selection")?.getAttribute("width")).toBe("399.5");
+    editor.select(null);
+    expect(editor.selectionBox).toBeNull();
+    expect(host.querySelector("rect.box-selection")).toBeNull();
+
+    editor.selectInBox([100, 50], [500, 350]);
+    editor.newFromSelection();
+    expect([editor.map.width, editor.map.height]).toEqual([400, 300]);
+    expect(editor.map.parks[0].points[0]).toEqual([100, 50]);
+    expect(editor.map.landmarks).toEqual([]);
+    expect(editor.selectionBox).toBeNull();
+  });
 });
 
 describe("Park and district", () => {
