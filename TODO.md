@@ -4,11 +4,13 @@
 
 # TODOs
 
-(None)
+(None: next, the plans below, once the questions are answered.)
 
 # Open questions and deferred work
 
-- The help pages (`public/help/`) are stubs: one page per menu bar menu, a section per item, "To be written". No pages yet for the right-click menus of map objects.
-- F1 is taken from the browser (its own help suppressed): checked in Chromium only by reasoning, not yet tried in Firefox. In a standalone app (Electron, Tauri) F1 is free; `window.open` of the help may need the wrapper's handling.
-- Labels sticking out of the canvas are now left out everywhere (editor and file), not only after cropping: a label near the edge of an existing map may disappear. Show label from its menu forces it.
-- The subtitle is now 0.75 of the title's font size; its gap (`SUBTITLE_GAP` 0.2) is unchanged and still a first guess.
+- Plans agreed, to be carried out step by step: `docs/PLAN-UI.md` (7 steps) and `docs/PLAN-ATLAS.md` (5 phases).
+- PLAN-UI step 2: the Draw menu, the tool keys and the palette built from one list of tool families in `app.ts`: a new lookup table, to be approved.
+- PLAN-UI step 3: the proposed letter of each tool family, to be confirmed.
+- PLAN-ATLAS: 3 open questions at its end (File > New from… replaced by pages; a hidden object absent from its page; other page overrides).
+- Boulevard: not yet looked at in the browser. Painted as a park (park fill, thin park outline); a square's lawn uses the street stroke instead, if that is meant. Grid streets are not offered it.
+- The hill shade's stroke keeps its width on screen in the editor (non-scaling stroke): accepted as it is.

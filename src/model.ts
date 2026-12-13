@@ -31,6 +31,14 @@ export function mustBePedestrian(width: number, st: MapStyle): boolean {
   return toMeters(width, st) < PEDESTRIAN_METERS;
 }
 
+/** The narrowest street or quay that may be a boulevard, m. */
+export const BOULEVARD_METERS = 20;
+
+/** A street or quay of this width (map px) is wide enough to be a boulevard (see BOULEVARD_METERS). */
+export function mayBeBoulevard(width: number, st: MapStyle): boolean {
+  return toMeters(width, st) >= BOULEVARD_METERS;
+}
+
 export interface Street {
   id: number;
   name: string;
@@ -54,6 +62,13 @@ export interface Street {
    * is its first, moved with it as one point; it cannot be merged.
    */
   closed?: boolean;
+  /**
+   * A boulevard: a green stripe a third of its width along its middle, broken
+   * wherever another way crosses it or passes over it (see render). Only a
+   * street or quay at least BOULEVARD_METERS wide is made one; narrowed
+   * below that, it is one no more.
+   */
+  boulevard?: boolean;
   width: number;
   /**
    * Positions of the centres of its labels along the street, 0 = start, 1 =
@@ -371,6 +386,8 @@ export interface Fringe {
   labelMode?: LabelMode;
   /** Ids of the ways a quay passes over by a bridge. */
   over: number[];
+  /** A quay that is a boulevard, as a street (see Street.boulevard). */
+  boulevard?: boolean;
 }
 
 export const GRID_TYPES = ["rectangular", "radial", "irregular", "braided"] as const;

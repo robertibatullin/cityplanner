@@ -5,7 +5,7 @@ import { type Editor } from "./editor";
 import { type Junction, lawnOutline, type Point, splitLine } from "./geometry";
 import {
   type Block, type Castle, type Fringe, type Grid, isWater, LANDMARK_KINDS, type LandmarkKind, type Layers,
-  MAX_BLOCK_COUNT, mustBePedestrian, type ObjectRef, pairKey, possibleLayers, type Square, type Street, upperIn, type UpperOf,
+  MAX_BLOCK_COUNT, mayBeBoulevard, mustBePedestrian, type ObjectRef, pairKey, possibleLayers, type Square, type Street, upperIn, type UpperOf,
   validLayers, wayLevels, wayName,
 } from "./model";
 import { DISTRICT_COLORS, toMeters, toPixels } from "./style";
@@ -14,6 +14,8 @@ import { DISTRICT_COLORS, toMeters, toPixels } from "./style";
 const MAX_LAYER_ITEMS = 12;
 /** Most ways of a junction "Arrange layers" lists the layers of; with more, it opens a dialog. */
 const MAX_LISTED_WAYS = 5;
+/** The item of "Arrange layers" making all ways of a junction cross. */
+const ALL_CROSSING = "All crossing at the same level";
 /** Most streets of a grid in either direction. */
 const MAX_GRID_STREETS = 50;
 /** Largest block size of an irregular grid, map px. */
@@ -84,9 +86,16 @@ function objectItems(editor: Editor, ref: ObjectRef): MenuItem[] {
       : { label: "Close", action: () => editor.close(street) }] : []),
   ];
   if (street?.type === "railway") return [...split, del];
+  // A street or quay too narrow for a boulevard has the toggle greyed out.
+  const boulevard = (way: Street | Fringe): MenuItem => ({
+    label: "Boulevard", checked: !!way.boulevard,
+    disabled: !way.boulevard && !mayBeBoulevard(way.width, editor.map.style),
+    action: () => editor.setBoulevard(way, !way.boulevard),
+  });
   const banded = fringe ?? (street && isWater(street) ? street : null);
   if (banded) {
-    return [{ label: "Set width…", action: () => askStreetWidth(editor, banded) }, ...split, del];
+    return [{ label: "Set width…", action: () => askStreetWidth(editor, banded) },
+      ...(fringe?.type === "quay" ? [boulevard(fringe)] : []), ...split, del];
   }
   const road = street ?? (ref.kind === "square" ? editor.map.get("square", ref.id)! : null);
   if (road) {
@@ -98,7 +107,8 @@ function objectItems(editor: Editor, ref: ObjectRef): MenuItem[] {
       action: () => editor.setStreetType(road, pedestrian ? "auto" : "pedestrian"),
     }];
     if (street) {
-      return [{ label: "Set width…", action: () => askStreetWidth(editor, street) }, ...types, ...split, del];
+      return [{ label: "Set width…", action: () => askStreetWidth(editor, street) }, ...types,
+        boulevard(street), ...split, del];
     }
     const q = road as Square;
     const fits = lawnOutline(q.shape, q.points, editor.map.style.streetWidth) !== null;
@@ -254,7 +264,7 @@ async function askBlockNumber(
 
 /**
  * "Arrange layers": a submenu of the possible layers of the junction's ways
- * (see validLayers), top to bottom, "Crossing" first, greyed out where not
+ * (see validLayers), top to bottom, all crossing first, greyed out where not
  * possible; layers that would contradict another junction of the same pair
  * of ways are greyed out too. With more than MAX_LAYER_ITEMS of them, or
  * more than MAX_LISTED_WAYS ways, a dialog instead.
@@ -274,8 +284,8 @@ export function junctionMenu(editor: Editor, j: Junction): MenuItem[] {
   const crossing = all.find((layers) => layers.length === 1);
   const items: MenuItem[] = [
     crossing
-      ? item("Crossing", crossing)
-      : { label: "Crossing", disabled: true },
+      ? item(ALL_CROSSING, crossing)
+      : { label: ALL_CROSSING, disabled: true },
     ...all.filter((layers) => layers !== crossing)
       .map((layers) => item(layersLabel(editor, layers), layers)),
   ];
@@ -285,10 +295,16 @@ export function junctionMenu(editor: Editor, j: Junction): MenuItem[] {
   return [{ label: "Arrange layers", submenu: items }];
 }
 
-/** The layers top to bottom: "Up Street / Down Street + High Street / Mid River". */
+/**
+ * The layers top to bottom, in words: "Up Street over Down Street and High
+ * Street crossing over Mid River".
+ */
 function layersLabel(editor: Editor, layers: Layers): string {
-  return layers.map((level) => level.map((id) => wayName(editor.map.getWay(id)!)).join(" + "))
-    .join(" / ");
+  return layers.map((level) => {
+    const names = level.map((id) => wayName(editor.map.getWay(id)!));
+    if (names.length === 1) return names[0];
+    return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} crossing`;
+  }).join(" over ");
 }
 
 /**

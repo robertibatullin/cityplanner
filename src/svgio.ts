@@ -240,6 +240,7 @@ function parseFringe(g: Element): Fringe {
     labels: parseLabelPositions(g),
     ...parseLabelMode(g),
     over: parseIds(g, "data-over"),
+    ...(g.getAttribute("data-boulevard") === "true" ? { boulevard: true } : {}),
   };
 }
 
@@ -272,7 +273,8 @@ function parseStyle(root: Element): MapStyle {
  * data-x1 ... data-y2; later ones mark a street drawn curved by
  * data-curved, all its inner points being curve controls. A ring has the 4
  * corners of its box. Waterways were of type canal or river. A closed line
- * has data-closed (none in older files: open).
+ * has data-closed (none in older files: open), a boulevard data-boulevard
+ * (a street or quay of older files is none).
  */
 function parseStreet(g: Element): Street {
   const raw = g.getAttribute("data-type") ?? "auto";
@@ -298,6 +300,7 @@ function parseStreet(g: Element): Street {
     controls,
     ring,
     ...(g.getAttribute("data-closed") === "true" ? { closed: true } : {}),
+    ...(g.getAttribute("data-boulevard") === "true" ? { boulevard: true } : {}),
     width: requiredNumber(g, "data-width"),
     labels: parseLabelPositions(g),
     ...parseLabelMode(g),

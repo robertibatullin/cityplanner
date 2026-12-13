@@ -4,7 +4,8 @@
  *
  * Layers, bottom to top: land, parks, water and islands in the order drawn
  * (each island with the parks on it again, cut to it), castles, fringes
- * (quays and beaches), street and square fills (with squares' lawns), street
+ * (quays and beaches), street and square fills (with squares' lawns and
+ * boulevards' stripes), street
  * and square side lines, shorelines, railways, tunnels, buildings (and
  * railway stations and city blocks), landmarks,
  * districts (see-through fills), labels, street grids (not drawn: their
@@ -51,9 +52,10 @@
 
 import {
   areaCenter, bandPieces, boundingBox, boxesOverlap, castleParts, castleWalls, convexPieces, findJunctions,
-  isStraight, type Junction, junctionAreas, lawnOutline, type LineLayer, offsetPolyline, partsByLayer, pathLength,
-  type Point, pointInPolygon, polylineOutside, type QuayPieces, roadBox, roadOutline, roadPieces, roadSides,
-  seaOutline, shapeOutline, sharedAreas, sharedParts, streetOutline, streetPath, wetPairs, withShapeCache,
+  isStraight, type Junction, junctionAreas, lawnOutline, lerp, type LineLayer, offsetPolyline, partsByLayer,
+  pathLength, type Point, pointInPolygon, polylineOutside, type QuayPieces, roadBox, roadOutline, roadPieces,
+  roadSides, seaOutline, shapeOutline, sharedAreas, sharedParts, streetOutline, streetPath, stripeOutline, subPath,
+  wetPairs, withShapeCache,
 } from "./geometry";
 import { type Band, bandOutline, fringeLabelLine, fringeLayout } from "./shores";
 import { blockBuildings, blockOutline, suburbanPlots } from "./blocks";
@@ -387,6 +389,18 @@ function drawMap(
       [roadAttr(patch.road)]: String(patch.road.id), points: pointsAttr(patch.area),
       fill: streetFill(patch, st), stroke: "none",
     }));
+  }
+  // Boulevards' stripes, over the fills: broken where their sides are hidden.
+  for (const s of map.streets.filter((r) => r.boulevard)) {
+    const line = streetPath(s);
+    fills.append(...boulevardStripes(doc, "data-street", s.id, line, visibleRuns(s, line), s.width, st));
+  }
+  for (const { quay } of quays.filter((q) => q.quay.boulevard)) {
+    for (const [shore, outer] of bands.get(quay.id)!) {
+      const middle = shore.map((p, i) => lerp(p, outer[i], 0.5));
+      fills.append(...boulevardStripes(doc, "data-fringe", quay.id, middle,
+        polylineOutside(middle, hiders.get(quay.id)!), quay.width, st));
+    }
   }
   for (const r of roads) {
     sides.append(...renderRoadSides(doc, r, (line) => visibleRuns(r, line), st));
@@ -902,6 +916,7 @@ function renderFringe(
     ...labelModeAttr(f),
   });
   if (f.over.length > 0) g.setAttribute("data-over", f.over.join(" "));
+  if (f.boulevard) g.setAttribute("data-boulevard", "true");
   const id = String(f.id);
   g.append(svgEl(doc, "path", {
     class: "hit", "data-fringe": id,
@@ -943,6 +958,7 @@ function streetGroup(doc: Document, s: Street): SVGGElement {
   if (s.controls.length > 0) attrs["data-controls"] = s.controls.join(" ");
   if (s.ring) attrs["data-ring"] = "true";
   if (s.closed) attrs["data-closed"] = "true";
+  if (s.boulevard) attrs["data-boulevard"] = "true";
   if (s.over.length > 0) attrs["data-over"] = s.over.join(" ");
   return svgEl(doc, "g", attrs);
 }
@@ -954,6 +970,42 @@ function renderStreetFill(doc: Document, s: Street, st: MapStyle): SVGGElement {
     points: pointsAttr(streetOutline(s)), fill: streetFill(s, st), stroke: "none",
   }));
   return g;
+}
+
+/** A boulevard's stripe is this share of its way's width. */
+export const BOULEVARD_STRIPE = 1 / 3;
+
+/**
+ * A boulevard's stripe along the runs of its way's middle `line` that show:
+ * painted as a park, its ends rounded and kept a stripe's width short of
+ * the run's ends, so as not to reach into a way crossing it at an angle of
+ * 30° or more. A run too short for that has none. A closed line shown whole
+ * is a ring.
+ */
+function boulevardStripes(
+  doc: Document, attr: string, id: number, line: Point[], runs: Point[][], width: number, st: MapStyle,
+): SVGElement[] {
+  const near = (p: Point, q: Point) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1e-6;
+  const closed = line.length > 2 && near(line[0], line[line.length - 1]);
+  const r = (width * BOULEVARD_STRIPE) / 2;
+  const paint = { [attr]: String(id), ...parkPaint(st) };
+  if (runs.length === 0) return [];
+  const [first, last] = [runs[0], runs[runs.length - 1]];
+  if (closed && runs.length === 1 && near(first[0], last[last.length - 1])) {
+    const d = [offsetPolyline(first, r), offsetPolyline(first, -r)].map((ring) => `${pathData(ring)}Z`).join("");
+    return [svgEl(doc, "path", { d, "fill-rule": "evenodd", ...paint })];
+  }
+  // A closed line's run over its seam comes as two: one again.
+  if (closed && runs.length > 1 && near(first[0], line[0]) && near(last[last.length - 1], line[0])) {
+    runs = [[...last, ...first.slice(1)], ...runs.slice(1, -1)];
+  }
+  const gap = 2 * r;
+  return runs.flatMap((run) => {
+    const length = pathLength(run);
+    if (length <= 2 * gap) return [];
+    const outline = stripeOutline(subPath(run, gap / length, 1 - gap / length), r);
+    return [svgEl(doc, "polygon", { points: pointsAttr(outline), ...paint })];
+  });
 }
 
 /** The sides of a street or square: the runs `show` gives of each. */

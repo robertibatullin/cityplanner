@@ -83,7 +83,8 @@ describe("Editor", () => {
     expect(menuButtons()).toHaveLength(0);
     rightClick(host.querySelector("g.street polygon")!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Add label", "Hide label", "Set width…", "Pedestrian", "Delete street"]);
+      .toEqual(["Add label", "Hide label", "Set width…", "Pedestrian", "Boulevard",
+        "Delete street"]);
   });
 
   it("selects without drawing the map anew: only its marks", () => {
@@ -628,7 +629,7 @@ describe("Junction", () => {
     rightClick(junction());
     const labels = () => menuButtons().map((btn) => btn.textContent);
     const checked = () => menuButtons().findIndex((btn) => btn.classList.contains("checked"));
-    expect(labels()).toEqual(["Arrange layers", "Crossing", "Main / High", "High / Main"]);
+    expect(labels()).toEqual(["Arrange layers", "All crossing at the same level", "Main over High", "High over Main"]);
     expect(checked()).toBe(1);
 
     menuButtons()[3].click();
@@ -661,21 +662,21 @@ describe("Junction of three ways", () => {
     rightClick(areas[0]);
     expect(labels()).toEqual([
       "Arrange layers",
-      "Crossing",
-      "Down Street / Up Street / Mid River",
-      "Down Street / Mid River / Up Street",
-      "Up Street / Down Street / Mid River",
-      "Up Street / Mid River / Down Street",
+      "All crossing at the same level",
+      "Down Street over Up Street over Mid River",
+      "Down Street over Mid River over Up Street",
+      "Up Street over Down Street over Mid River",
+      "Up Street over Mid River over Down Street",
     ]);
     expect(menuButtons()[1].disabled).toBe(true);
     // By default the later street passes over the earlier one.
-    expect(checked()).toBe("Up Street / Down Street / Mid River");
+    expect(checked()).toBe("Up Street over Down Street over Mid River");
     expect(host.querySelectorAll('g.sides polyline[data-street="2"]')).toHaveLength(2);
   });
 
   it("draws a street in a tunnel under the bridge over it", () => {
     rightClick(host.querySelector(".junction")!);
-    menuButtons().find((b) => b.textContent === "Up Street / Mid River / Down Street")!.click();
+    menuButtons().find((b) => b.textContent === "Up Street over Mid River over Down Street")!.click();
     const [down, up, river] = editor.map.roads();
     expect([upperStreet(up, down), upperStreet(river, down), upperStreet(up, river)])
       .toEqual([up.id, river.id, up.id]);
@@ -686,7 +687,7 @@ describe("Junction of three ways", () => {
     // Each side of Down Street is dashed under the river, but not under Up Street.
     expect(host.querySelectorAll('g.tunnels [data-street="1"]')).toHaveLength(4);
     rightClick(host.querySelector(".junction")!);
-    expect(checked()).toBe("Up Street / Mid River / Down Street");
+    expect(checked()).toBe("Up Street over Mid River over Down Street");
   });
 
   it("is arranged in a dialog when asked so, and impossible layers are refused", async () => {
@@ -716,8 +717,8 @@ describe("Junctions of the same pair", () => {
     s1.over = [2];
     editor.tool = "select";
     rightClick(host.querySelector('.junction[data-ways="1 3"]')!);
-    expect(labels()).toEqual(["Arrange layers", "Crossing", "Street #1 / Waterway #1",
-      "Waterway #1 / Street #1"]);
+    expect(labels()).toEqual(["Arrange layers", "All crossing at the same level", "Street #1 over Waterway #1",
+      "Waterway #1 over Street #1"]);
     // A tunnel here is a tunnel at the other place too, and Street #2 under it a second one.
     expect(menuButtons().map((b) => b.disabled)).toEqual([false, true, false, true]);
   });
@@ -1701,11 +1702,11 @@ describe("Building and square", () => {
     const labels = () => menuButtons().map((b) => b.textContent);
     rightClick(host.querySelector('.junction[data-ways="1 2 3"]')!);
     // The railway shares a level with nothing: 2 orders of 2 levels, 6 of 3.
-    expect(labels().slice(0, 4)).toEqual(["Arrange layers", "Crossing",
-      "Square #1 + Street #2 / Railway #3", "Railway #3 / Square #1 + Street #2"]);
+    expect(labels().slice(0, 4)).toEqual(["Arrange layers", "All crossing at the same level",
+      "Square #1 and Street #2 crossing over Railway #3", "Railway #3 over Square #1 and Street #2 crossing"]);
     expect(labels()).toHaveLength(10);
     expect(menuButtons().find((b) => b.classList.contains("checked"))?.textContent)
-      .toBe("Square #1 + Street #2 / Railway #3");
+      .toBe("Square #1 and Street #2 crossing over Railway #3");
   });
 
   it("squares may not overlap: drawing and moving are refused with an alert", () => {
@@ -2129,16 +2130,16 @@ describe("Curved street and railway", () => {
 
     rightClick(host.querySelector('.junction[data-ways="1 2"]')!);
     expect(labels()).toEqual(
-      ["Arrange layers", "Crossing", "Street #1 / Railway #2", "Railway #2 / Street #1"]);
+      ["Arrange layers", "All crossing at the same level", "Street #1 over Railway #2", "Railway #2 over Street #1"]);
     expect(menuButtons()[1].disabled).toBe(true);
-    expect(checked()).toBe("Street #1 / Railway #2");
+    expect(checked()).toBe("Street #1 over Railway #2");
     menuButtons()[3].click();
     expect(editor.map.streets[1].over).toEqual([1]);
 
     rightClick(host.querySelector('.junction[data-ways="2 3"]')!);
     expect(labels()).toEqual(
-      ["Arrange layers", "Crossing", "Railway #2 / Railway #3", "Railway #3 / Railway #2"]);
-    expect(checked()).toBe("Railway #3 / Railway #2");
+      ["Arrange layers", "All crossing at the same level", "Railway #2 over Railway #3", "Railway #3 over Railway #2"]);
+    expect(checked()).toBe("Railway #3 over Railway #2");
 
     rightClick(host.querySelector('g.street polygon[data-street="2"]')!);
     expect(labels()).toEqual(["Delete railway"]);
@@ -2358,7 +2359,55 @@ describe("Ring street", () => {
     editor.tool = "select";
     rightClick(host.querySelector('g.street polygon[data-street="1"]')!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Add label", "Hide label", "Set width…", "Pedestrian", "Delete street"]);
+      .toEqual(["Add label", "Hide label", "Set width…", "Pedestrian", "Boulevard",
+        "Delete street"]);
+  });
+});
+
+describe("Boulevard", () => {
+  const stripes = (id: number) => Array.from(host.querySelectorAll(
+    `g.fills polygon[data-street="${id}"][fill="${DEFAULT_STYLE.parkFill}"]`));
+  const xs = (el: Element) => el.getAttribute("points")!.split(" ").map((p) => Number(p.split(",")[0]));
+
+  it("is a green stripe a third of the street's width along its middle, broken where a street crosses it", () => {
+    editor.streetClick(0, 100);
+    editor.streetClick(400, 100); // 20 wide: a boulevard may be
+    const s = editor.map.streets[0];
+    editor.setBoulevard(s, true);
+    expect(stripes(s.id)).toHaveLength(1);
+    // Its round ends a stripe's width (20 / 3) short of the street's ends: their tips half that.
+    expect(Math.min(...xs(stripes(s.id)[0]))).toBeCloseTo(20 / 6);
+    expect(Math.max(...xs(stripes(s.id)[0]))).toBeCloseTo(400 - 20 / 6);
+    editor.streetClick(200, 0);
+    editor.streetClick(200, 200); // across it, 20 wide: its sides at x 190 and 210
+    expect(stripes(s.id)).toHaveLength(2);
+    expect(Math.max(...xs(stripes(s.id)[0]))).toBeCloseTo(190 - 20 / 6);
+    expect(parseMap(serializeMap(editor.map)).streets[0].boulevard).toBe(true);
+    editor.undo();
+    editor.undo();
+    expect(editor.map.streets[0].boulevard).toBeUndefined();
+  });
+
+  it("is offered only to a street wide enough, and taken away when it is narrowed", () => {
+    drawStreet();
+    const s = editor.map.streets[0];
+    editor.setBoulevard(s, true);
+    editor.setStreetWidth(s, 15);
+    expect(s.boulevard).toBeUndefined();
+    expect(stripes(s.id)).toHaveLength(0);
+    rightClick(host.querySelector("g.street polygon")!);
+    const toggle = menuButtons().find((b) => b.textContent === "Boulevard")!;
+    expect(toggle.disabled).toBe(true);
+    editor.setBoulevard(s, true);
+    expect(s.boulevard).toBeUndefined();
+  });
+
+  it("is a ring along a closed street shown whole", () => {
+    editor.map.addStreet([[0, 0], [400, 0], [400, 300], [0, 300]]).ring = true;
+    editor.setBoulevard(editor.map.streets[0], true);
+    const [ring] = Array.from(host.querySelectorAll(`g.fills path[data-street="1"]`));
+    expect(ring.getAttribute("fill-rule")).toBe("evenodd");
+    expect(ring.getAttribute("d")!.match(/Z/g)).toHaveLength(2);
   });
 });
 
@@ -2621,7 +2670,7 @@ describe("Water", () => {
     expect(junctions).toHaveLength(1);
     rightClick(junctions[0]);
     expect(menuButtons().map((b) => b.textContent)).toEqual(
-      ["Arrange layers", "Crossing", "Street #1 / Waterway #1", "Waterway #1 / Street #1"]);
+      ["Arrange layers", "All crossing at the same level", "Street #1 over Waterway #1", "Waterway #1 over Street #1"]);
     expect(menuButtons()[1].disabled).toBe(true);
     menuButtons()[3].click();
     expect(editor.map.getRoad(2)!.over).toEqual([1]);
@@ -2711,7 +2760,7 @@ describe("Shoreline fringes", () => {
 
     rightClick(host.querySelector('.junction[data-ways="2 3"]')!);
     expect(menuButtons().map((b) => b.textContent)).toEqual(
-      ["Arrange layers", "Crossing", "Quay #1 / Street #3", "Street #3 / Quay #1"]);
+      ["Arrange layers", "All crossing at the same level", "Quay #1 over Street #3", "Street #3 over Quay #1"]);
     expect(menuButtons()[1].classList.contains("checked")).toBe(true); // a crossing by default
     expect(sidesEnd()).toBeCloseTo(170); // hidden on the quay
     expect(fill().hasAttribute("mask")).toBe(false); // its fill covers the quay's border
@@ -2738,7 +2787,8 @@ describe("Shoreline fringes", () => {
     editor.fringeClick(300, 200);
     editor.tool = "select";
     rightClick(host.querySelector("g.fringe path.hit")!);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Add label", "Hide label", "Set width…", "Delete quay"]);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Add label", "Hide label", "Set width…", "Boulevard",
+      "Delete quay"]);
     vi.spyOn(editor, "ask").mockResolvedValue("35");
     menuButtons()[2].click();
     await settle();
@@ -2746,6 +2796,24 @@ describe("Shoreline fringes", () => {
     expect(editor.canCopy).toBe(false);
     editor.deleteSelected();
     expect(editor.map.fringes).toEqual([]);
+  });
+
+  it("a quay is a boulevard as a street is: its stripe along its middle, broken where a street crosses it", () => {
+    editor.map.addWaterway([[0, 200], [400, 200]]); // banks at y 190 and 210
+    editor.tool = "fringe";
+    editor.fringeClick(50, 190);
+    editor.fringeClick(350, 190); // quay #2, from y 190 up to 170
+    const quay = editor.map.fringes[0];
+    editor.setBoulevard(quay, true);
+    const stripes = () => Array.from(host.querySelectorAll(`g.fills polygon[data-fringe="${quay.id}"]`));
+    expect(stripes()).toHaveLength(1);
+    editor.map.addStreet([[200, 0], [200, 250]]); // street #3, across the quay
+    editor.redraw();
+    expect(stripes()).toHaveLength(2);
+    const ys = stripes().flatMap((el) => el.getAttribute("points")!.split(" ").map((p) => Number(p.split(",")[1])));
+    expect(Math.min(...ys)).toBeCloseTo(180 - 20 / 6);
+    expect(Math.max(...ys)).toBeCloseTo(180 + 20 / 6);
+    expect(parseMap(serializeMap(editor.map)).fringes[0].boulevard).toBe(true);
   });
 
   it("has several labels, as a street, apart from one another", () => {

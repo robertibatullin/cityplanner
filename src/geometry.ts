@@ -326,6 +326,34 @@ export function offsetPolyline(line: Point[], d: number): Point[] {
   }));
 }
 
+/** Segments of a stripe's round end (see stripeOutline). */
+const ROUND_END_STEPS = 8;
+
+/**
+ * The outline of a stripe along the open line, `r` to either side of it, its
+ * ends rounded: half circles of radius r beyond them.
+ */
+export function stripeOutline(line: Point[], r: number): Point[] {
+  const [left, right] = [offsetPolyline(line, r), offsetPolyline(line, -r)];
+  const n = line.length;
+  /** The half circle round c from `from`, turning toward `ahead`, without its ends. */
+  const roundEnd = (c: Point, from: Point, ahead: Point): Point[] => {
+    const d = dist(ahead, c) || 1;
+    const [tx, ty] = [(ahead[0] - c[0]) / d, (ahead[1] - c[1]) / d];
+    return Array.from({ length: ROUND_END_STEPS - 1 }, (_, k): Point => {
+      const a = (Math.PI * (k + 1)) / ROUND_END_STEPS;
+      return [c[0] + (from[0] - c[0]) * Math.cos(a) + tx * r * Math.sin(a),
+        c[1] + (from[1] - c[1]) * Math.cos(a) + ty * r * Math.sin(a)];
+    });
+  };
+  // Ahead of an end: the end moved on along its last segment.
+  const beyond = (p: Point, q: Point): Point => [2 * q[0] - p[0], 2 * q[1] - p[1]];
+  return [
+    ...left, ...roundEnd(line[n - 1], left[n - 1], beyond(line[n - 2], line[n - 1])),
+    ...right.slice().reverse(), ...roundEnd(line[0], right[0], beyond(line[1], line[0])),
+  ];
+}
+
 /**
  * The line moved sideways (see offsetPolyline; a fringe's outer border,
  * moved by varying widths, too) without its loops. A loop

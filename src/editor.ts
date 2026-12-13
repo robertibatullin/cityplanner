@@ -31,7 +31,7 @@ import {
   setUpperStreet, type ShapeKind, type Square, type SquareType, type Station, type Street,
   type IconlessKind, isIconless, upperIn, type LabelMode,
   type UpperOf, upperStreet, MIN_BUILDING_METERS, MIN_STREET_METERS, minBuildingWidth, minStreetWidth,
-  mustBePedestrian,
+  mayBeBoulevard, mustBePedestrian,
 } from "./model";
 import { type MapLayout, mapLayout, pointsAttr, renderMap, svgEl } from "./render";
 import { type MapStyle } from "./style";
@@ -2834,6 +2834,7 @@ export class Editor {
    * (see minStreetWidth), with a message; railways, waterways, beaches and
    * thickets take the width as it is. A street, or a street grid, too narrow
    * for traffic becomes pedestrian (see mustBePedestrian), and stays so when widened.
+   * A boulevard made too narrow for one (see mayBeBoulevard) is one no more.
    */
   setStreetWidth(street: { width: number } | { width: number }[], width: number): void {
     const least = minStreetWidth(this.map.style);
@@ -2851,6 +2852,7 @@ export class Editor {
       } else if ("type" in s && s.type === "auto" && narrow) {
         s.type = "pedestrian";
       }
+      if ("boulevard" in s && !mayBeBoulevard(s.width, this.map.style)) delete s.boulevard;
     }
     this.changed();
     if (raised) this.tell(`No street or quay is narrower than ${MIN_STREET_METERS} m: the width is raised to it.`);
@@ -2875,6 +2877,15 @@ export class Editor {
     if (icon && building.labelDx === 0 && building.labelDy === 0) {
       building.labelDy = LANDMARK_LABEL_OFFSET;
     }
+    this.changed();
+  }
+
+  /** Make a street or quay a boulevard, or not; only one wide enough becomes one (see mayBeBoulevard). */
+  setBoulevard(way: Street | Fringe, boulevard: boolean): void {
+    if (!!way.boulevard === boulevard || (boulevard && !mayBeBoulevard(way.width, this.map.style))) return;
+    this.saveUndo();
+    if (boulevard) way.boulevard = true;
+    else delete way.boulevard;
     this.changed();
   }
 
