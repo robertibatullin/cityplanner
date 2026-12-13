@@ -57,6 +57,7 @@ import {
   roadSides, seaOutline, shapeOutline, sharedAreas, sharedParts, streetOutline, streetPath, stripeOutline, subPath,
   wetPairs, withShapeCache,
 } from "./geometry";
+import { LANDMARK_ICONS } from "./icons";
 import { type Band, bandOutline, fringeLabelLine, fringeLayout } from "./shores";
 import { blockBuildings, blockOutline, suburbanPlots } from "./blocks";
 import {
@@ -66,7 +67,7 @@ import {
 import {
   type AnyShape, type Basin, type Block, type Border, type Building, type Castle, type CityMap, type Title, type District, type Fringe, type Grid,
   hasLabel, type Island, type LabelMode, isIconless, isIsland, isSquare, type ScaleBar,
-  isWater, type Landmark, type LandmarkKind, pairKey, type Park, type Road, roadKind, type Sea,
+  isWater, type Landmark, pairKey, type Park, type Road, roadKind, type Sea,
   type Shore, type ShoreEnd, type Square, type SquareType, type Station, type Street, type UpperOf,
   upperStreet, minBuildingWidth,
 } from "./model";
@@ -79,31 +80,6 @@ import {
 } from "./style";
 
 export const SVG_NS = "http://www.w3.org/2000/svg";
-
-/** Landmark icons: SVG paths about 18 px high, centred on (0, 0), filled even-odd. */
-const LANDMARK_ICONS: Record<LandmarkKind, string> = {
-  Monument: "M-2-9H2L3 5H5V8H-5V5H-3Z",
-  Church: "M-5 0H5V8H-5ZM-6 0L0-5L6 0ZM-0.8-10H0.8V-5H-0.8ZM-2.5-8.6H-0.8V-7.2H-2.5Z"
-    + "M0.8-8.6H2.5V-7.2H0.8Z",
-  Museum: "M-7-3L0-8L7-3ZM-6-2H-4V5H-6ZM-1-2H1V5H-1ZM4-2H6V5H4ZM-7 6H7V8H-7Z",
-  Theatre: "M-7 0A7 7 0 1 1 7 0A7 7 0 1 1-7 0Z"
-    + "M-4-2A1.5 1.5 0 1 1-1-2A1.5 1.5 0 1 1-4-2Z"
-    + "M1-2A1.5 1.5 0 1 1 4-2A1.5 1.5 0 1 1 1-2Z"
-    + "M-4 2Q0 6 4 2Q0 4-4 2Z",
-  // A government building (ministry, parliament, town hall...): a pediment, windows and a
-  // door, a flag on the roof.
-  Government: "M-7-1H7V8H-7ZM-5.5 1H-3.5V4H-5.5ZM3.5 1H5.5V4H3.5ZM-1.5 3H1.5V8H-1.5Z"
-    + "M-8-1L0-5L8-1ZM-0.4-11H0.4V-5.2H-0.4ZM0.4-11H6L4.5-9.5L6-8H0.4Z",
-  // A building with a sawtooth roof and windows, a chimney with puffs of smoke.
-  Factory: "M-7 1H7V8H-7ZM-5 3H-3V5H-5ZM-1 3H1V5H-1Z"
-    + "M-7 1L-7-3L-3 1ZM-3 1L-3-3L1 1ZM2.5-5H5V1H2.5Z"
-    + "M2.6-7.5A1.2 1.2 0 1 1 5-7.5A1.2 1.2 0 1 1 2.6-7.5Z"
-    + "M4.8-10.2A1.6 1.6 0 1 1 8-10.2A1.6 1.6 0 1 1 4.8-10.2Z",
-  // Science or education (university, school, library...): an open book with lines of text.
-  Science: "M-0.6-5Q-4-8-8-6V7Q-4 5-0.6 8ZM0.6-5Q4-8 8-6V7Q4 5 0.6 8Z"
-    + "M-6.5-3.5H-2V-2.7H-6.5ZM-6.5-1H-2V-0.2H-6.5ZM-6.5 1.5H-2V2.3H-6.5ZM-6.5 4H-2V4.8H-6.5Z"
-    + "M2-3.5H6.5V-2.7H2ZM2-1H6.5V-0.2H2ZM2 1.5H6.5V2.3H2ZM2 4H6.5V4.8H2Z",
-};
 
 /** Numbers in the file: at most 3 decimals, no trailing zeros. */
 export function fmt(value: number): string {

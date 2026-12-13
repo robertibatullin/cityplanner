@@ -125,7 +125,8 @@ selects and starts renaming, so renaming happens by accident.
   still clicked by its label.
 
 Done (2026-12-13). Changed by Robert: only a double click on a label
-renames; on the object or a handle it does not.
+renames; on the object or a handle it does not. Later (v0.2.7) the name
+left the Properties form: Rename… and the double click are the two ways.
 
 ## Step 7. Tool palette
 
@@ -136,6 +137,10 @@ Problem: every tool is two or three menus deep.
   selects the family; a click on the active one, or its corner arrow, shows
   its variants. Tooltips give name and key. View > Hide/show > Tool palette.
 - Icons: small inline SVGs in the style of the landmark icons.
+
+Done (2026-12-13), with a Select button first. Icons, the landmark icons
+with them, in `src/icons.ts` (Robert). Help pages restructured: a page of
+selecting, renaming and the right-click menus; the palette in Draw and View.
 
 ## Afterwards
 

@@ -29,7 +29,8 @@ const NO_ICON = "None";
 
 /**
  * The object's menu, of actions only: Properties… (see properties), if it
- * has values other than its name; for a named object, Rename… (see
+ * has values other than its name (renamed only by Rename… or a double click
+ * on its label, never in its Properties form); for a named object, Rename… (see
  * Editor.hasName), opening the name editor over its label nearest window
  * point `at`, or at `at` if it has none on screen, and, if it has a name and
  * a label of its own (not a landmark with no icon, which is only its label),
@@ -150,11 +151,11 @@ async function editProperties(editor: Editor, ref: ObjectRef): Promise<void> {
 
 /**
  * The Properties form of the object, by its kind, or null if it has no
- * values but its name (see objectMenu): a street's name, width, Pedestrian
- * and Boulevard; a waterway's name and width; a quay's name, width and
- * Boulevard, a beach's name and width, a thicket's width; a square's name,
- * Pedestrian and Lawn; a building's name and landmark icon; a castle of
- * round towers, its name and tower protrusion; a district's name and color;
+ * values but its name, which it leaves out (see objectMenu): a street's
+ * width, Pedestrian and Boulevard; a waterway's width; a quay's width and
+ * Boulevard, a beach's or thicket's width; a square's Pedestrian and Lawn; a
+ * building's landmark icon; a castle of round towers, its tower protrusion;
+ * a district's color;
  * a grid's and a city block's numbers and toggles (see gridProperties,
  * blockProperties). A railway has none.
  */
@@ -165,53 +166,51 @@ function properties(editor: Editor, ref: ObjectRef): Properties | null {
     case "street": {
       const s = map.get("street", ref.id)!;
       if (s.type === "railway") return null;
-      if (isWater(s)) return merged(nameProperty(editor, s), widthProperty(editor, s, st));
-      return merged(nameProperty(editor, s), widthProperty(editor, s, st), pedestrianProperty(editor, s, st),
-        boulevardProperty(editor, s, st));
+      if (isWater(s)) return widthProperty(editor, s, st);
+      return merged(widthProperty(editor, s, st), pedestrianProperty(editor, s, st), boulevardProperty(editor, s, st));
     }
     case "fringe": {
       const f = map.get("fringe", ref.id)!;
-      if (f.type === "thicket") return widthProperty(editor, f, st);
-      if (f.type === "beach") return merged(nameProperty(editor, f), widthProperty(editor, f, st));
-      return merged(nameProperty(editor, f), widthProperty(editor, f, st), boulevardProperty(editor, f, st));
+      if (f.type !== "quay") return widthProperty(editor, f, st);
+      return merged(widthProperty(editor, f, st), boulevardProperty(editor, f, st));
     }
     case "square": {
       const q = map.get("square", ref.id)!;
       const fits = lawnOutline(q.shape, q.points, st.streetWidth) !== null;
-      return merged(nameProperty(editor, q), pedestrianProperty(editor, q, st), {
+      return merged(pedestrianProperty(editor, q, st), {
         fields: [{ label: "Lawn", type: "checkbox", value: q.lawn, disabled: !q.lawn && !fits }],
         apply: (v) => editor.setLawn(q, v("Lawn") === "true"),
       });
     }
     case "building": {
       const b = map.get("building", ref.id)!;
-      return merged(nameProperty(editor, b), {
+      return {
         fields: [{ label: "Landmark icon", type: "select", value: b.icon ?? NO_ICON, options: [NO_ICON, ...LANDMARK_KINDS] }],
         apply: (v) => {
           const icon = v("Landmark icon");
           editor.setBuildingIcon(b, icon === NO_ICON ? null : icon as LandmarkKind);
         },
-      });
+      };
     }
     case "castle": {
       const c = map.get("castle", ref.id)!;
       if (c.towers !== "round") return null;
       const label = "Tower protrusion (% of tower width)";
-      return merged(nameProperty(editor, c), {
+      return {
         fields: [{ label, type: "number", value: c.protrusion, min: 0, max: 100 }],
         apply: (v) => editor.setCastle(c, { protrusion: Number(v(label)) }),
-      });
+      };
     }
     case "district": {
       const d = map.get("district", ref.id)!;
       const names = DISTRICT_COLORS.map((c) => c.name);
-      return merged(nameProperty(editor, d), {
+      return {
         fields: [{ label: "Color", type: "select", value: names[d.color], options: names }],
         apply: (v) => {
           const color = names.indexOf(v("Color"));
           if (color !== d.color) editor.setDistrictColor(d, color);
         },
-      });
+      };
     }
     case "grid": return gridProperties(editor, map.get("grid", ref.id)!);
     case "block": return blockProperties(editor, map.get("block", ref.id)!);
@@ -225,16 +224,6 @@ function merged(...parts: Properties[]): Properties {
     fields: parts.flatMap((p) => p.fields),
     check: (v) => parts.reduce<string | null>((error, p) => error ?? p.check?.(v) ?? null, null),
     apply: (v) => parts.forEach((p) => p.apply(v)),
-  };
-}
-
-function nameProperty(editor: Editor, obj: { name: string }): Properties {
-  return {
-    fields: [{ label: "Name", type: "text", value: obj.name }],
-    apply: (v) => {
-      const name = v("Name").trim();
-      if (name !== obj.name) editor.setName(obj, name);
-    },
   };
 }
 

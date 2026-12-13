@@ -5,7 +5,7 @@ import { closeContextMenu } from "../src/contextMenu";
 let app: App;
 
 beforeEach(() => {
-  document.body.innerHTML = '<div id="menubar"></div><div id="workspace"></div><div id="status"></div>';
+  document.body.innerHTML = '<div id="menubar"></div><div id="palette"></div><div id="workspace"></div><div id="status"></div>';
   app = new App();
 });
 
@@ -73,6 +73,52 @@ describe("Menu bar", () => {
     expect(menuLabels()).toEqual(["Canvas size…", "Colors…", "Map settings…", "Border…", "Title…", "Scale bar…"]);
     openBarMenu("Edit");
     expect(menuLabels()).toEqual(["Select", "Select all", "Undo", "Redo", "Copy", "Paste", "Preferences…"]);
+  });
+});
+
+describe("Tool palette", () => {
+  const button = (label: string) => document.querySelector<HTMLButtonElement>(`#palette button[aria-label="${label}"]`)!;
+  const active = () => Array.from(document.querySelectorAll("#palette button.active"), (b) => b.getAttribute("aria-label"));
+
+  it("has Select, then a button per tool family in the Draw menu's order, tooltips naming their keys", () => {
+    expect(Array.from(document.querySelectorAll("#palette button"), (b) => b.getAttribute("aria-label"))).toEqual([
+      "Select", "Street", "Street grid", "Square", "Railway", "Waterway", "Waterway grid", "Basin/bay", "Seashore",
+      "Shoreline fringe", "Island/peninsula/hill", "Building", "City block", "District", "Park", "Text", "Landmark",
+    ]);
+    expect([button("Select").title, button("Street").title, button("Building").title, button("Seashore").title])
+      .toEqual(["Select (V)", "Street (S, P, C)", "Building (B)", "Seashore"]);
+    expect(button("Seashore").querySelector(".more")).toBeNull();
+    expect(button("Square").querySelector(".more")).not.toBeNull();
+    expect(active()).toEqual(["Street"]); // the editor's first tool
+  });
+
+  it("chooses a family's variant used last, or its first; on the active family, opens its variants", () => {
+    button("Square").click();
+    expect([app.editor.tool, app.editor.shapeKind]).toEqual(["square", "rectangle"]);
+    expect(active()).toEqual(["Square"]);
+    button("Square").click(); // active: its variants
+    expect(menuLabels()[0]).toBe("Rectangle");
+    Array.from(document.querySelectorAll<HTMLButtonElement>(".context-menu button"))
+      .find((b) => b.querySelector("span")!.textContent === "Polygon")!.click();
+    expect(app.editor.shapeKind).toBe("polygon");
+    button("Select").click();
+    expect(app.editor.tool).toBe("select");
+    button("Square").click();
+    expect([app.editor.tool, app.editor.shapeKind]).toEqual(["square", "polygon"]);
+  });
+
+  it("opens a family's variants by its corner arrow, active or not", () => {
+    button("Building").querySelector<HTMLElement>(".more")!.click();
+    expect(app.editor.tool).toBe("street"); // not chosen
+    expect(menuLabels().slice(-1)).toEqual(["Castle"]);
+  });
+
+  it("is hidden and shown in View > Hide/show", () => {
+    openBarMenu("View");
+    expect(menuLabels("Hide/show")).toContain("Tool palette");
+    Array.from(document.querySelectorAll<HTMLButtonElement>(".context-menu button"))
+      .find((b) => b.querySelector("span")!.textContent === "Tool palette")!.click();
+    expect(document.getElementById("palette")!.hidden).toBe(true);
   });
 });
 

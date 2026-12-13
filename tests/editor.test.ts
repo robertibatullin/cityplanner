@@ -155,20 +155,20 @@ describe("Editor", () => {
   it("sets a street's values from its Properties form, as one undo step", async () => {
     drawStreet();
     const street = () => host.querySelector("g.street polygon")!;
-    let asked = await openProperties(street(), { Name: " Main Street ", "Width (m)": 6, Pedestrian: true });
+    let asked = await openProperties(street(), { "Width (m)": 6, Pedestrian: true });
     expect(asked.title).toBe("Street properties");
-    expect(fieldLabels(asked)).toEqual(["Name", "Width (m)", "Pedestrian", "Boulevard"]);
-    expect(asked.fields[1]).toMatchObject({ value: 20, min: 1, max: 1000 });
-    const values = () => [editor.map.streets[0].name, editor.map.streets[0].width, editor.map.streets[0].type];
-    expect(values()).toEqual(["Main Street", 6, "pedestrian"]);
+    expect(fieldLabels(asked)).toEqual(["Width (m)", "Pedestrian", "Boulevard"]); // no Name: renamed by Rename… only
+    expect(asked.fields[0]).toMatchObject({ value: 20, min: 1, max: 1000 });
+    const values = () => [editor.map.streets[0].width, editor.map.streets[0].type];
+    expect(values()).toEqual([6, "pedestrian"]);
     editor.undo();
-    expect(values()).toEqual(["Street #1", 20, "auto"]);
+    expect(values()).toEqual([20, "auto"]);
     editor.redo();
 
     // In meters on the map's scale: at 2 m per px, 6 px are shown as 12 m, and 10 m are 5 px.
     editor.map.style.metersPerPixel = 2;
     asked = await openProperties(street(), { "Width (m)": 10 });
-    expect(asked.fields[1]).toMatchObject({ value: 12, min: 2, max: 2000 });
+    expect(asked.fields[0]).toMatchObject({ value: 12, min: 2, max: 2000 });
     expect(editor.map.streets[0].width).toBe(5);
   });
 
@@ -1079,8 +1079,8 @@ describe("Park and district", () => {
     drawSquare([100, 100]); // its label on the canvas
     editor.finishDrawing();
     const asked = await openProperties(host.querySelector("polygon.district")!, { Color: DISTRICT_COLORS[1].name });
-    expect(fieldLabels(asked)).toEqual(["Name", "Color"]);
-    expect(asked.fields[1].options).toEqual(DISTRICT_COLORS.map((c) => c.name));
+    expect(fieldLabels(asked)).toEqual(["Color"]);
+    expect(asked.fields[0].options).toEqual(DISTRICT_COLORS.map((c) => c.name));
     expect(editor.map.districts[0].color).toBe(1);
     expect(host.querySelector("polygon.district")!.getAttribute("fill"))
       .toBe(DISTRICT_COLORS[1].fill);
@@ -1772,12 +1772,12 @@ describe("Building and square", () => {
     editor.boxClick(100, 60);
     const building = () => host.querySelector("polygon.building")!;
     const asked = await openProperties(building(), { "Landmark icon": "Church" });
-    expect(fieldLabels(asked)).toEqual(["Name", "Landmark icon"]);
-    expect(asked.fields[1]).toMatchObject({ value: "None", options: ["None", "Monument", "Church", "Museum", "Theatre",
+    expect(fieldLabels(asked)).toEqual(["Landmark icon"]);
+    expect(asked.fields[0]).toMatchObject({ value: "None", options: ["None", "Monument", "Church", "Museum", "Theatre",
       "Government", "Factory", "Science"] });
     expect(editor.map.buildings[0]).toMatchObject({ icon: "Church", labelDy: 20 });
     expect(host.querySelector('g.buildings path[data-building="1"]')).not.toBeNull();
-    expect((await openProperties(building(), { "Landmark icon": "None" })).fields[1].value).toBe("Church");
+    expect((await openProperties(building(), { "Landmark icon": "None" })).fields[0].value).toBe("Church");
     expect(editor.map.buildings[0].icon).toBeNull();
   });
 
@@ -1791,10 +1791,10 @@ describe("Building and square", () => {
       .toEqual(["Properties…", "Rename…", "Label", "Automatic", "Always shown", "Hidden", "Delete square"]);
     closeContextMenu();
     const asked = await openProperties(square(), { Pedestrian: true });
-    expect(fieldLabels(asked)).toEqual(["Name", "Pedestrian", "Lawn"]);
+    expect(fieldLabels(asked)).toEqual(["Pedestrian", "Lawn"]);
     expect(editor.map.squares[0].type).toBe("pedestrian");
     expect(square().getAttribute("fill")).toBe(editor.map.style.pedestrianFill);
-    expect((await openProperties(square(), { Pedestrian: false })).fields[1].value).toBe(true);
+    expect((await openProperties(square(), { Pedestrian: false })).fields[0].value).toBe(true);
     expect(editor.map.squares[0].type).toBe("auto");
   });
 
@@ -1940,7 +1940,7 @@ describe("Castle", () => {
     const castle = () => host.querySelector('g.castles polygon[data-castle="1"]')!;
     const protrusion = "Tower protrusion (% of tower width)";
     const asked = await openProperties(castle(), { [protrusion]: 50 });
-    expect(fieldLabels(asked)).toEqual(["Name", protrusion]);
+    expect(fieldLabels(asked)).toEqual([protrusion]);
     expect(editor.map.castles[0].protrusion).toBe(50);
     await openProperties(castle(), { [protrusion]: 100 });
     expect(editor.map.castles[0].protrusion).toBe(50);
@@ -2003,9 +2003,9 @@ describe("Lawn", () => {
     editor.boxClick(300, 100);
     editor.tool = "select";
     const small = await openProperties(host.querySelector('polygon.square[data-square="1"]')!);
-    expect(small.fields[2]).toMatchObject({ label: "Lawn", disabled: true });
+    expect(small.fields[1]).toMatchObject({ label: "Lawn", disabled: true });
     const large = await openProperties(host.querySelector('polygon.square[data-square="2"]')!, { Lawn: true });
-    expect(large.fields[2].disabled).toBe(false);
+    expect(large.fields[1].disabled).toBe(false);
     expect(editor.map.squares[1].lawn).toBe(true);
     const lawn = host.querySelector(`g.fills polygon[data-square="2"][fill="${DEFAULT_STYLE.parkFill}"]`);
     expect(lawn!.getAttribute("points")).toBe("220,20 280,20 280,80 220,80");
@@ -2619,7 +2619,7 @@ describe("Pedestrian street", () => {
     expect(editor.map.streets[0].type).toBe("pedestrian");
     expect(host.querySelector("g.street polygon")!.getAttribute("fill"))
       .toBe(editor.map.style.pedestrianFill);
-    expect((await openProperties(host.querySelector("g.street polygon")!)).fields[2])
+    expect((await openProperties(host.querySelector("g.street polygon")!)).fields[1])
       .toMatchObject({ label: "Pedestrian", value: true });
   });
 
@@ -2640,7 +2640,7 @@ describe("Pedestrian street", () => {
     expect([s.width, s.type]).toEqual([3, "auto"]);
     // The form asks no width narrower than 1 m: at 0.1 m per px, 10 px.
     editor.map.style.metersPerPixel = 0.1;
-    expect((await openProperties(street())).fields[1].min).toBe(1);
+    expect((await openProperties(street())).fields[0].min).toBe(1);
     editor.map.style.metersPerPixel = 1;
     // Waterways take any width.
     const w = editor.map.addWaterway([[0, 500], [200, 500]]);
@@ -2698,8 +2698,8 @@ describe("Water", () => {
     // From 1 map px, not a street's least: at 0.1 m per px, 0.1 m.
     editor.map.style.metersPerPixel = 0.1;
     const asked = await openProperties(waterway);
-    expect(fieldLabels(asked)).toEqual(["Name", "Width (m)"]);
-    expect(asked.fields[1].min).toBe(0.1);
+    expect(fieldLabels(asked)).toEqual(["Width (m)"]);
+    expect(asked.fields[0].min).toBe(0.1);
   });
 
   it("offers a braided grid its numbers of streets and turns, widest width and winding", async () => {
@@ -2912,7 +2912,7 @@ describe("Shoreline fringes", () => {
     closeContextMenu();
     const asked = await openProperties(host.querySelector("g.fringe path.hit")!, { "Width (m)": 35 });
     expect(asked.title).toBe("Quay properties");
-    expect(fieldLabels(asked)).toEqual(["Name", "Width (m)", "Boulevard"]);
+    expect(fieldLabels(asked)).toEqual(["Width (m)", "Boulevard"]);
     expect(editor.map.fringes[0].width).toBe(35);
     expect(editor.canCopy).toBe(false);
     editor.deleteSelected();

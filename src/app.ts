@@ -4,6 +4,7 @@ import { type MenuItem, showContextMenu } from "./contextMenu";
 import { askValue, type FormField, showChoice, showForm, showMessage } from "./dialogs";
 import { Editor, MAX_STATION_RAILWAYS, type Tool } from "./editor";
 import { canChooseSaveTarget, chooseSaveTarget, downloadFile, openFile, writeFile } from "./files";
+import { TOOL_ICONS } from "./icons";
 import {
   type AnyShape, BASIN_SHAPES, BLOCK_PATTERNS, BUILDING_SHAPES, CASTLE_SHAPES, CASTLE_TOWERS, type CastleTowers, CityMap,
   FRINGE_TYPES, GRID_TYPES, ICONLESS_KINDS, type IconlessKind, isIconless, LANDMARK_KINDS, SHAPE_KINDS, SHAPE_NAMES,
@@ -59,6 +60,8 @@ interface ToolFamily extends ToolChoice {
   group?: string;
   /** Its variants are listed in its group's submenu itself, not in a submenu of their own. */
   inline?: boolean;
+  /** Its button's icon in the tool palette (see TOOL_ICONS). */
+  icon: string;
 }
 
 /** The tool `tool` with the settings: a choice of no variants. */
@@ -99,33 +102,36 @@ const shapeVariants = (tool: Tool, shapes: readonly AnyShape[]) =>
  */
 const TOOL_FAMILIES: ToolFamily[] = [
   {
-    label: "Street", group: "Streets", inline: true,
+    label: "Street", group: "Streets", inline: true, icon: TOOL_ICONS.street,
     variants: [variant("Straight", "street", {}, "S"), variant("Polyline", "polyline", {}, "P"),
       variant("Curved", "curve", {}, "C"), variant("Ring", "ring")],
   },
-  { label: "Street grid", key: "G", group: "Streets", variants: gridVariants(false) },
-  { label: "Square", key: "Q", group: "Streets", variants: shapeVariants("square", SHAPE_KINDS) },
+  { label: "Street grid", key: "G", group: "Streets", variants: gridVariants(false), icon: TOOL_ICONS.streetGrid },
+  { label: "Square", key: "Q", group: "Streets", variants: shapeVariants("square", SHAPE_KINDS), icon: TOOL_ICONS.square },
   {
-    label: "Railway", group: "Railways", inline: true,
+    label: "Railway", group: "Railways", inline: true, icon: TOOL_ICONS.railway,
     variants: [variant("Single railway", "railway", {}, "R"), variant("Railway network", "station")],
   },
   {
-    label: "Waterway", key: "W", group: "Water",
+    label: "Waterway", key: "W", group: "Water", icon: TOOL_ICONS.waterway,
     variants: [variant("Straight", "waterway", { waterwayShape: "street" }),
       variant("Polyline", "waterway", { waterwayShape: "polyline" }),
       variant("Curved", "waterway", { waterwayShape: "curve" }), variant("Ring", "waterway", { waterwayShape: "ring" })],
   },
-  { label: "Waterway grid", group: "Water", variants: gridVariants(true) },
-  { label: "Basin/bay", group: "Water", variants: shapeVariants("basin", BASIN_SHAPES) },
-  { ...variant("Seashore", "sea"), group: "Water" },
+  { label: "Waterway grid", group: "Water", variants: gridVariants(true), icon: TOOL_ICONS.waterwayGrid },
+  { label: "Basin/bay", group: "Water", variants: shapeVariants("basin", BASIN_SHAPES), icon: TOOL_ICONS.basin },
+  { ...variant("Seashore", "sea"), group: "Water", icon: TOOL_ICONS.seashore },
   {
-    label: "Shoreline fringe", key: "F", group: "Water",
+    label: "Shoreline fringe", key: "F", group: "Water", icon: TOOL_ICONS.fringe,
     variants: FRINGE_TYPES.map((type) => variant(capitalized(type), "fringe", { fringeType: type })),
   },
-  { label: "Island/peninsula/hill", group: "Water", variants: shapeVariants("island", BASIN_SHAPES) },
+  {
+    label: "Island/peninsula/hill", group: "Water", variants: shapeVariants("island", BASIN_SHAPES),
+    icon: TOOL_ICONS.island,
+  },
   {
     // The building shapes and castles: one selector, opened by B.
-    label: "Building", key: "B", group: "Buildings",
+    label: "Building", key: "B", group: "Buildings", icon: TOOL_ICONS.building,
     variants: [
       ...shapeVariants("building", BUILDING_SHAPES),
       {
@@ -139,20 +145,44 @@ const TOOL_FAMILIES: ToolFamily[] = [
     ],
   },
   {
-    label: "City block", group: "Buildings",
+    label: "City block", group: "Buildings", icon: TOOL_ICONS.block,
     variants: BLOCK_PATTERNS.map((pattern) => variant(capitalized(pattern), "block", { blockPattern: pattern })),
   },
-  { ...variant("District", "district", {}, "D"), group: "Areas" },
-  { ...variant("Park", "park", {}, "K"), group: "Areas" },
+  { ...variant("District", "district", {}, "D"), group: "Areas", icon: TOOL_ICONS.district },
+  { ...variant("Park", "park", {}, "K"), group: "Areas", icon: TOOL_ICONS.park },
   {
-    label: "Text", key: "T",
+    label: "Text", key: "T", icon: TOOL_ICONS.text,
     variants: ICONLESS_KINDS.map((kind) => variant(LABEL_NAMES[kind], "landmark", { landmarkKind: kind })),
   },
   {
-    label: "Landmark", key: "L",
+    label: "Landmark", key: "L", icon: TOOL_ICONS.landmark,
     variants: [...LANDMARK_KINDS].sort().map((kind) => variant(kind, "landmark", { landmarkKind: kind })),
   },
 ];
+
+/** The Select tool, first in the tool palette (see App.buildPalette); not in the Draw menu. */
+const SELECT_TOOL: ToolFamily = { ...variant("Select", "select", {}, "V"), icon: TOOL_ICONS.select };
+
+/** The choice of no variants that the choice is or holds, active in the editor, if any. */
+function activeVariant(ed: Editor, choice: ToolChoice): ToolChoice | undefined {
+  if (!choice.variants) return choice.active!(ed) ? choice : undefined;
+  for (const v of choice.variants) {
+    const active = activeVariant(ed, v);
+    if (active) return active;
+  }
+  return undefined;
+}
+
+/** The first choice of no variants that the choice is or holds. */
+function firstVariant(choice: ToolChoice): ToolChoice {
+  return choice.variants ? firstVariant(choice.variants[0]) : choice;
+}
+
+/** A tool palette button's tooltip: the family's name and keys, its own or, listed in its group, its variants'. */
+function paletteTooltip(family: ToolFamily): string {
+  const keys = [family.key, ...(family.inline ? family.variants!.map((v) => v.key) : [])].filter((k) => k);
+  return keys.length ? `${family.label} (${keys.join(", ")})` : family.label;
+}
 
 /** The tool choice of the plain key (a letter), if any: a family, or a variant listed in its group. */
 function keyChoice(key: string): ToolChoice | undefined {
@@ -239,6 +269,11 @@ export class App {
   /** The open menu of the menu bar, if any. */
   private barMenu: HTMLElement | null = null;
   private readonly workspace = byId("workspace");
+  /** The tool palette: a button per tool family, Select first (see buildPalette). */
+  private readonly palette = byId("palette");
+  private readonly paletteButtons: [ToolFamily, HTMLButtonElement][] = [];
+  /** The variant of each family last used, chosen by its palette button. */
+  private readonly lastVariant = new Map<ToolFamily, ToolChoice>();
   /** Latest mouse position in the window, where a key opens a menu of a family's variants (see keyChoice). */
   private mouse = { x: 0, y: 0 };
   /** The notice shown in the status line, if any (see notify). */
@@ -329,6 +364,7 @@ export class App {
       });
       menubar.append(button);
     }
+    this.buildPalette();
     document.addEventListener("keydown", (e) => this.onKeyDown(e));
     // Space held pans (see Editor.holdSpace); leaving the window, it is no longer known to be held.
     document.addEventListener("keyup", (e) => {
@@ -416,6 +452,10 @@ export class App {
             },
             shown("Districts", "hide-districts"),
             { label: "Icons", checked: ed.icons, action: () => ed.setIcons(!ed.icons) },
+            {
+              label: "Tool palette", checked: !this.palette.hidden,
+              action: () => { this.palette.hidden = !this.palette.hidden; },
+            },
           ]),
         },
       ];
@@ -467,7 +507,46 @@ export class App {
     };
   }
 
+  /**
+   * The tool palette: Select, then a button per tool family, in the Draw
+   * menu's order, its tooltip its name and keys. A click chooses the family:
+   * its variant used last, or its first; a click on the active family's
+   * button, or on the corner arrow of one with variants, opens a menu of its
+   * variants beside it, as in the Draw menu.
+   */
+  private buildPalette(): void {
+    for (const family of [SELECT_TOOL, ...TOOL_FAMILIES]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.title = paletteTooltip(family);
+      button.setAttribute("aria-label", family.label);
+      button.innerHTML = `<svg viewBox="-10 -10 20 20"><path fill-rule="evenodd" d="${family.icon}"/></svg>`;
+      if (family.variants) {
+        const more = document.createElement("span");
+        more.className = "more";
+        button.append(more);
+      }
+      button.addEventListener("click", (e) => {
+        const ed = this.editor;
+        const onArrow = (e.target as Element).closest(".more") !== null;
+        if (family.variants && (onArrow || isActive(ed, family))) {
+          const rect = button.getBoundingClientRect();
+          showContextMenu(rect.right, rect.top, family.variants.map((v) => this.choiceItem(v)));
+        } else {
+          (this.lastVariant.get(family) ?? firstVariant(family)).choose!(ed);
+        }
+      });
+      this.palette.append(button);
+      this.paletteButtons.push([family, button]);
+    }
+  }
+
   private refresh(): void {
+    for (const [family, button] of this.paletteButtons) {
+      const active = activeVariant(this.editor, family);
+      if (active) this.lastVariant.set(family, active);
+      button.classList.toggle("active", !!active);
+    }
     const name = this.fileName ?? "Untitled";
     document.title = `${this.editor.dirty ? "*" : ""}${name} - ${APP_NAME}`;
     const zoom = `Zoom ${Math.round(this.editor.zoom * 100)}%`;

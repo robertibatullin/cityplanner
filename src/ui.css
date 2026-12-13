@@ -30,8 +30,69 @@ body {
   background: #e6eef8;
 }
 
+.middle {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+/* The tool palette, left of the workspace (see App.buildPalette). */
+.palette {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 2px;
+  overflow-y: auto;
+  background: #f0f0f0;
+  border-right: 1px solid #c8c8c8;
+}
+
+.palette[hidden] {
+  display: none;
+}
+
+.palette button {
+  position: relative;
+  width: 32px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: none;
+  color: #333;
+}
+
+.palette button:hover {
+  background: #e6eef8;
+}
+
+.palette button.active {
+  background: #cfe0f5;
+  border-color: #7aa7d8;
+}
+
+.palette svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  margin: auto;
+  fill: currentColor;
+}
+
+/* The corner arrow of a family with variants: a click on it opens their menu. */
+.palette .more {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 0;
+  height: 0;
+  border-left: 6px solid transparent;
+  border-bottom: 6px solid #555;
+}
+
 .workspace {
   flex: 1;
+  min-width: 0;
   overflow: auto;
   padding: 16px;
   background: #9a9a9a;
