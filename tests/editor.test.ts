@@ -954,8 +954,7 @@ describe("Landmark", () => {
 
 describe("Atlas pages", () => {
   const page = (labels: LabelOverride[]): Page => ({
-    id: 1, name: "A", box: [0, 0, 400, 300], border: null, title: null, scaleBar: null,
-    districts: true, icons: true, labels,
+    id: 1, name: "A", box: [0, 0, 400, 300], border: null, title: null, scaleBar: null, labels,
   });
 
   it("lose the label values of a deleted object; undo brings them back", () => {

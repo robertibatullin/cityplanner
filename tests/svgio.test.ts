@@ -585,7 +585,6 @@ describe("SVG file format", () => {
       {
         id: 1, name: "Old Town", box: [100, 50, 500, 350],
         border: { width: 8 }, title: { ...DEFAULT_TITLE, text: "Old Town" }, scaleBar: { ...DEFAULT_SCALE_BAR },
-        districts: false, icons: true,
         labels: [
           { ref: { kind: "street", id: 1 }, labels: [0.25, 0.75], labelMode: null },
           { ref: { kind: "park", id: 1 }, labelDx: 10, labelDy: -5 },
@@ -593,8 +592,7 @@ describe("SVG file format", () => {
         ],
       },
       {
-        id: 2, name: "Port", box: [0, 0, 600, 400], border: null, title: null, scaleBar: null,
-        districts: true, icons: false, labels: [],
+        id: 2, name: "Port", box: [0, 0, 600, 400], border: null, title: null, scaleBar: null, labels: [],
       },
     ];
     const text = serializeMap(m);
@@ -614,7 +612,7 @@ describe("SVG file format", () => {
     m.addStreet([[0, 200], [300, 200]]);
     m.pages = [{
       id: 1, name: "A", box: [0, 0, 100, 100], border: null, title: null, scaleBar: null,
-      districts: true, icons: true, labels: [{ ref: { kind: "street", id: 9 }, labels: [0.5] }],
+      labels: [{ ref: { kind: "street", id: 9 }, labels: [0.5] }],
     }];
     const text = serializeMap(m);
     expect(parseMap(text).pages[0].labels).toEqual([]);

@@ -453,7 +453,6 @@ export function renderPages(doc: Document, map: CityMap): SVGGElement | null {
     const [x1, y1, x2, y2] = p.box;
     const g = svgEl(doc, "g", {
       class: "page", "data-id": p.id, "data-name": p.name, "data-box": p.box.map(fmt).join(" "),
-      "data-districts": String(p.districts), "data-icons": String(p.icons),
     });
     // Its canvas: its box, of the master's style, with its border.
     const canvas = { width: x2 - x1, height: y2 - y1, style: map.style, border: p.border } as CityMap;

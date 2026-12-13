@@ -1,7 +1,8 @@
 /**
  * Edits of a map that depend on the map alone, not on the editor's view or
  * state: control points, moving points, laying out a grid's streets anew,
- * railway networks, label positions along ways, cropping. No DOM.
+ * railway networks, label positions along ways, cropping, atlas pages'
+ * pictures. No DOM.
  */
 
 import { blockAnchor, blockOutline } from "./blocks";
@@ -13,9 +14,9 @@ import {
 import { gridAnchor, gridStreets } from "./grids";
 import { labelBox, labelFontSize, labelLength, labelSpot } from "./labels";
 import {
-  type Block, type Building, type Castle, type CityMap, type Fringe, type Grid, hasLabel, minStreetWidth,
-  mustBePedestrian, OBJECT_KINDS, type ObjectKind, type ObjectRef, type Park, type Sea, type Shore, type Station,
-  type Street,
+  type Block, type Building, type Castle, type CityMap, type Fringe, type Grid, hasLabel,
+  type LabelMode, type LabelOverride, minStreetWidth, mustBePedestrian, OBJECT_KINDS, type ObjectKind,
+  type ObjectRef, type Page, type Park, type Sea, type Shore, type Station, type Street,
 } from "./model";
 import { fringeLabelLine, fringeShores, shorePoint, type ShoreRun, shoreRuns } from "./shores";
 import { DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING } from "./style";
@@ -343,4 +344,38 @@ export function cropMap(map: CityMap, [x1, y1, x2, y2]: Box): void {
   map.height = y2 - y1;
   for (const sea of map.seas) fitSea(sea, map.width, map.height);
   if (map.openSea) fitSea(map.openSea, map.width, map.height);
+}
+
+/**
+ * An atlas page's picture, as a map of its own (see Page): a copy of the
+ * master cut to the page's box (see cropMap), the page's label values
+ * applied over the master's, and its own border, title and scale bar in
+ * place of the master's. The master is left unchanged. Saved, it is a map
+ * like any, with no pages.
+ */
+export function pageMap(master: CityMap, page: Page): CityMap {
+  const map = master.clone();
+  map.pages = [];
+  type Labelled = { labelMode?: LabelMode; labels?: number[]; labelDx?: number; labelDy?: number };
+  const target = (o: LabelOverride) => map.get(o.ref.kind, o.ref.id) as Labelled | undefined;
+  // Its label modes before cropping, so that the labels the page shows are placed inside it.
+  for (const o of page.labels) {
+    const t = target(o);
+    if (t === undefined || o.labelMode === undefined) continue;
+    if (o.labelMode === null) delete t.labelMode;
+    else t.labelMode = o.labelMode;
+  }
+  cropMap(map, page.box);
+  // Its label positions after, so that they win over the places cropping gives.
+  for (const o of page.labels) {
+    const t = target(o);
+    if (t === undefined) continue;
+    if (o.labels !== undefined) t.labels = [...o.labels];
+    if (o.labelDx !== undefined) t.labelDx = o.labelDx;
+    if (o.labelDy !== undefined) t.labelDy = o.labelDy;
+  }
+  map.border = structuredClone(page.border);
+  map.title = structuredClone(page.title);
+  map.scaleBar = structuredClone(page.scaleBar);
+  return map;
 }

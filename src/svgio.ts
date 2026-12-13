@@ -139,8 +139,6 @@ function parsePage(g: Element): Page {
     name: g.getAttribute("data-name") ?? "",
     box: box as Page["box"],
     ...parseFrame(g),
-    districts: g.getAttribute("data-districts") !== "false",
-    icons: g.getAttribute("data-icons") !== "false",
     labels: Array.from(g.querySelectorAll("g.label-override")).map(parseLabelOverride),
   };
 }

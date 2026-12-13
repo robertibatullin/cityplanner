@@ -667,11 +667,12 @@ export interface LabelOverride {
 
 /**
  * An atlas page: a part of the master map's canvas, with its own border,
- * title and scale bar, districts and icons shown or not, and labels placed
- * on its own. It is never edited as a map: its picture is derived from the
- * master whenever it is drawn, so it always agrees with it. Its scale,
- * colors and font size are the master's. No shape of the master is left
- * out of a page: only what is drawn over the map may be hidden on it.
+ * title and scale bar, and labels placed and shown or hidden on its own. It
+ * is never edited as a map: its picture is derived from the master whenever
+ * it is drawn, so it always agrees with it. Its scale, colors and font size
+ * are the master's, as is whether districts and icons are shown. No shape of
+ * the master is left out of a page: only its labels may be hidden on it.
+ * The whole-canvas page is no Page: it is the map itself.
  */
 export interface Page {
   id: number;
@@ -681,13 +682,6 @@ export interface Page {
   border: Border | null;
   title: Title | null;
   scaleBar: ScaleBar | null;
-  /** Its districts shown, as by View > Hide/show > Districts. */
-  districts: boolean;
-  /**
-   * Its icons shown, as by View > Hide/show > Icons: hidden, landmarks with
-   * an icon are left out, labels and all, and buildings lose their icons.
-   */
-  icons: boolean;
   /** Its own label values, one entry per object at most. */
   labels: LabelOverride[];
 }

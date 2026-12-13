@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
-  controlPoints, cropMap, freeLabelPos, labelsApart, mapPoints, movableRefs, shiftObject, stationRailways,
+  controlPoints, cropMap, freeLabelPos, labelsApart, mapPoints, movableRefs, pageMap, shiftObject,
+  stationRailways,
 } from "../src/edits";
 import { areaCenter, type Point, pointInPolygon } from "../src/geometry";
 import { labelSpot } from "../src/labels";
-import { CityMap, DEFAULT_SCALE_BAR, DEFAULT_TITLE } from "../src/model";
+import { CityMap, DEFAULT_SCALE_BAR, DEFAULT_TITLE, type Page } from "../src/model";
 import { renderMap } from "../src/render";
 
 describe("map edits", () => {
@@ -100,6 +101,55 @@ describe("map edits", () => {
     // Zoomed in 4 times, as the editor draws it (see Editor.viewMap): the street's label fits.
     map.style = { ...map.style, fontSize: map.style.fontSize / 4 };
     expect(labelled(renderMap(document, map, 4), "street", short.id)).toBe(true);
+  });
+
+  it("derive a page: the master cut to its box, with the page's own frame, the master unchanged", () => {
+    const master = new CityMap(1200, 800);
+    master.title = { ...DEFAULT_TITLE, text: "City" };
+    master.addPark([[100, 100], [150, 100], [150, 150]]); // inside the page
+    master.addPark([[900, 600], [950, 600], [950, 650]]); // outside it
+    master.pages = [{
+      id: 1, name: "Centre", box: [0, 0, 600, 400], border: null,
+      title: { ...DEFAULT_TITLE, text: "Centre" }, scaleBar: { ...DEFAULT_SCALE_BAR }, labels: [],
+    }];
+    const page = master.pages[0];
+    const before = master.clone();
+    const map = pageMap(master, page);
+    expect([map.width, map.height]).toEqual([600, 400]);
+    expect(map.parks).toHaveLength(1);
+    expect(map.title?.text).toBe("Centre");
+    expect(map.title).not.toBe(page.title); // a copy: the page is not changed through it
+    expect(map.scaleBar).toEqual(DEFAULT_SCALE_BAR);
+    expect(map.pages).toEqual([]);
+    expect(master).toEqual(before);
+  });
+
+  it("derive a page: its label values win over the master's and over cropping's placement", () => {
+    const master = new CityMap(1200, 800);
+    const cut = master.addStreet([[-200, 100], [400, 100]]); // cut by the page's left edge
+    cut.name = "Long street";
+    const hidden = master.addStreet([[100, 300], [500, 300]]);
+    hidden.name = "Quiet street";
+    hidden.labelMode = "hidden";
+    const park = master.addPark([[200, 200], [300, 200], [300, 260], [200, 260]]);
+    park.name = "Green";
+    park.labelMode = "shown";
+    const page: Page = {
+      id: 1, name: "West", box: [0, 0, 600, 400], border: null, title: null, scaleBar: null,
+      labels: [
+        { ref: { kind: "street", id: cut.id }, labels: [0.4] },
+        { ref: { kind: "street", id: hidden.id }, labelMode: null },
+        { ref: { kind: "park", id: park.id }, labelDx: 10, labelDy: -5, labelMode: "hidden" },
+        { ref: { kind: "street", id: 99 }, labelMode: "hidden" }, // of no object: ignored
+      ],
+    };
+    const map = pageMap(master, page);
+    expect(map.getStreet(cut.id)!.labels).toEqual([0.4]); // not cropping's middle of the part inside
+    expect(map.getStreet(hidden.id)!.labelMode).toBeUndefined();
+    const p = map.get("park", park.id)!;
+    expect([p.labelDx, p.labelDy, p.labelMode]).toEqual([10, -5, "hidden"]);
+    expect(hidden.labelMode).toBe("hidden"); // the master's own unchanged
+    expect(cut.labels).toEqual([0.5]);
   });
 
   it("find the place with most room for a label inside a polygon and a box", () => {
