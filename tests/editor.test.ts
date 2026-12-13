@@ -8,7 +8,8 @@ import { findJunctions, narrowestPart } from "../src/geometry";
 import { askLayers } from "../src/menus";
 import { fringeShores, shoreRuns } from "../src/shores";
 import {
-  CityMap, DEFAULT_TITLE, isWater, LANDMARK_LABEL_RANGE, type ObjectRef, type ShoreEnd, upperStreet, wayName,
+  CityMap, DEFAULT_TITLE, isWater, LANDMARK_LABEL_RANGE, type LabelOverride, type ObjectRef, type Page, type ShoreEnd,
+  upperStreet, wayName,
 } from "../src/model";
 import { DEFAULT_STYLE, DISTRICT_COLORS } from "../src/style";
 import { parseMap, serializeMap } from "../src/svgio";
@@ -188,23 +189,40 @@ describe("Zoom", () => {
   }
   const svgSize = () => ["width", "height"].map((a) => Number(host.querySelector("svg")!.getAttribute(a)));
 
-  it("scales shapes, not labels, icons nor handles; zooms in up to 10 times", () => {
+  it("scales shapes, not labels, icons nor handles; zooms in up to 5 times", () => {
     drawStreet();
     editor.tool = "landmark";
     editor.placeLandmark(100, 100);
     editor.tool = "select";
     editor.select({ kind: "street", id: 1 });
-    editor.zoomBy(1);
-    expect(editor.zoom).toBeCloseTo(1.25);
-    expect(svgSize()).toEqual([1500, 1000]);
+    editor.zoomBy(5);
+    expect(editor.zoom).toBeCloseTo(1.5);
+    expect(svgSize()).toEqual([1800, 1200]);
     const fontSize = Number(host.querySelector("text.label")!.getAttribute("font-size"));
-    expect(fontSize).toBeCloseTo(DEFAULT_STYLE.fontSize / 1.25);
-    expect(host.querySelector("g.landmark")!.getAttribute("transform")).toContain("scale(0.8)");
-    expect(Number(host.querySelector("circle.handle")!.getAttribute("r"))).toBeCloseTo(4);
+    expect(fontSize).toBeCloseTo(DEFAULT_STYLE.fontSize / 1.5);
+    expect(host.querySelector("g.landmark")!.getAttribute("transform")).toContain("scale(0.666");
+    expect(Number(host.querySelector("circle.handle")!.getAttribute("r"))).toBeCloseTo(5 / 1.5);
     const label = host.querySelector('text.label[data-landmark="1"]')!;
-    expect(Number(label.getAttribute("y"))).toBeCloseTo(100 + 20 / 1.25); // the same on screen
+    expect(Number(label.getAttribute("y"))).toBeCloseTo(100 + 20 / 1.5); // the same on screen
     editor.zoomBy(100);
-    expect(editor.zoom).toBe(10);
+    expect(editor.zoom).toBe(5);
+  });
+
+  it("steps by 10 % of the normal size, from the full canvas to the next whole ten", () => {
+    sizeHost(1032, 632); // the 1200x800 canvas fits at 75 %
+    editor.zoomBy(1);
+    expect(editor.zoom).toBeCloseTo(1.1);
+    editor.zoomBy(-1);
+    expect(editor.zoom).toBeCloseTo(1);
+    editor.zoomBy(-3);
+    expect(editor.zoom).toBeCloseTo(0.75); // not below the full canvas
+    editor.zoomBy(1);
+    expect(editor.zoom).toBeCloseTo(0.8);
+    editor.zoomBy(-1);
+    expect(editor.zoom).toBeCloseTo(0.75);
+    editor.zoomBy(10);
+    editor.setMap(new CityMap());
+    expect(editor.zoom).toBe(1); // a new map at the normal size
   });
 
   it("zooms out to the full canvas, hiding shapes smaller than 5 px on screen", () => {
@@ -212,7 +230,7 @@ describe("Zoom", () => {
     drawStreet();
     editor.setStreetWidth(editor.map.streets[0], 8);
     const shown = () => host.querySelectorAll('[data-street="1"]').length;
-    editor.zoomBy(-1);
+    editor.zoomBy(-2);
     expect(editor.zoom).toBeCloseTo(0.8); // 6.4 px wide on screen
     expect(shown()).toBeGreaterThan(0);
     editor.zoomBy(-10);
@@ -242,7 +260,7 @@ describe("Zoom", () => {
     editor.setStreetWidth(editor.map.streets[0], 8); // its label would be 6 px high on screen
     const label = () => host.querySelector("text.label");
     expect(label()).toBeNull();
-    editor.zoomBy(2);
+    editor.zoomBy(4);
     expect(label()).not.toBeNull();
     expect(Number(label()!.getAttribute("y"))).toBeCloseTo(50);
     expect(Number(label()!.getAttribute("font-size")) * editor.zoom).toBeGreaterThanOrEqual(8);
@@ -282,7 +300,7 @@ describe("Zoom", () => {
     scrollHost(0, 0);
     // The mouse at (116, 66) in the workspace: map point (100, 50), past the 16 px padding.
     expect(wheel(-100, 116, 66).defaultPrevented).toBe(true);
-    expect(editor.zoom).toBeCloseTo(1.25);
+    expect(editor.zoom).toBeCloseTo(1.1);
     expect((host.scrollLeft + 116 - 16) / editor.zoom).toBeCloseTo(100);
     expect((host.scrollTop + 66 - 16) / editor.zoom).toBeCloseTo(50);
     wheel(100, 116, 66);
@@ -294,9 +312,9 @@ describe("Zoom", () => {
     wheel(-40, 0, 0);
     expect(editor.zoom).toBe(1);
     wheel(-60, 0, 0);
-    expect(editor.zoom).toBeCloseTo(1.25);
+    expect(editor.zoom).toBeCloseTo(1.1);
     expect(wheel(-100, 0, 0, true).defaultPrevented).toBe(false);
-    expect(editor.zoom).toBeCloseTo(1.25);
+    expect(editor.zoom).toBeCloseTo(1.1);
   });
 
   it("pans by the middle button, or the left while Space is held, a drawing keeping its points", () => {
@@ -934,10 +952,48 @@ describe("Landmark", () => {
   });
 });
 
+describe("Atlas pages", () => {
+  const page = (labels: LabelOverride[]): Page => ({
+    id: 1, name: "A", box: [0, 0, 400, 300], border: null, title: null, scaleBar: null,
+    districts: true, icons: true, labels,
+  });
+
+  it("lose the label values of a deleted object; undo brings them back", () => {
+    drawStreet();
+    const park = editor.map.addPark([[200, 100], [300, 100], [300, 150], [200, 150]]);
+    editor.map.pages = [page([{ ref: { kind: "park", id: park.id }, labelDx: 5 }])];
+    editor.select({ kind: "park", id: park.id });
+    editor.deleteSelected();
+    expect(editor.map.pages[0].labels).toEqual([]);
+    editor.undo();
+    expect(editor.map.pages[0].labels).toHaveLength(1);
+  });
+
+  it("lose a street's label positions when it is split or merged, keeping its label mode", () => {
+    editor.tool = "polyline";
+    for (const [x, y] of [[0, 50], [100, 50], [100, 150]]) editor.curveClick(x, y);
+    editor.finishDrawing();
+    editor.map.pages = [page([{ ref: { kind: "street", id: 1 }, labels: [0.2], labelMode: "hidden" }])];
+    editor.split(editor.map.streets[0]);
+    expect(editor.map.pages[0].labels).toEqual([{ ref: { kind: "street", id: 1 }, labelMode: "hidden" }]);
+    editor.map.pages[0].labels = [{ ref: { kind: "street", id: 1 }, labels: [0.2] }];
+    editor.merge([{ kind: "street", id: 1 }, { kind: "street", id: 2 }]);
+    expect(editor.map.pages[0].labels).toEqual([]);
+  });
+
+  it("are copied with the map, apart from it", () => {
+    editor.map.pages = [page([])];
+    const copy = editor.map.clone();
+    copy.pages[0].name = "B";
+    expect(editor.map.pages[0].name).toBe("A");
+  });
+});
+
 describe("New from visible", () => {
   /** The view showing the canvas from (100, 50) to (500, 350), at 1:1, padded by 16 px. */
   function viewPart(): void {
-    const set = (name: string, value: number) => Object.defineProperty(host, name, { configurable: true, value });
+    const set = (name: string, value: number) =>
+      Object.defineProperty(host, name, { configurable: true, writable: true, value });
     set("clientWidth", 400);
     set("clientHeight", 300);
     set("scrollLeft", 116);

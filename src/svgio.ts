@@ -12,13 +12,15 @@ import {
   GRID_TYPES, GRID_WINDING, innerIndexes, isBoxShape, type Island, ISLAND_TYPES, type IslandType, LANDMARK_KINDS, type Landmark, type LandmarkKind, type Park, type Sea, SHAPE_KINDS,
   type ShapeKind, type ShoreEnd, type Square, type Station, STREET_TYPES, type Street, type StreetType,
   ICONLESS_KINDS, type IconlessKind, DEFAULT_TITLE, type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
-  type LabelMode,
+  type LabelMode, type LabelOverride, OBJECT_KINDS, type ObjectKind, type ObjectRef, type Page,
 } from "./model";
-import { renderMap, styleAttr, SVG_NS } from "./render";
+import { renderMap, renderPages, styleAttr, SVG_NS } from "./render";
 import { DEFAULT_STYLE, DISTRICT_COLORS, type MapStyle } from "./style";
 
 export function serializeMap(map: CityMap): string {
   const svg = renderMap(document, map);
+  const pages = renderPages(document, map);
+  if (pages) svg.append(pages);
   indent(svg, 0);
   const body = new XMLSerializer().serializeToString(svg);
   return `<?xml version="1.0" encoding="UTF-8"?>\n${body}\n`;
@@ -58,6 +60,9 @@ export function parseMap(text: string): CityMap {
   );
   if (openSea && map.openSea) map.openSea.over = parseIds(openSea, "data-over");
   map.style = parseStyle(root);
+  // The pages, read last, are taken out first: their borders, titles and scale bars are not the map's.
+  const pages = Array.from(root.children).find((el) => el.matches("g.pages"));
+  pages?.remove();
   const all = (selector: string) => Array.from(root.querySelectorAll(selector));
   // Streets are kept in the order drawn, which is by id; the file has them in layers.
   map.streets = all("g.street").map(parseStreet).sort((a, b) => a.id - b.id);
@@ -105,13 +110,57 @@ export function parseMap(text: string): CityMap {
     }
   }
   map.blocks = all("polygon.block").map(parseBlock);
-  const border = root.querySelector(".border[data-border]");
-  if (border) map.border = { width: requiredNumber(border, "data-width") };
-  const title = root.querySelector("g.title[data-title]");
-  if (title) map.title = parseTitle(title);
-  const scaleBar = root.querySelector("g.scale-bar[data-scale-bar]");
-  if (scaleBar) map.scaleBar = { length: requiredNumber(scaleBar, "data-length"), ...parsePlacement(scaleBar) };
+  Object.assign(map, parseFrame(root));
+  // Files of older versions have no pages.
+  map.pages = pages ? Array.from(pages.querySelectorAll("g.page")).map(parsePage) : [];
+  map.prunePages();
   return map;
+}
+
+/** The border, title and scale bar of the map or a page, each null if missing. */
+function parseFrame(el: Element): Pick<Page, "border" | "title" | "scaleBar"> {
+  const border = el.querySelector(".border[data-border]");
+  const title = el.querySelector("g.title[data-title]");
+  const scaleBar = el.querySelector("g.scale-bar[data-scale-bar]");
+  return {
+    border: border ? { width: requiredNumber(border, "data-width") } : null,
+    title: title ? parseTitle(title) : null,
+    scaleBar: scaleBar ? { length: requiredNumber(scaleBar, "data-length"), ...parsePlacement(scaleBar) } : null,
+  };
+}
+
+function parsePage(g: Element): Page {
+  const box = (g.getAttribute("data-box") ?? "").split(/\s+/).filter((s) => s !== "").map(Number);
+  if (box.length !== 4 || box.some((v) => !Number.isFinite(v)) || box[2] <= box[0] || box[3] <= box[1]) {
+    malformed("data-box", g.getAttribute("data-box") ?? "");
+  }
+  return {
+    id: requiredNumber(g, "data-id"),
+    name: g.getAttribute("data-name") ?? "",
+    box: box as Page["box"],
+    ...parseFrame(g),
+    districts: g.getAttribute("data-districts") !== "false",
+    icons: g.getAttribute("data-icons") !== "false",
+    labels: Array.from(g.querySelectorAll("g.label-override")).map(parseLabelOverride),
+  };
+}
+
+/** An object ref written as kind:id (see renderPages). */
+function parseRef(raw: string, attr: string): ObjectRef {
+  const [kind, id] = raw.split(":");
+  if (!OBJECT_KINDS.includes(kind as ObjectKind) || !/^\d+$/.test(id ?? "")) malformed(attr, raw);
+  return { kind: kind as ObjectKind, id: Number(id) };
+}
+
+/** A page's label values of an object: only those it sets. */
+function parseLabelOverride(g: Element): LabelOverride {
+  const o: LabelOverride = { ref: parseRef(g.getAttribute("data-ref") ?? "", "data-ref") };
+  if (g.hasAttribute("data-label-pos")) o.labels = parseLabelPositions(g);
+  if (g.hasAttribute("data-label-dx")) o.labelDx = requiredNumber(g, "data-label-dx");
+  if (g.hasAttribute("data-label-dy")) o.labelDy = requiredNumber(g, "data-label-dy");
+  if (g.getAttribute("data-label-mode") === "auto") o.labelMode = null;
+  else if (g.hasAttribute("data-label-mode")) o.labelMode = parseLabelMode(g).labelMode;
+  return o;
 }
 
 /** The placement of the title or scale bar. */

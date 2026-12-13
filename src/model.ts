@@ -653,6 +653,45 @@ export interface ObjectRef {
   id: number;
 }
 
+/** A page's own label values for one object of the master (see Page.labels). */
+export interface LabelOverride {
+  ref: ObjectRef;
+  /** A street's or fringe's label positions on the page (see Street.labels); absent: the master's. */
+  labels?: number[];
+  /** An area's or landmark's label offset on the page (see Park.labelDx); absent: the master's. */
+  labelDx?: number;
+  labelDy?: number;
+  /** Its label mode on the page (see LabelMode), null being automatic; absent: the master's. */
+  labelMode?: LabelMode | null;
+}
+
+/**
+ * An atlas page: a part of the master map's canvas, with its own border,
+ * title and scale bar, districts and icons shown or not, and labels placed
+ * on its own. It is never edited as a map: its picture is derived from the
+ * master whenever it is drawn, so it always agrees with it. Its scale,
+ * colors and font size are the master's. No shape of the master is left
+ * out of a page: only what is drawn over the map may be hidden on it.
+ */
+export interface Page {
+  id: number;
+  name: string;
+  /** Its part of the master's canvas, map px: left, top, right, bottom. */
+  box: [number, number, number, number];
+  border: Border | null;
+  title: Title | null;
+  scaleBar: ScaleBar | null;
+  /** Its districts shown, as by View > Hide/show > Districts. */
+  districts: boolean;
+  /**
+   * Its icons shown, as by View > Hide/show > Icons: hidden, landmarks with
+   * an icon are left out, labels and all, and buildings lose their icons.
+   */
+  icons: boolean;
+  /** Its own label values, one entry per object at most. */
+  labels: LabelOverride[];
+}
+
 /**
  * Id of the street (or square, or water) on top at the junction of a and b,
  * or null for a crossing. Water meets water by a crossing, and passes under a
@@ -871,6 +910,8 @@ export class CityMap {
   border: Border | null = null;
   title: Title | null = null;
   scaleBar: ScaleBar | null = null;
+  /** Its atlas pages (see Page): copied by clone, so undo covers them. */
+  pages: Page[] = [];
 
   constructor(width = DEFAULT_MAP_WIDTH, height = DEFAULT_MAP_HEIGHT, seaBackground = false) {
     this.width = width;
@@ -887,6 +928,28 @@ export class CityMap {
   clone(): CityMap {
     // All its values are plain data: copied whole.
     return Object.assign(new CityMap(this.width, this.height), structuredClone({ ...this }));
+  }
+
+  /**
+   * Drop from all pages what refers to objects no longer on the map, so that
+   * an object given a deleted one's id does not take its place there.
+   */
+  prunePages(): void {
+    const exists = (r: ObjectRef) => this.get(r.kind, r.id) !== undefined;
+    for (const page of this.pages) page.labels = page.labels.filter((o) => exists(o.ref));
+  }
+
+  /**
+   * Drop the pages' label positions of the street or fringe, as its own are
+   * reset (it was split or merged): they no longer apply to its new course.
+   */
+  dropPageLabelPositions(ref: ObjectRef): void {
+    for (const page of this.pages) {
+      for (const o of page.labels) {
+        if (o.ref.kind === ref.kind && o.ref.id === ref.id) delete o.labels;
+      }
+      page.labels = page.labels.filter((o) => Object.keys(o).length > 1); // more than its ref
+    }
   }
 
   /** The objects of the kind: its list, `${kind}s` (streets, landmarks, ...). */

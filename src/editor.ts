@@ -225,9 +225,9 @@ const GRID_SNAP = 8;
 /** Rotate in 15° steps (Edit > Preferences): the step, radians. */
 const ROTATE_STEP = Math.PI / 12;
 /** Most the view zooms in: times the normal size. */
-export const MAX_ZOOM = 10;
-/** Each zoom in or out step scales the view by this. */
-export const ZOOM_STEP = 1.25;
+export const MAX_ZOOM = 5;
+/** Each zoom in or out step adds or takes this to the zoom: 10 % of the normal size. */
+export const ZOOM_STEP = 0.1;
 /**
  * Wheel travel of one zoom step, in px of WheelEvent.deltaY: a notch of a
  * mouse wheel (100 px in Chrome and Edge; 3 lines in Firefox, see wheelPixels).
@@ -468,6 +468,7 @@ export class Editor {
     this.redraw();
   }
 
+  /** Edit `map` from now on (File > New, Open), shown at the normal size from its top left corner. */
   setMap(map: CityMap): void {
     this.endNameEdit?.(false);
     this.map = map;
@@ -477,7 +478,10 @@ export class Editor {
     this.measurement = null;
     this.undoStack = [];
     this.redoStack = [];
+    this.zoom = 1;
     this.redraw();
+    this.host.scrollLeft = 0;
+    this.host.scrollTop = 0;
   }
 
   /** Draw the map anew, with the editor's marks over it (see redrawMarks): after it changed, or the view did. */
@@ -548,10 +552,14 @@ export class Editor {
    * Zoom in or out by `steps` steps of ZOOM_STEP, keeping in place the map
    * point at the window point `at` (the mouse), or else the middle of the
    * view: in up to MAX_ZOOM, out down to the full canvas or the normal size,
-   * whichever is smaller.
+   * whichever is smaller. The steps go through whole multiples of ZOOM_STEP:
+   * from a zoom between two (the full canvas), the first step goes to the
+   * next one in its direction.
    */
   zoomBy(steps: number, at?: Point): void {
-    this.setZoom(this.zoom * ZOOM_STEP ** steps, at);
+    const level = this.zoom / ZOOM_STEP;
+    const from = steps > 0 ? Math.floor(level + 1e-6) : Math.ceil(level - 1e-6);
+    this.setZoom(Math.round(from + steps) * ZOOM_STEP, at);
   }
 
   private setZoom(zoom: number, at?: Point): void {
@@ -2752,6 +2760,7 @@ export class Editor {
       }
     }
     (kept as Street | Fringe).labels = [0.5];
+    this.map.dropPageLabelPositions({ kind: refs[0].kind, id: kept.id });
     const gone = new Set(others.map((o) => o.id));
     for (const w of [...this.map.roads(), ...this.map.fringes]) {
       if (w === kept || !w.over.some((id) => gone.has(id))) continue;
@@ -2784,6 +2793,7 @@ export class Editor {
       Object.assign(p, pieces[i], { labels: [0.5], over: s.over.slice() });
       delete p.closed; // the pieces of a closed line are open
     });
+    this.map.dropPageLabelPositions({ kind: "street", id: s.id });
     const ids = parts.map((p) => p.id);
     for (const w of [...this.map.roads(), ...this.map.fringes]) {
       if (w.over.includes(s.id)) w.over = [...new Set([...w.over, ...ids])];
@@ -3212,6 +3222,7 @@ export class Editor {
    */
   private changed(): void {
     this.dirty = true;
+    this.map.prunePages();
     this.selectionBox = null; // it marks a part of the canvas, not the objects moved
     if (this.drag?.last) {
       this.stale = true;

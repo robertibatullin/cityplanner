@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { fringeCourse, fringeShores, shoreRuns } from "../src/shores";
-import { BLOCK_OFFSET, CASTLE_PROTRUSION, CityMap, type FringeType, isWater, setUpperStreet, type ShoreEnd } from "../src/model";
+import {
+  BLOCK_OFFSET, CASTLE_PROTRUSION, CityMap, DEFAULT_SCALE_BAR, DEFAULT_TITLE, type FringeType, isWater, setUpperStreet, type ShoreEnd,
+} from "../src/model";
 import { SVG_NS } from "../src/render";
 import { DEFAULT_STYLE } from "../src/style";
 import { parseMap, serializeMap } from "../src/svgio";
@@ -571,6 +573,53 @@ describe("SVG file format", () => {
     expect(lines.map((t) => Number(t.getAttribute("font-size")))).toEqual([40, 30]); // the subtitle smaller
     expect(Number(lines[1].getAttribute("y"))).toBeGreaterThan(Number(lines[0].getAttribute("y")));
     expect(doc.querySelector("g.title rect")).toBeNull(); // not enclosed
+  });
+
+  it("round-trips atlas pages, in a group not displayed, apart from the map's own frame", () => {
+    const m = new CityMap();
+    m.addStreet([[0, 200], [300, 200]]);
+    m.addPark([[200, 100], [300, 100], [300, 150], [200, 150]]);
+    m.addLandmark("Museum", 150, 100);
+    expect(serializeMap(m)).not.toContain("pages"); // none: nothing written
+    m.pages = [
+      {
+        id: 1, name: "Old Town", box: [100, 50, 500, 350],
+        border: { width: 8 }, title: { ...DEFAULT_TITLE, text: "Old Town" }, scaleBar: { ...DEFAULT_SCALE_BAR },
+        districts: false, icons: true,
+        labels: [
+          { ref: { kind: "street", id: 1 }, labels: [0.25, 0.75], labelMode: null },
+          { ref: { kind: "park", id: 1 }, labelDx: 10, labelDy: -5 },
+          { ref: { kind: "landmark", id: 1 }, labelMode: "hidden" },
+        ],
+      },
+      {
+        id: 2, name: "Port", box: [0, 0, 600, 400], border: null, title: null, scaleBar: null,
+        districts: true, icons: false, labels: [],
+      },
+    ];
+    const text = serializeMap(m);
+    const loaded = parseMap(text);
+    expect(loaded.pages).toEqual(m.pages);
+    // The map has no frame of its own: a page's is not taken for it.
+    expect(loaded).toMatchObject({ border: null, title: null, scaleBar: null });
+    const doc = new DOMParser().parseFromString(text, "image/svg+xml");
+    const pages = doc.documentElement.lastElementChild!;
+    expect([pages.getAttribute("class"), pages.getAttribute("display")]).toEqual(["pages", "none"]);
+    // The page's frame is drawn on a canvas of its box's size.
+    expect(pages.querySelector("path.border")!.getAttribute("d")).toContain("H399V299");
+  });
+
+  it("refuses a page of a malformed box or ref, and drops label values of objects not on the map", () => {
+    const m = new CityMap();
+    m.addStreet([[0, 200], [300, 200]]);
+    m.pages = [{
+      id: 1, name: "A", box: [0, 0, 100, 100], border: null, title: null, scaleBar: null,
+      districts: true, icons: true, labels: [{ ref: { kind: "street", id: 9 }, labels: [0.5] }],
+    }];
+    const text = serializeMap(m);
+    expect(parseMap(text).pages[0].labels).toEqual([]);
+    expect(() => parseMap(text.replace('data-box="0 0 100 100"', 'data-box="0 0 -5 100"'))).toThrow(/data-box/);
+    expect(() => parseMap(text.replace('data-ref="street:9"', 'data-ref="tower:9"'))).toThrow(/data-ref/);
   });
 
   it("round-trips buildings and squares", () => {

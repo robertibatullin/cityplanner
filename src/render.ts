@@ -441,6 +441,40 @@ function drawMap(
 }
 
 /**
+ * The map's atlas pages, for the file: a group not displayed (the file stays
+ * a picture of the master map in any viewer), a group per page holding its
+ * border, title and scale bar drawn as a map's of its box's size, and one
+ * empty group per object whose label values it sets. Null if it has none.
+ */
+export function renderPages(doc: Document, map: CityMap): SVGGElement | null {
+  if (map.pages.length === 0) return null;
+  const pages = svgEl(doc, "g", { class: "pages", display: "none" });
+  for (const p of map.pages) {
+    const [x1, y1, x2, y2] = p.box;
+    const g = svgEl(doc, "g", {
+      class: "page", "data-id": p.id, "data-name": p.name, "data-box": p.box.map(fmt).join(" "),
+      "data-districts": String(p.districts), "data-icons": String(p.icons),
+    });
+    // Its canvas: its box, of the master's style, with its border.
+    const canvas = { width: x2 - x1, height: y2 - y1, style: map.style, border: p.border } as CityMap;
+    if (p.border) g.append(renderBorder(doc, canvas, p.border));
+    if (p.title) g.append(renderTitle(doc, canvas, p.title));
+    if (p.scaleBar) g.append(renderScaleBar(doc, canvas, p.scaleBar));
+    for (const o of p.labels) {
+      g.append(svgEl(doc, "g", {
+        class: "label-override", "data-ref": `${o.ref.kind}:${o.ref.id}`,
+        ...(o.labels ? { "data-label-pos": o.labels.map(fmt).join(" ") } : {}),
+        ...(o.labelDx !== undefined ? { "data-label-dx": o.labelDx } : {}),
+        ...(o.labelDy !== undefined ? { "data-label-dy": o.labelDy } : {}),
+        ...(o.labelMode !== undefined ? { "data-label-mode": o.labelMode ?? "auto" } : {}),
+      }));
+    }
+    pages.append(g);
+  }
+  return pages;
+}
+
+/**
  * The border: a white band along the canvas edges, inside them, outlined on
  * both sides; the outer line inside the canvas too.
  */
