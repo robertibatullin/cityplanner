@@ -1,6 +1,6 @@
 {
   "name": "cityplanner",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "WYSIWYG editor for urban maps stored as SVG",
   "type": "module",
@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "bench": "vitest run --config vitest.bench.config.ts --reporter=verbose"
   },
   "devDependencies": {
     "jsdom": "^31.0.1",
