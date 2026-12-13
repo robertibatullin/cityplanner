@@ -1,6 +1,7 @@
 /** The drawing area: shows the map and handles mouse interaction with it. */
 
 import { type MenuItem, showContextMenu } from "./contextMenu";
+import { type FormCheck, type FormField } from "./dialogs";
 import {
   alignInnerCorners, areaCenter, bastionOutline, boundingBox, type Box, boxesOverlap, castleParts, closedCurvePoints,
   closeLine,
@@ -367,7 +368,15 @@ export class Editor {
    * the text entered, or null if cancelled. Set by the application.
    */
   ask: (label: string, value: string, number?: boolean) => Promise<string | null> = async () => null;
-  /** Shows a message: why something was refused. Set by the application. */
+  /**
+   * Asks the values of a form (see dialogs.showForm): resolves to them, or
+   * null if cancelled. Set by the application.
+   */
+  askForm: (title: string, fields: FormField[], check?: FormCheck) => Promise<string[] | null> = async () => null;
+  /**
+   * Tells something, such as why something was refused, without stopping
+   * the work (the application shows it as a notice). Set by the application.
+   */
   tell: (message: string) => void = () => {};
   /** The measurement shown, if any. */
   measurement: Measurement | null = null;
@@ -416,6 +425,8 @@ export class Editor {
   /** The map as it was before each change: older first. */
   private undoStack: CityMap[] = [];
   private redoStack: CityMap[] = [];
+  /** Within asOneStep: open, the map not yet saved for undo; saved, it is. */
+  private oneStep: "open" | "saved" | null = null;
 
   constructor(host: HTMLElement) {
     this.host = host;
@@ -1757,6 +1768,14 @@ export class Editor {
     }
     if (e.button !== 0) return;
     const target = e.target instanceof Element ? e.target : null;
+    // A double click on a label renames its object.
+    const named = e.detail >= 2 && !e.ctrlKey && !handle && target?.closest("text.label")
+      ? this.objectAt(target) : undefined;
+    if (named && this.hasName(named)) {
+      e.preventDefault(); // the name editor keeps focus
+      this.editName(named, [e.clientX, e.clientY]);
+      return;
+    }
     if (handle) {
       const along = e.ctrlKey
         ? this.moveAlong(handle.ref, handle.index) ?? this.moveSquare(handle.ref, handle.index)
@@ -1777,19 +1796,14 @@ export class Editor {
       this.toggleInSelection(pick);
     } else if (obj && label && this.isIconless(obj)) {
       // A landmark with no icon is only its label: dragged, it moves whole, as by its icon.
-      this.startDrag(e, this.snappedMove(obj, 0), () => this.editName(obj));
+      this.startDrag(e, this.snappedMove(obj, 0), () => this.select(obj));
     } else if (obj && label) {
-      // Of a ring's 2 labels, the one clicked is edited.
-      const rect = label.getBoundingClientRect();
-      const at: Point = [rect.left + rect.width / 2, rect.top + rect.height / 2];
+      // A click on a label selects its object (a district is clicked by its label only); a drag moves it.
       const index = Number(label.getAttribute("data-label") ?? 0); // of a street's labels
-      // A district is clicked by its label only: the first click selects it, the next edits its name.
-      const click = obj.kind === "district" && !(sel?.kind === "district" && sel.id === obj.id)
-        ? () => this.select(obj) : () => this.editName(obj, at);
       this.startDrag(e, (_, to) => {
         this.moveLabel(obj, ...to, index);
         return true;
-      }, click);
+      }, () => this.select(obj));
     } else if (junction) {
       this.select({ kind: "junction", ids: junction.ways.map((w) => w.id) });
     } else if (obj) {
@@ -2221,23 +2235,25 @@ export class Editor {
   }
 
   /**
-   * Select the object's label and open a text box to edit the name: at window
-   * point `at` if given (the label clicked, or where a nameless object, with
-   * no label, was right-clicked), otherwise over its label. An empty name
-   * makes the object nameless; a landmark with no icon, which is only its
-   * label, is deleted.
+   * Select the object's label and open a text box to edit the name (see
+   * hasName): over its label on screen nearest window point `at` (of a
+   * street's labels, or a ring's 2, the one double-clicked), or at `at` if it
+   * has none on screen (nameless, hidden or left out). An empty name makes
+   * the object nameless; a landmark with no icon, which is only its label,
+   * is deleted.
    */
-  editName(ref: ObjectRef, at?: Point): void {
+  editName(ref: ObjectRef, at: Point = [0, 0]): void {
     this.endNameEdit?.(true);
     const obj = this.map.get(ref.kind, ref.id);
-    if (!obj || !("name" in obj)) return; // a grid is nameless
+    if (!obj || !("name" in obj) || !this.hasName(ref)) return;
     this.select({ kind: "label", of: ref.kind, id: ref.id });
-    const label = this.svg.querySelector(`text.label[data-${ref.kind}="${ref.id}"]`);
-    let [x, y] = at ?? [0, 0];
-    if (!at && label) {
+    const centres = Array.from(this.svg.querySelectorAll(`text.label[data-${ref.kind}="${ref.id}"]`), (label): Point => {
       const rect = label.getBoundingClientRect();
-      [x, y] = [rect.left + rect.width / 2, rect.top + rect.height / 2];
-    }
+      return [rect.left + rect.width / 2, rect.top + rect.height / 2];
+    });
+    const distance = (p: Point) => Math.hypot(p[0] - at[0], p[1] - at[1]);
+    const [x, y] = centres.reduce<Point | null>((best, p) => (best && distance(best) <= distance(p) ? best : p), null)
+      ?? at;
     const input = document.createElement("input");
     input.className = "name-editor";
     input.value = obj.name;
@@ -2358,10 +2374,15 @@ export class Editor {
     this.changed();
   }
 
-  /** Hide the object's labels, or show them whatever decluttering would leave out: one undo step. */
-  setLabelMode(obj: { labelMode?: LabelMode }, mode: LabelMode): void {
+  /**
+   * Hide the object's labels, or show them whatever decluttering would leave
+   * out, or (undefined) show them as decluttering decides: one undo step.
+   */
+  setLabelMode(obj: { labelMode?: LabelMode }, mode: LabelMode | undefined): void {
+    if (obj.labelMode === mode) return;
     this.saveUndo();
-    obj.labelMode = mode;
+    if (mode) obj.labelMode = mode;
+    else delete obj.labelMode;
     if (this.selection?.kind === "label") this.selection = { kind: this.selection.of, id: this.selection.id };
     this.changed();
   }
@@ -2394,10 +2415,14 @@ export class Editor {
     this.changed();
   }
 
-  /** The indexes (data-label) of the object's labels on screen: not hidden, not left out by decluttering. */
-  labelsOnScreen(ref: ObjectRef): Set<string> {
-    return new Set(Array.from(this.svg.querySelectorAll(`text.label[data-${ref.kind}="${ref.id}"]`),
-      (text) => text.getAttribute("data-label") ?? "0"));
+  /**
+   * The object has a name to edit (see editName): not a grid, a city block, a
+   * railway or a thicket, which are nameless.
+   */
+  hasName(ref: ObjectRef): boolean {
+    const obj = this.map.get(ref.kind, ref.id);
+    return !!obj && "name" in obj && ref.kind !== "block"
+      && !("type" in obj && (obj.type === "railway" || obj.type === "thicket"));
   }
 
   /** The object is a landmark with no icon: only its label (see ICONLESS_KINDS). */
@@ -3146,8 +3171,23 @@ export class Editor {
     this.restore(this.redoStack, this.undoStack);
   }
 
-  /** Remember the map as it is now; call before changing it. */
+  /**
+   * Make the changes `change` makes one undo step, however many each makes
+   * (see saveUndo): the values of a Properties form.
+   */
+  asOneStep(change: () => void): void {
+    this.oneStep = "open";
+    try {
+      change();
+    } finally {
+      this.oneStep = null;
+    }
+  }
+
+  /** Remember the map as it is now; call before changing it. Within asOneStep, only the first time. */
   private saveUndo(): void {
+    if (this.oneStep === "saved") return;
+    if (this.oneStep === "open") this.oneStep = "saved";
     this.undoStack.push(this.map.clone());
     if (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift();
     this.redoStack = [];

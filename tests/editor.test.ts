@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeContextMenu } from "../src/contextMenu";
+import { type FormField } from "../src/dialogs";
 import {
   CLASH_MESSAGES, Editor, ISLAND_QUAY_MESSAGE, LABEL_OVERLAP_MESSAGE, PASTE_OFFSET, SLOT_MESSAGES, SURFACE_MESSAGES,
 } from "../src/editor";
@@ -45,6 +46,45 @@ function menuButtons(): HTMLButtonElement[] {
   return Array.from(document.querySelectorAll<HTMLButtonElement>(".context-menu button"));
 }
 
+/** Click the item of the open menu (or of its submenus) of the label. */
+function clickItem(label: string): void {
+  menuButtons().find((b) => b.textContent === label)!.click();
+}
+
+/** What the Properties form asked (see openProperties), and the error its check gave, if any. */
+interface Asked {
+  title: string;
+  fields: FormField[];
+  error: string | null;
+}
+
+/**
+ * Open the Properties form of the object right-clicked by the element, and
+ * answer it with its values changed as given, by field label. Refused by its
+ * check, the form is taken as cancelled.
+ */
+async function openProperties(el: Element, changes: Record<string, string | number | boolean> = {}): Promise<Asked> {
+  const asked: Asked = { title: "", fields: [], error: null };
+  vi.spyOn(editor, "askForm").mockImplementation(async (title, fields, check) => {
+    const values = fields.map((f) => String(f.label in changes ? changes[f.label] : f.value));
+    Object.assign(asked, { title, fields, error: check?.(values) ?? null });
+    return asked.error ? null : values;
+  });
+  rightClick(el);
+  clickItem("Properties…");
+  await settle();
+  return asked;
+}
+
+/** The labels of the fields of the form asked. */
+const fieldLabels = (asked: Asked) => asked.fields.map((f) => f.label);
+
+/** A double click on the element: its second press, as the editor takes it (see Editor.onMouseDown). */
+function doubleClick(el: Element): void {
+  el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, detail: 2 }));
+  document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+}
+
 describe("Editor", () => {
   it("draws a street with two clicks", () => {
     editor.streetClick(100, 100);
@@ -83,7 +123,7 @@ describe("Editor", () => {
     expect(menuButtons()).toHaveLength(0);
     rightClick(host.querySelector("g.street polygon")!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Add label", "Hide label", "Set width…", "Pedestrian", "Boulevard",
+      .toEqual(["Properties…", "Rename…", "Label", "Automatic", "Always shown", "Hidden", "Add a label here",
         "Delete street"]);
   });
 
@@ -112,32 +152,23 @@ describe("Editor", () => {
     expect(host.querySelectorAll("text.label")).toHaveLength(1);
   });
 
-  it("changes width from the context menu and rejects bad input", async () => {
+  it("sets a street's values from its Properties form, as one undo step", async () => {
     drawStreet();
-    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
-    const prompt = vi.spyOn(editor, "ask");
-
-    const setWidth = async () => {
-      menuButtons().find((b) => b.textContent === "Set width…")!.click();
-      await settle();
-    };
-    prompt.mockResolvedValue("6");
-    rightClick(host.querySelector("g.street polygon")!);
-    await setWidth();
-    expect(editor.map.streets[0].width).toBe(6);
-
-    prompt.mockResolvedValue("abc");
-    rightClick(host.querySelector("g.street polygon")!);
-    await setWidth();
-    expect(editor.map.streets[0].width).toBe(6);
-    expect(alert).toHaveBeenCalledOnce();
+    const street = () => host.querySelector("g.street polygon")!;
+    let asked = await openProperties(street(), { Name: " Main Street ", "Width (m)": 6, Pedestrian: true });
+    expect(asked.title).toBe("Street properties");
+    expect(fieldLabels(asked)).toEqual(["Name", "Width (m)", "Pedestrian", "Boulevard"]);
+    expect(asked.fields[1]).toMatchObject({ value: 20, min: 1, max: 1000 });
+    const values = () => [editor.map.streets[0].name, editor.map.streets[0].width, editor.map.streets[0].type];
+    expect(values()).toEqual(["Main Street", 6, "pedestrian"]);
+    editor.undo();
+    expect(values()).toEqual(["Street #1", 20, "auto"]);
+    editor.redo();
 
     // In meters on the map's scale: at 2 m per px, 6 px are shown as 12 m, and 10 m are 5 px.
     editor.map.style.metersPerPixel = 2;
-    prompt.mockResolvedValue("10");
-    rightClick(host.querySelector("g.street polygon")!);
-    await setWidth();
-    expect(prompt).toHaveBeenLastCalledWith("Width (m)", "12", true);
+    asked = await openProperties(street(), { "Width (m)": 10 });
+    expect(asked.fields[1]).toMatchObject({ value: 12, min: 2, max: 2000 });
     expect(editor.map.streets[0].width).toBe(5);
   });
 
@@ -616,8 +647,11 @@ describe("Street label", () => {
 
   afterEach(() => nameEditor()?.remove());
 
-  it("is selected and edited in place when clicked", () => {
+  it("is selected with its street when clicked, and edited in place when double-clicked", () => {
     clickLabel();
+    expect(editor.selection).toEqual({ kind: "street", id: 1 });
+    expect(nameEditor()).toBeNull();
+    doubleClick(label());
     expect(editor.selection).toEqual({ kind: "label", of: "street", id: 1 });
     expect(label().classList.contains("selected")).toBe(true);
     const input = nameEditor()!;
@@ -630,15 +664,23 @@ describe("Street label", () => {
     expect(label().textContent).toBe("Broadway");
   });
 
+  it("is not edited by a double click on its street, nor on a handle of it", () => {
+    doubleClick(host.querySelector("g.street polygon")!);
+    expect(nameEditor()).toBeNull();
+    expect(editor.selection).toEqual({ kind: "street", id: 1 });
+    doubleClick(host.querySelector("circle.handle")!);
+    expect(nameEditor()).toBeNull();
+  });
+
   it("keeps the name when editing is cancelled", () => {
-    clickLabel();
+    doubleClick(label());
     nameEditor()!.value = "Other";
     key(nameEditor()!, "Escape");
     expect(editor.map.streets[0].name).toBe("Street #1");
   });
 
-  it("makes the street nameless when left empty, and gets a name by Add label", () => {
-    clickLabel();
+  it("makes the street nameless when left empty, and gets a name by Rename", () => {
+    doubleClick(label());
     nameEditor()!.value = "  ";
     nameEditor()!.blur();
     expect(nameEditor()).toBeNull();
@@ -646,21 +688,18 @@ describe("Street label", () => {
     expect(host.querySelector("text.label")).toBeNull();
 
     rightClick(host.querySelector("g.street polygon")!);
-    const add = menuButtons().find((b) => b.textContent === "Add label")!;
-    expect(menuButtons()[0]).toBe(add);
-    add.click();
+    // Nameless, it has no Label submenu.
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Properties…", "Rename…", "Delete street"]);
+    clickItem("Rename…");
     nameEditor()!.value = "Elm";
     key(nameEditor()!, "Enter");
     expect(editor.map.streets[0].name).toBe("Elm");
     expect(label().textContent).toBe("Elm");
-    rightClick(host.querySelector("g.street polygon")!);
-    // Named, it offers Add label for another label of its name, not the name editor.
-    expect(menuButtons()[0].textContent).toBe("Add label");
   });
 
   it("is not edited in the street tool", () => {
     editor.tool = "street";
-    clickLabel();
+    doubleClick(label());
     expect(nameEditor()).toBeNull();
   });
 
@@ -870,9 +909,10 @@ describe("Landmark", () => {
     expect(editor.selection).toEqual({ kind: "label", of: "landmark", id: 1 });
   });
 
-  it("has only Hide label and Delete in its context menu", () => {
+  it("has only Rename, Label and Delete in its context menu", () => {
     rightClick(host.querySelector("g.landmark path")!);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Hide label", "Delete landmark"]);
+    expect(menuButtons().map((b) => b.textContent))
+      .toEqual(["Rename…", "Label", "Automatic", "Always shown", "Hidden", "Delete landmark"]);
   });
 
   it("is hidden with its label while icons are hidden; a text label and a building's label stay", () => {
@@ -1034,14 +1074,13 @@ describe("Park and district", () => {
     expect([label.getAttribute("x"), label.getAttribute("y")]).toEqual(["150", "80"]);
   });
 
-  it("district color is chosen from its context menu", () => {
+  it("district color is chosen in its Properties form", async () => {
     editor.tool = "district";
     drawSquare([100, 100]); // its label on the canvas
     editor.finishDrawing();
-    rightClick(host.querySelector("polygon.district")!);
-    expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Hide label", "Color", ...DISTRICT_COLORS.map((c) => c.name), "Delete district"]);
-    menuButtons()[3].click(); // the second color, after the "Color" submenu title
+    const asked = await openProperties(host.querySelector("polygon.district")!, { Color: DISTRICT_COLORS[1].name });
+    expect(fieldLabels(asked)).toEqual(["Name", "Color"]);
+    expect(asked.fields[1].options).toEqual(DISTRICT_COLORS.map((c) => c.name));
     expect(editor.map.districts[0].color).toBe(1);
     expect(host.querySelector("polygon.district")!.getAttribute("fill"))
       .toBe(DISTRICT_COLORS[1].fill);
@@ -1099,7 +1138,7 @@ describe("Park and district", () => {
     expect(editor.pending).toEqual([[100, 0]]);
   });
 
-  it("is selected by a click on its label, renamed by the next; a press inside it starts a box", () => {
+  it("is selected by a click on its label, renamed by a double click; a press inside it starts a box", () => {
     editor.tool = "district";
     drawSquare([100, 100]); // its label on the canvas
     editor.finishDrawing();
@@ -1117,6 +1156,8 @@ describe("Park and district", () => {
     expect(host.querySelector("polygon.district")!.classList.contains("selected")).toBe(true);
     expect(document.querySelector("input.name-editor")).toBeNull();
     clickLabel();
+    expect(document.querySelector("input.name-editor")).toBeNull(); // a click only selects
+    doubleClick(host.querySelector('text.label[data-district="1"]')!);
     expect(editor.selection).toEqual({ kind: "label", of: "district", id: 1 });
     expect(document.querySelector("input.name-editor")).not.toBeNull();
   });
@@ -1725,37 +1766,35 @@ describe("Building and square", () => {
     expect(host.querySelectorAll("circle.handle")).toHaveLength(7);
   });
 
-  it("a building gets a landmark icon from its context menu, its label moved below", () => {
+  it("a building gets a landmark icon in its Properties form, its label moved below", async () => {
     editor.tool = "building";
     editor.boxClick(0, 0);
     editor.boxClick(100, 60);
-    rightClick(host.querySelector("polygon.building")!);
-    expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Hide label", "Add landmark icon", "Monument", "Church", "Museum", "Theatre", "Government",
-        "Factory", "Science", "Delete building"]);
-    menuButtons()[3].click();
+    const building = () => host.querySelector("polygon.building")!;
+    const asked = await openProperties(building(), { "Landmark icon": "Church" });
+    expect(fieldLabels(asked)).toEqual(["Name", "Landmark icon"]);
+    expect(asked.fields[1]).toMatchObject({ value: "None", options: ["None", "Monument", "Church", "Museum", "Theatre",
+      "Government", "Factory", "Science"] });
     expect(editor.map.buildings[0]).toMatchObject({ icon: "Church", labelDy: 20 });
     expect(host.querySelector('g.buildings path[data-building="1"]')).not.toBeNull();
-    rightClick(host.querySelector("polygon.building")!);
-    expect(menuButtons()[1].textContent).toBe("Landmark icon");
-    menuButtons()[2].click(); // None
+    expect((await openProperties(building(), { "Landmark icon": "None" })).fields[1].value).toBe("Church");
     expect(editor.map.buildings[0].icon).toBeNull();
   });
 
-  it("a square is made pedestrian from its context menu", () => {
+  it("a square is made pedestrian in its Properties form", async () => {
     editor.tool = "square";
     editor.boxClick(0, 0);
     editor.boxClick(100, 60);
-    rightClick(host.querySelector("polygon.square")!);
+    const square = () => host.querySelector("polygon.square")!;
+    rightClick(square());
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Hide label", "Pedestrian", "Lawn", "Delete square"]);
-    menuButtons()[1].click();
+      .toEqual(["Properties…", "Rename…", "Label", "Automatic", "Always shown", "Hidden", "Delete square"]);
+    closeContextMenu();
+    const asked = await openProperties(square(), { Pedestrian: true });
+    expect(fieldLabels(asked)).toEqual(["Name", "Pedestrian", "Lawn"]);
     expect(editor.map.squares[0].type).toBe("pedestrian");
-    expect(host.querySelector("polygon.square")!.getAttribute("fill"))
-      .toBe(editor.map.style.pedestrianFill);
-    rightClick(host.querySelector("polygon.square")!);
-    expect(menuButtons()[1].classList.contains("checked")).toBe(true);
-    menuButtons()[1].click(); // toggled back
+    expect(square().getAttribute("fill")).toBe(editor.map.style.pedestrianFill);
+    expect((await openProperties(square(), { Pedestrian: false })).fields[1].value).toBe(true);
     expect(editor.map.squares[0].type).toBe("auto");
   });
 
@@ -1891,23 +1930,19 @@ describe("Castle", () => {
       .toBe("#000000");
   });
 
-  it("with round towers has their protrusion set from its menu, kept off other castles", async () => {
+  it("with round towers has their protrusion set in its Properties form, kept off other castles", async () => {
     const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     editor.castleTowers = "round";
     drawCastle(100, 100);
     // 21 apart: the facing towers (30 wide, the other's at 25%) 32 apart at 50% protrusion, 27 at 100%.
     drawCastle(241, 100);
     editor.tool = "select";
-    const prompt = vi.spyOn(editor, "ask").mockResolvedValue("50");
-    rightClick(host.querySelector('g.castles polygon[data-castle="1"]')!);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Hide label", "Tower protrusion…", "Delete castle"]);
-    menuButtons()[1].click();
-    await settle();
+    const castle = () => host.querySelector('g.castles polygon[data-castle="1"]')!;
+    const protrusion = "Tower protrusion (% of tower width)";
+    const asked = await openProperties(castle(), { [protrusion]: 50 });
+    expect(fieldLabels(asked)).toEqual(["Name", protrusion]);
     expect(editor.map.castles[0].protrusion).toBe(50);
-    prompt.mockResolvedValue("100");
-    rightClick(host.querySelector('g.castles polygon[data-castle="1"]')!);
-    menuButtons()[1].click();
-    await settle();
+    await openProperties(castle(), { [protrusion]: 100 });
     expect(editor.map.castles[0].protrusion).toBe(50);
     expect(alert).toHaveBeenCalledWith(CLASH_MESSAGES.castle);
   });
@@ -1950,26 +1985,27 @@ describe("Castle", () => {
     expect(editor.moveControlPoint(ref, 12, [200, 30], [190, 30])).toBe(false);
   });
 
-  it("has only Hide label and Delete in its context menu", () => {
+  it("with bastions has no Properties, only its name to edit", () => {
     drawCastle(0, 0);
     editor.tool = "select";
     rightClick(host.querySelector("polygon.castle")!);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Hide label", "Delete castle"]);
+    expect(menuButtons().map((b) => b.textContent))
+      .toEqual(["Rename…", "Label", "Automatic", "Always shown", "Hidden", "Delete castle"]);
   });
 });
 
 describe("Lawn", () => {
-  it("is set from a square's context menu, if the square is large enough", () => {
+  it("is set in a square's Properties form, if the square is large enough", async () => {
     editor.tool = "square";
     editor.boxClick(0, 0);
     editor.boxClick(100, 30); // 30 high: less than 2 street widths
     editor.boxClick(200, 0);
     editor.boxClick(300, 100);
     editor.tool = "select";
-    rightClick(host.querySelector('polygon.square[data-square="1"]')!);
-    expect(menuButtons()[2]).toMatchObject({ textContent: "Lawn", disabled: true });
-    rightClick(host.querySelector('polygon.square[data-square="2"]')!);
-    menuButtons()[2].click();
+    const small = await openProperties(host.querySelector('polygon.square[data-square="1"]')!);
+    expect(small.fields[2]).toMatchObject({ label: "Lawn", disabled: true });
+    const large = await openProperties(host.querySelector('polygon.square[data-square="2"]')!, { Lawn: true });
+    expect(large.fields[2].disabled).toBe(false);
     expect(editor.map.squares[1].lawn).toBe(true);
     const lawn = host.querySelector(`g.fills polygon[data-square="2"][fill="${DEFAULT_STYLE.parkFill}"]`);
     expect(lawn!.getAttribute("points")).toBe("220,20 280,20 280,80 220,80");
@@ -2291,50 +2327,53 @@ describe("Street grid", () => {
     expect(editor.map.grids[0].points[0]).toEqual([0, 0]);
   });
 
-  it("is set up from its menu; Separate leaves its streets as streets", async () => {
-    vi.spyOn(editor, "ask").mockResolvedValue("3");
+  it("is set up in its Properties form, one undo step; Separate leaves its streets as streets", async () => {
     rightClick(streetEl(1));
-    const labels = menuButtons().map((b) => b.textContent);
-    expect(labels).toEqual(["Number of horizontal streets…", "Number of vertical streets…",
-      "Street width…", "Pedestrian", "Randomness…", "Separate", "Delete street grid"]);
-    menuButtons()[0].click();
-    await settle();
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Properties…", "Separate", "Delete street grid"]);
+    closeContextMenu();
+    const asked = await openProperties(streetEl(1), { "Number of horizontal streets": 3, "Street width (m)": 3 });
+    expect(asked.title).toBe("Street grid properties");
+    expect(fieldLabels(asked)).toEqual(["Number of horizontal streets", "Number of vertical streets",
+      "Street width (m)", "Pedestrian", "Randomness"]);
+    expect(asked.fields[0]).toMatchObject({ value: 1, min: 0, max: 50, whole: true });
     expect(editor.map.grids[0].counts).toEqual([3, 1]);
     expect(editor.map.streets).toHaveLength(4);
     expect(streetIds().slice(0, 2)).toEqual([1, 2]);
-
-    rightClick(streetEl(1));
-    menuButtons()[2].click(); // width 3
-    await settle();
     expect(editor.map.streets.every((s) => s.width === 3)).toBe(true);
+    editor.undo();
+    expect(editor.map.grids[0].counts).toEqual([1, 1]);
+    expect(editor.map.streets.map((s) => s.width)).toEqual([20, 20]);
+    editor.redo();
 
     rightClick(streetEl(1));
-    menuButtons().find((b) => b.textContent === "Separate")!.click();
+    clickItem("Separate");
     expect(editor.map.grids).toEqual([]);
     expect(editor.map.streets).toHaveLength(4);
     expect(editor.objectAt(streetEl(1))).toEqual({ kind: "street", id: 1 });
     rightClick(streetEl(1));
-    expect(menuButtons()[0].textContent).toBe("Add label");
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Properties…", "Rename…", "Delete street"]); // nameless
   });
 
   it("makes all its streets pedestrian at once, new ones too, and back", async () => {
     const pedestrian = () => editor.map.streets.map((s) => s.type === "pedestrian");
-    rightClick(streetEl(1));
-    menuButtons().find((b) => b.textContent === "Pedestrian")!.click();
+    await openProperties(streetEl(1), { Pedestrian: true });
     expect(editor.map.grids[0].pedestrian).toBe(true);
     expect(pedestrian()).toEqual([true, true]);
-    vi.spyOn(editor, "ask").mockResolvedValue("3");
-    rightClick(streetEl(1));
-    menuButtons()[0].click(); // 3 horizontal streets: 2 more
-    await settle();
+    await openProperties(streetEl(1), { "Number of horizontal streets": 3 }); // 2 more
     expect(pedestrian()).toEqual([true, true, true, true]);
-    rightClick(streetEl(1));
-    const toggle = menuButtons().find((b) => b.textContent === "Pedestrian")!;
-    expect(toggle.classList.contains("checked")).toBe(true);
-    toggle.click();
+    const asked = await openProperties(streetEl(1), { Pedestrian: false });
+    expect(asked.fields[3].value).toBe(true);
     expect(pedestrian()).toEqual([false, false, false, false]);
     editor.undo();
     expect(pedestrian()).toEqual([true, true, true, true]);
+  });
+
+  it("refuses its streets not pedestrian if narrower than 3 m", async () => {
+    const asked = await openProperties(streetEl(1), { "Street width (m)": 2 });
+    expect(asked.error).toBe("Streets narrower than 3 m are pedestrian.");
+    expect(editor.map.streets[0].width).toBe(20);
+    await openProperties(streetEl(1), { "Street width (m)": 2, Pedestrian: true });
+    expect(editor.map.streets.map((s) => [s.width, s.type])).toEqual([[2, "pedestrian"], [2, "pedestrian"]]);
   });
 
   it("irregular: is set up by block size and dead end fraction", async () => {
@@ -2346,12 +2385,9 @@ describe("Street grid", () => {
     const g = editor.map.grids[1];
     expect(g).toMatchObject({ type: "irregular", counts: [80, 20] });
     expect(g.streets.length).toBeGreaterThan(0);
-    vi.spyOn(editor, "ask").mockResolvedValue("150");
-    rightClick(streetEl(g.streets[0]));
-    expect(menuButtons().map((b) => b.textContent).slice(0, 2))
-      .toEqual(["Block size (m)…", "Dead end fraction…"]);
-    menuButtons()[0].click();
-    await settle();
+    const asked = await openProperties(streetEl(g.streets[0]), { "Block size (m)": 150 });
+    expect(fieldLabels(asked).slice(0, 2)).toEqual(["Block size (m)", "Dead end fraction (%)"]);
+    expect(asked.fields.slice(0, 2).map((f) => f.value)).toEqual([80, 20]);
     expect(g.counts).toEqual([150, 20]);
     expect(g.streets.length).toBeLessThanOrEqual(3);
   });
@@ -2398,9 +2434,7 @@ describe("Ring street", () => {
     expect(before[0]).not.toEqual(before[1]);
 
     editor.tool = "select";
-    const second = host.querySelectorAll("text.label")[1];
-    second.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    doubleClick(host.querySelectorAll("text.label")[1]);
     expect(host.querySelectorAll("text.label.selected")).toHaveLength(2);
     const input = document.querySelector<HTMLInputElement>("input.name-editor")!;
     input.value = "Ring Road";
@@ -2431,7 +2465,7 @@ describe("Ring street", () => {
     editor.tool = "select";
     rightClick(host.querySelector('g.street polygon[data-street="1"]')!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Add label", "Hide label", "Set width…", "Pedestrian", "Boulevard",
+      .toEqual(["Properties…", "Rename…", "Label", "Automatic", "Always shown", "Hidden", "Add a label here",
         "Delete street"]);
   });
 });
@@ -2460,16 +2494,20 @@ describe("Boulevard", () => {
     expect(editor.map.streets[0].boulevard).toBeUndefined();
   });
 
-  it("is offered only to a street wide enough, and taken away when it is narrowed", () => {
+  it("is refused to a street too narrow, as entered, and taken away when it is narrowed", async () => {
     drawStreet();
     const s = editor.map.streets[0];
     editor.setBoulevard(s, true);
     editor.setStreetWidth(s, 15);
     expect(s.boulevard).toBeUndefined();
     expect(stripes(s.id)).toHaveLength(0);
-    rightClick(host.querySelector("g.street polygon")!);
-    const toggle = menuButtons().find((b) => b.textContent === "Boulevard")!;
-    expect(toggle.disabled).toBe(true);
+    const street = host.querySelector("g.street polygon")!;
+    expect((await openProperties(street, { Boulevard: true })).error).toBe("A boulevard is at least 20 m wide.");
+    expect(s.boulevard).toBeUndefined();
+    // Widened in the same form, it may be one.
+    expect((await openProperties(street, { Boulevard: true, "Width (m)": 20 })).error).toBeNull();
+    expect([s.width, s.boulevard]).toEqual([20, true]);
+    editor.setStreetWidth(s, 15);
     editor.setBoulevard(s, true);
     expect(s.boulevard).toBeUndefined();
   });
@@ -2575,19 +2613,17 @@ describe("Copy and paste", () => {
 });
 
 describe("Pedestrian street", () => {
-  it("is toggled from the street's context menu", () => {
+  it("is set in the street's Properties form", async () => {
     drawStreet();
-    rightClick(host.querySelector("g.street polygon")!);
-    menuButtons().find((b) => b.textContent === "Pedestrian")!.click();
+    await openProperties(host.querySelector("g.street polygon")!, { Pedestrian: true });
     expect(editor.map.streets[0].type).toBe("pedestrian");
     expect(host.querySelector("g.street polygon")!.getAttribute("fill"))
       .toBe(editor.map.style.pedestrianFill);
-    rightClick(host.querySelector("g.street polygon")!);
-    expect(menuButtons().find((b) => b.classList.contains("checked"))?.textContent)
-      .toBe("Pedestrian");
+    expect((await openProperties(host.querySelector("g.street polygon")!)).fields[2])
+      .toMatchObject({ label: "Pedestrian", value: true });
   });
 
-  it("is any street narrower than 3 m, its toggle frozen; no street is narrower than 1 m", () => {
+  it("is any street narrower than 3 m, refused open to traffic; no street is narrower than 1 m", async () => {
     const tell = vi.spyOn(editor, "tell").mockImplementation(() => {});
     drawStreet();
     const s = editor.map.streets[0];
@@ -2596,13 +2632,16 @@ describe("Pedestrian street", () => {
     expect(s.width).toBe(1);
     expect(tell).toHaveBeenCalledOnce();
     expect(s.type).toBe("pedestrian");
-    rightClick(host.querySelector("g.street polygon")!);
-    expect(menuButtons().find((b) => b.textContent === "Pedestrian")!.disabled).toBe(true);
-    closeContextMenu();
-    editor.setStreetWidth(s, 3); // wide enough again: still pedestrian, but free to change
+    const street = () => host.querySelector("g.street polygon")!;
+    expect((await openProperties(street(), { Pedestrian: false })).error).toBe("A street narrower than 3 m is pedestrian.");
     expect(s.type).toBe("pedestrian");
-    rightClick(host.querySelector("g.street polygon")!);
-    expect(menuButtons().find((b) => b.textContent === "Pedestrian")!.disabled).toBe(false);
+    // Widened in the same form, it may be open to traffic.
+    await openProperties(street(), { Pedestrian: false, "Width (m)": 3 });
+    expect([s.width, s.type]).toEqual([3, "auto"]);
+    // The form asks no width narrower than 1 m: at 0.1 m per px, 10 px.
+    editor.map.style.metersPerPixel = 0.1;
+    expect((await openProperties(street())).fields[1].min).toBe(1);
+    editor.map.style.metersPerPixel = 1;
     // Waterways take any width.
     const w = editor.map.addWaterway([[0, 500], [200, 500]]);
     editor.setStreetWidth(w, 0.5);
@@ -2630,7 +2669,7 @@ describe("Pedestrian street", () => {
 });
 
 describe("Water", () => {
-  it("draws waterways of all the shapes of streets", () => {
+  it("draws waterways of all the shapes of streets", async () => {
     editor.tool = "waterway";
     editor.waterwayShape = "street";
     editor.streetClick(0, 100);
@@ -2650,24 +2689,33 @@ describe("Water", () => {
       ["water", [], false, "Waterway #1", w], ["water", [1], false, "Waterway #2", w],
       ["water", [], false, "Waterway #3", w], ["water", [], true, "Waterway #4", w],
     ]);
-    rightClick(host.querySelector(`g.water [data-street="2"]`)!);
+    const waterway = host.querySelector(`g.water [data-street="2"]`)!;
+    rightClick(waterway);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Add label", "Hide label", "Set width…", "Close", "Delete waterway"]);
+      .toEqual(["Properties…", "Rename…", "Label", "Automatic", "Always shown", "Hidden", "Add a label here", "Close",
+        "Delete waterway"]);
+    closeContextMenu();
+    // From 1 map px, not a street's least: at 0.1 m per px, 0.1 m.
+    editor.map.style.metersPerPixel = 0.1;
+    const asked = await openProperties(waterway);
+    expect(fieldLabels(asked)).toEqual(["Name", "Width (m)"]);
+    expect(asked.fields[1].min).toBe(0.1);
   });
 
-  it("offers a braided grid its numbers of streets and turns, widest width and winding", () => {
+  it("offers a braided grid its numbers of streets and turns, widest width and winding", async () => {
     editor.tool = "grid";
     editor.gridType = "braided";
     for (const [x, y] of [[100, 100], [500, 100], [500, 400], [100, 400]]) editor.polygonClick(x, y);
     editor.finishDrawing();
     const g = editor.map.grids[0];
     editor.tool = "select";
-    rightClick(host.querySelector(`[data-street="${g.streets[0]}"]`)!);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Number of streets…", "Number of turns…",
-      "Max street width…", "Pedestrian", "Winding…", "Separate", "Delete street grid"]);
+    const asked = await openProperties(host.querySelector(`[data-street="${g.streets[0]}"]`)!, { Winding: 70 });
+    expect(fieldLabels(asked)).toEqual(["Number of streets", "Number of turns", "Max street width (m)", "Pedestrian",
+      "Winding"]);
+    expect(g.winding).toBe(70);
   });
 
-  it("draws a waterway grid of unnamed waterways, with no pedestrian toggle", () => {
+  it("draws a waterway grid of unnamed waterways, with no pedestrian toggle", async () => {
     editor.tool = "grid";
     editor.gridWater = true;
     for (const [x, y] of [[100, 100], [500, 100], [500, 400], [100, 400]]) editor.polygonClick(x, y);
@@ -2680,10 +2728,10 @@ describe("Water", () => {
     // A waterway drawn after it is numbered apart from the grid's.
     expect(editor.map.addWaterway([[0, 0], [50, 50]]).name).toBe("Waterway #1");
     editor.tool = "select";
-    rightClick(host.querySelector(`[data-street="${g.streets[0]}"]`)!);
-    const labels = menuButtons().map((b) => b.textContent);
-    expect(labels).toContain("Waterway width…");
-    expect(labels).not.toContain("Pedestrian");
+    const asked = await openProperties(host.querySelector(`[data-street="${g.streets[0]}"]`)!);
+    expect(asked.title).toBe("Waterway grid properties");
+    expect(fieldLabels(asked)).toContain("Waterway width (m)");
+    expect(fieldLabels(asked)).not.toContain("Pedestrian");
   });
 
   it("draws a curved polygon basin, closed at the first vertex", () => {
@@ -2859,11 +2907,12 @@ describe("Shoreline fringes", () => {
     editor.fringeClick(300, 200);
     editor.tool = "select";
     rightClick(host.querySelector("g.fringe path.hit")!);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Add label", "Hide label", "Set width…", "Boulevard",
-      "Delete quay"]);
-    vi.spyOn(editor, "ask").mockResolvedValue("35");
-    menuButtons()[2].click();
-    await settle();
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Properties…", "Rename…", "Label", "Automatic",
+      "Always shown", "Hidden", "Add a label here", "Delete quay"]);
+    closeContextMenu();
+    const asked = await openProperties(host.querySelector("g.fringe path.hit")!, { "Width (m)": 35 });
+    expect(asked.title).toBe("Quay properties");
+    expect(fieldLabels(asked)).toEqual(["Name", "Width (m)", "Boulevard"]);
     expect(editor.map.fringes[0].width).toBe(35);
     expect(editor.canCopy).toBe(false);
     editor.deleteSelected();
@@ -2909,7 +2958,7 @@ describe("Shoreline fringes", () => {
     editor.moveLabel({ kind: "fringe", id: quay.id }, 300, 90, 1); // onto label 0: stays
     expect(quay.labels[1]).toBe(before);
     rightClick(labels()[1]);
-    menuButtons().find((b) => b.textContent === "Remove label")!.click();
+    clickItem("Remove this label");
     expect(quay.labels).toHaveLength(2);
     expect(labels()).toHaveLength(2);
   });
@@ -3223,29 +3272,32 @@ describe("Several labels of a street", () => {
   it("removes a label right-clicked, but not the only one", () => {
     editor.addLabel(street(), [120, 100]);
     rightClick(labels()[0]);
-    expect(menuButtons().map((b) => b.textContent)).toContain("Remove label");
-    menuButtons().find((b) => b.textContent === "Remove label")!.click();
+    expect(menuButtons().map((b) => b.textContent)).toContain("Remove this label");
+    clickItem("Remove this label");
     expect(street().labels).toEqual([0.2]);
     expect(labels()).toHaveLength(1);
     rightClick(labels()[0]);
-    expect(menuButtons().map((b) => b.textContent)).not.toContain("Remove label");
+    expect(menuButtons().map((b) => b.textContent)).not.toContain("Remove this label");
   });
+
+  /** The label modes of the Label submenu, the one checked marked by "*". */
+  const modes = () => menuButtons().filter((b) => ["Automatic", "Always shown", "Hidden"].includes(b.textContent!))
+    .map((b) => `${b.classList.contains("checked") ? "*" : ""}${b.textContent}`);
 
   it("hides all its labels from its menu, and shows them again", () => {
     editor.addLabel(street(), [120, 100]);
     rightClick(labels()[0]);
-    menuButtons().find((b) => b.textContent === "Hide label")!.click();
+    expect(modes()).toEqual(["*Automatic", "Always shown", "Hidden"]);
+    clickItem("Hidden");
     expect(street().labelMode).toBe("hidden");
     expect(labels()).toHaveLength(0);
     expect(editor.selection).toEqual({ kind: "street", id: 1 });
-    // Hidden, its menu offers only to show them: no labels to add or remove.
+    // Hidden: no label to add.
     rightClick(host.querySelector('.fills [data-street="1"]')!);
-    const items = menuButtons().map((b) => b.textContent);
-    expect(items).toContain("Show label");
-    expect(items).not.toContain("Add label");
-    expect(items).not.toContain("Hide label");
-    menuButtons().find((b) => b.textContent === "Show label")!.click();
-    expect(street().labelMode).toBe("shown");
+    expect(modes()).toEqual(["Automatic", "Always shown", "*Hidden"]);
+    expect(menuButtons().find((b) => b.textContent === "Add a label here")!.disabled).toBe(true);
+    clickItem("Automatic");
+    expect(street().labelMode).toBeUndefined();
     expect(labels()).toHaveLength(2);
     editor.undo();
     expect(labels()).toHaveLength(0);
@@ -3257,17 +3309,12 @@ describe("Several labels of a street", () => {
     editor.redraw();
     const shortLabels = () => host.querySelectorAll(`text.label[data-street="${short.id}"]`);
     expect(shortLabels()).toHaveLength(0); // longer than the street
-    const items = () => {
-      rightClick(host.querySelector(`.fills [data-street="${short.id}"]`)!);
-      return menuButtons().map((b) => b.textContent);
-    };
-    expect(items()).toContain("Show label");
-    expect(items()).not.toContain("Hide label");
-    menuButtons().find((b) => b.textContent === "Show label")!.click();
+    rightClick(host.querySelector(`.fills [data-street="${short.id}"]`)!);
+    clickItem("Always shown");
     expect(short.labelMode).toBe("shown");
     expect(shortLabels()).toHaveLength(1);
-    expect(items()).toContain("Hide label");
-    expect(items()).not.toContain("Show label");
+    rightClick(host.querySelector(`.fills [data-street="${short.id}"]`)!);
+    expect(modes()).toEqual(["Automatic", "*Always shown", "Hidden"]);
   });
 
   it("shows a new name of an object whose label was hidden and its name emptied", () => {
@@ -3366,7 +3413,7 @@ describe("Landmark with no icon", () => {
     expect(editor.map.landmarks.map((l) => l.name)).toEqual(["Old Bridge", ""]);
   });
 
-  it("is dragged by its label as a whole, snapping to the coordinate grid; a click edits it", () => {
+  it("is dragged by its label as a whole, snapping to the coordinate grid; a double click edits it", () => {
     place("Label", 100, 120, "Old Bridge");
     editor.tool = "select";
     editor.setCoordinateGrid(true, 50);
@@ -3377,15 +3424,18 @@ describe("Landmark with no icon", () => {
     expect(nameEditor()).toBeNull();
     mouse("mousedown", 150, 150, label());
     document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    expect(nameEditor()).toBeNull();
+    expect(editor.selection).toEqual({ kind: "landmark", id: 1 });
+    doubleClick(label());
     expect(nameEditor()?.value).toBe("Old Bridge");
   });
 
-  it("has a menu of Delete label only", () => {
+  it("has a menu of Rename and Delete label only", () => {
     place("Area", 100, 120, "Old Town");
     editor.tool = "select";
     rightClick(label());
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Delete label"]);
-    menuButtons()[0].click();
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Rename…", "Delete label"]);
+    menuButtons()[1].click();
     expect(editor.map.landmarks).toEqual([]);
   });
 });
@@ -3651,28 +3701,29 @@ describe("City block", () => {
     expect(b.angle).toBeCloseTo(90);
   });
 
-  it("is set up from its menu, per pattern; Separate leaves its buildings as buildings", async () => {
+  it("is set up in its Properties form, per pattern; Separate leaves its buildings as buildings", async () => {
     drawBlock("open");
-    vi.spyOn(editor, "ask").mockResolvedValue("5");
     rightClick(buildings()[0]);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Chamfered", "Randomness…",
-      "Number of buildings…", "Depth…", "Spacing…", "Corners", "Separate", "Delete city block"]);
-    menuButtons()[2].click();
-    await settle();
-    expect(editor.map.blocks[0].count).toBe(5);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Properties…", "Separate", "Delete city block"]);
+    closeContextMenu();
+    let asked = await openProperties(buildings()[0], { "Number of buildings": 5, Chamfered: true });
+    expect(asked.title).toBe("City block properties");
+    expect(fieldLabels(asked)).toEqual(["Chamfered", "Corners", "Randomness", "Number of buildings", "Depth",
+      "Spacing"]);
+    expect(editor.map.blocks[0]).toMatchObject({ count: 5, chamfered: true });
     expect(buildings()).toHaveLength(5);
-    rightClick(buildings()[0]);
-    menuButtons()[0].click();
-    expect(editor.map.blocks[0].chamfered).toBe(true);
+    editor.undo();
+    expect(editor.map.blocks[0]).toMatchObject({ chamfered: false });
+    expect(editor.map.blocks[0].count).not.toBe(5);
+    editor.redo();
     editor.map.blocks[0].pattern = "sparse";
     editor.select(ref);
-    rightClick(buildings()[0]);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Chamfered", "Randomness…",
-      "Number of rows…", "Number of columns…", "Spacing…", "Separate", "Delete city block"]);
+    asked = await openProperties(buildings()[0]);
+    expect(fieldLabels(asked)).toEqual(["Chamfered", "Randomness", "Number of rows", "Number of columns", "Spacing"]);
     editor.map.blocks[0].pattern = "perimeter";
     editor.select(ref);
     rightClick(buildings()[0]);
-    menuButtons().find((b) => b.textContent === "Separate")!.click();
+    clickItem("Separate");
     expect(editor.map.blocks).toEqual([]);
     expect(editor.map.buildings).toHaveLength(5);
     expect(editor.map.buildings.every((b) => b.shape === "polygon" && b.name === "")).toBe(true);
@@ -3688,15 +3739,11 @@ describe("City block", () => {
     expect(editor.moveControlPoint(ref, 4, [100, 50], [110, 50])).toBe(true);
     expect(editor.map.blocks[0].points[0][0]).toBeCloseTo(10);
     expect(host.querySelector('polygon.block[data-block="1"]')!.getAttribute("fill")).not.toBe("none");
-    vi.spyOn(editor, "ask").mockResolvedValue("100");
-    rightClick(buildings()[0]);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Randomness…",
-      "Number of buildings…", "Spacing…", "House offset…", "Separate", "Delete city block"]);
-    menuButtons()[3].click();
-    await settle();
+    const asked = await openProperties(buildings()[0], { "House offset": 100 });
+    expect(fieldLabels(asked)).toEqual(["Randomness", "Number of buildings", "Spacing", "House offset"]);
     expect(editor.map.blocks[0].offset).toBe(100);
     rightClick(buildings()[0]);
-    menuButtons().find((b) => b.textContent === "Separate")!.click();
+    clickItem("Separate");
     expect(editor.map.blocks).toEqual([]);
     expect(editor.map.buildings).toHaveLength(8);
     // Each plot a nameless park.

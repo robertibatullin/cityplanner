@@ -10,6 +10,10 @@ export interface FormField {
   value: string | number | boolean;
   min?: number;
   max?: number;
+  /** A number field takes whole numbers only. */
+  whole?: boolean;
+  /** Shown greyed out, not to be changed. */
+  disabled?: boolean;
   /** The choices of a select field: its value is one of them. */
   options?: string[];
   /** Caption of the box the field is shown in, with the fields of the same group next to it. */
@@ -41,10 +45,18 @@ function button(text: string, type: "button" | "submit" = "button"): HTMLButtonE
 }
 
 /**
+ * Checks the values of a form as entered (see showForm): the error to show
+ * in it, keeping it open, or null if they may be taken.
+ */
+export type FormCheck = (values: string[]) => string | null;
+
+/**
  * A modal form. Resolves to the values entered, or null if cancelled. Fields
  * of a group are shown in a captioned box; the boxes side by side, 2 a row.
+ * Each field's limits are checked by the browser; values that `check`
+ * refuses keep the form open, its error shown above the buttons.
  */
-export function showForm(title: string, fields: FormField[]): Promise<string[] | null> {
+export function showForm(title: string, fields: FormField[], check?: FormCheck): Promise<string[] | null> {
   return new Promise((resolve) => {
     const form = document.createElement("form");
     form.append(heading(title));
@@ -76,6 +88,7 @@ export function showForm(title: string, fields: FormField[]): Promise<string[] |
         const select = document.createElement("select");
         for (const option of field.options ?? []) select.add(new Option(option));
         select.value = String(field.value);
+        select.disabled = !!field.disabled;
         label.append(caption, select);
         place(field).append(label);
         return select;
@@ -84,9 +97,10 @@ export function showForm(title: string, fields: FormField[]): Promise<string[] |
       input.type = field.type;
       if (field.type === "checkbox") input.checked = field.value === true;
       else input.value = String(field.value);
+      input.disabled = !!field.disabled;
       if (field.type === "number") {
         input.required = true;
-        input.step = "any";
+        input.step = field.whole ? "1" : "any";
         if (field.min !== undefined) input.min = String(field.min);
         if (field.max !== undefined) input.max = String(field.max);
       }
@@ -94,11 +108,14 @@ export function showForm(title: string, fields: FormField[]): Promise<string[] |
       place(field).append(label);
       return input;
     });
+    const error = document.createElement("p");
+    error.className = "dialog-error";
+    error.hidden = true;
     const buttons = document.createElement("div");
     buttons.className = "dialog-buttons";
     const cancel = button("Cancel");
     buttons.append(button("OK", "submit"), cancel);
-    form.append(buttons);
+    form.append(error, buttons);
 
     const closeOverlay = openOverlay(form);
     const close = (values: string[] | null) => {
@@ -107,8 +124,15 @@ export function showForm(title: string, fields: FormField[]): Promise<string[] |
     };
     form.addEventListener("submit", (e) => {
       e.preventDefault();
-      close(inputs.map((input) =>
-        (input instanceof HTMLInputElement && input.type === "checkbox" ? String(input.checked) : input.value)));
+      const values = inputs.map((input) =>
+        (input instanceof HTMLInputElement && input.type === "checkbox" ? String(input.checked) : input.value));
+      const refused = check?.(values) ?? null;
+      if (refused === null) {
+        close(values);
+      } else {
+        error.textContent = refused;
+        error.hidden = false;
+      }
     });
     cancel.addEventListener("click", () => close(null));
     form.addEventListener("keydown", (e) => {

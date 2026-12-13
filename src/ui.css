@@ -263,6 +263,12 @@ body {
   border-top: 1px solid #c8c8c8;
 }
 
+/* A notice from the editor in the status line, for a few seconds (see App.notify). */
+.status.notice {
+  background: #ffe9a8;
+  font-weight: bold;
+}
+
 .context-menu {
   position: fixed;
   z-index: 10;
@@ -392,6 +398,13 @@ body {
 
 .dialog input[type="number"] {
   width: 80px;
+}
+
+/* Why a form's values are refused (see dialogs.showForm). */
+.dialog-error {
+  margin: 0;
+  max-width: 360px;
+  color: #b00000;
 }
 
 .dialog-buttons {

@@ -15,6 +15,9 @@ import { version } from "../package.json";
 
 const APP_NAME = "CityPlanner";
 
+/** How long a notice stays in the status line, ms (see App.notify). */
+const NOTICE_TIME = 6000;
+
 /** The help's contents page, opened by Help > Help and F1, relative to the app's page. */
 const HELP_PAGE = "help/index.html";
 
@@ -238,12 +241,16 @@ export class App {
   private readonly workspace = byId("workspace");
   /** Latest mouse position in the window, where a key opens a menu of a family's variants (see keyChoice). */
   private mouse = { x: 0, y: 0 };
+  /** The notice shown in the status line, if any (see notify). */
+  private notice: string | null = null;
+  private noticeTimer = 0;
 
   constructor() {
     this.editor = new Editor(this.workspace);
     this.editor.onChange = () => this.refresh();
     this.editor.ask = askValue;
-    this.editor.tell = showMessage;
+    this.editor.askForm = showForm;
+    this.editor.tell = (message) => this.notify(message);
     this.editor.askLevels = async (ways) => {
       const values = await showForm("Arrange layers: 1 = top, same number = crossing",
         ways.map(({ name, level }) => (
@@ -331,6 +338,8 @@ export class App {
     document.addEventListener("mousemove", (e) => {
       this.mouse = { x: e.clientX, y: e.clientY };
     });
+    // The next click takes the notice away; caught first, so a notice the click itself gives stays.
+    document.addEventListener("mousedown", () => this.notify(null), true);
     window.addEventListener("beforeunload", (e) => {
       if (this.editor.dirty) e.preventDefault();
     });
@@ -462,7 +471,22 @@ export class App {
     const name = this.fileName ?? "Untitled";
     document.title = `${this.editor.dirty ? "*" : ""}${name} - ${APP_NAME}`;
     const zoom = `Zoom ${Math.round(this.editor.zoom * 100)}%`;
-    this.status.textContent = `${this.hint()}  |  Right-click: edit  |  ${zoom}`;
+    this.status.classList.toggle("notice", this.notice !== null);
+    this.status.textContent = this.notice ?? `${this.hint()}  |  Right-click: edit  |  ${zoom}`;
+  }
+
+  /**
+   * Show the message in the status line, highlighted, in place of the hint,
+   * until NOTICE_TIME has passed or the next click; null: take it away. The
+   * editor's messages (see Editor.tell) are such notices, not dialogs, so
+   * they do not stop the work.
+   */
+  private notify(message: string | null): void {
+    if (message === null && this.notice === null) return;
+    window.clearTimeout(this.noticeTimer);
+    this.notice = message;
+    if (message !== null) this.noticeTimer = window.setTimeout(() => this.notify(null), NOTICE_TIME);
+    this.refresh();
   }
 
   /** What the current tool expects next, in a few words. */
@@ -480,7 +504,7 @@ export class App {
           return `${ed.selection.refs.length} selected: drag to move · Ctrl+C: copy · Del: delete`
             + cancel;
         }
-        return "Click: select/rename · drag: move/reshape · arrows: move pointed handle · "
+        return "Click: select · double-click label: rename ·drag: move/reshape · arrows: move pointed handle · "
           + "right-drag: rotate · Ctrl+click: merge · drag on empty/Ctrl+A: group · Del: delete";
       case "street":
         return drawing ? `Straight ${way}: click end` + cancel : `Straight ${way}: click start`;
@@ -664,7 +688,7 @@ export class App {
       districtOpacity: Number(values[3]) / 100,
     });
     if (streetWidth < least) {
-      await showMessage(`No street is narrower than ${MIN_STREET_METERS} m: the default width is raised to it.`);
+      this.notify(`No street is narrower than ${MIN_STREET_METERS} m: the default width is raised to it.`);
     }
   }
 

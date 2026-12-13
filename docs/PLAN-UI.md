@@ -87,14 +87,15 @@ merge) are modal: each must be clicked away.
   missed: unsaved changes, file errors, About.
 - Tests that spy on `tell` are unaffected; app-level behaviour by hand.
 
+Done (2026-12-13): `App.notify`, shown until `NOTICE_TIME` (6 s) or the next mouse press.
+
 ## Step 5. Properties form per object
 
 Problem: an object's values are edited by one-number dialogs (a grid has up
 to six menu items), toggles by menu items, while border, title and scale
 bar each have one full form.
 
-- Context menu item **Properties…** (also double-click on the object, step
-  6) opens one form (`showForm`, with groups) of all its values: name,
+- Context menu item **Properties…** opens one form (`showForm`, with groups) of all its values: name,
   width, Pedestrian, Boulevard, Lawn, district color, building icon, tower
   protrusion, a grid's numbers and randomness, a block's numbers and
   toggles. Limits are checked in the form (the width messages of step 4
@@ -105,6 +106,11 @@ bar each have one full form.
 - The context menu keeps actions only: Properties…, label items, Split,
   Close/Open, Separate, Arrange layers, Delete. The single-value items and
   toggles leave it.
+
+Done (2026-12-13), as decided by Robert: Properties… is opened from the
+context menu only, not by double-click (which renames, step 6), and only
+for objects with values other than the name; name-only objects have
+Rename… alone.
 
 ## Step 6. Labels and renaming
 
@@ -117,6 +123,9 @@ selects and starts renaming, so renaming happens by accident.
 - A click only selects; **double-click** on an object or its label renames
   it (also Rename… in the menu, and the name in Properties). A district is
   still clicked by its label.
+
+Done (2026-12-13). Changed by Robert: only a double click on a label
+renames; on the object or a handle it does not.
 
 ## Step 7. Tool palette
 

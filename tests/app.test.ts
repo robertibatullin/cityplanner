@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/app";
 import { closeContextMenu } from "../src/contextMenu";
 
@@ -73,6 +73,26 @@ describe("Menu bar", () => {
     expect(menuLabels()).toEqual(["Canvas size…", "Colors…", "Map settings…", "Border…", "Title…", "Scale bar…"]);
     openBarMenu("Edit");
     expect(menuLabels()).toEqual(["Select", "Select all", "Undo", "Redo", "Copy", "Paste", "Preferences…"]);
+  });
+});
+
+describe("Notices", () => {
+  it("shows the editor's messages in the status line, highlighted, until the next click or a few seconds", () => {
+    vi.useFakeTimers();
+    const status = document.getElementById("status")!;
+    app.editor.tell("Castles cannot overlap.");
+    expect(document.querySelector(".dialog")).toBeNull(); // no dialog to click away
+    expect(status.textContent).toBe("Castles cannot overlap.");
+    expect(status.classList.contains("notice")).toBe(true);
+    app.editor.tool = "park"; // the hint changes, the notice stays
+    expect(status.textContent).toBe("Castles cannot overlap.");
+    document.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    expect(status.classList.contains("notice")).toBe(false);
+    expect(status.textContent).toContain("Park: click first vertex");
+    app.editor.tell("Again.");
+    vi.advanceTimersByTime(6000);
+    expect(status.textContent).toContain("Park: click first vertex");
+    vi.useRealTimers();
   });
 });
 
