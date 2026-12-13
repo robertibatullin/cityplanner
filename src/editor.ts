@@ -3,34 +3,36 @@
 import { type MenuItem, showContextMenu } from "./contextMenu";
 import {
   alignInnerCorners, areaCenter, bastionOutline, boundingBox, type Box, boxesOverlap, castleParts, closedCurvePoints,
-  convexPieces, curvePoints, edgeCorners, edgeDistance, fitSea, joinLines, type Junction, junctionKey, lawnOutline,
-  minWidth, nearestEdgePoint, pathLength, type Point, pointInPolygon, pointOnPath, polygonCenter, polylineOutside,
-  projectOnPath, projectOnStreet, resizeBox, roadOutline, roadPieces, roadSides, rotatePoint, seaOutline, shapeBox,
-  shapeFits, shapeOutline, sharedAreas, signedArea, splitLine, squareCorner, stationEnds, streetCenter, streetPath,
+  convexPieces, curvePoints, edgeCorners, edgeDistance, fitSea, joinLines, type Junction, junctionKey,
+  minWidth, nearestEdgePoint, pathLength, type Point, pointInPolygon, pointOnPath, polygonCenter,
+  projectOnPath, resizeBox, roadOutline, roadSides, rotatePoint, seaOutline, shapeBox,
+  shapeFits, shapeOutline, sharedAreas, signedArea, splitLine, squareCorner, stationEnds,
   turnRadius, withShapeCache,
 } from "./geometry";
-import { blockAnchor, blockBuildings, blockFrame, blockMoveAllowed, blockOutline, suburbanPlots } from "./blocks";
+import { blockBuildings, blockFrame, blockMoveAllowed, suburbanPlots } from "./blocks";
 import {
-  fringeCourse, fringeLabelLine, fringeShores, isBay, nearestShoreEnd, shorePoint, type ShoreRun, shoreRuns,
-} from "./shores";
-import { gridAnchor, gridFrame, gridStreets } from "./grids";
-import { labelFontSize, labelLength } from "./labels";
+  controlPoints, cropMap, fitGrid, fitStation, freeLabelPos, labelPosAt, labelsApart, mapPoints,
+  MIN_STREET_LENGTH, movableRefs, shiftObject, stationPoint, stationRailways, tooShort,
+} from "./edits";
+import { fringeCourse, isBay, nearestShoreEnd, shorePoint, type ShoreRun, shoreRuns } from "./shores";
+import { gridFrame } from "./grids";
+import { askStreetWidth, junctionMenu, objectMenu } from "./menus";
 import {
-  type AnyShape, type Basin, type BasinShape, type Block, type BlockPattern, MAX_BLOCK_COUNT,
+  type AnyShape, type Basin, type BasinShape, type Block, type BlockPattern,
   type Border, type Building, type BuildingShape, type Castle,
   DEFAULT_BORDER, DEFAULT_SCALE_BAR, DEFAULT_TITLE, sameSlot, type ScaleBar, type Title, type CastleShape, type CastleTowers,
   CityMap, type District, fixedJunction, type Fringe,
   type FringeType, type IslandType, isAutoName, ISLAND_NAME_KINDS,
   type Grid, type GridType, innerIndexes, isBoxShape, type Island, isIsland, isWater,
-  LANDMARK_KINDS, LANDMARK_LABEL_OFFSET, LANDMARK_LABEL_RANGE, type LandmarkKind, type Layers,
-  type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, pairKey, possibleLayers,
+  LANDMARK_LABEL_OFFSET, LANDMARK_LABEL_RANGE, type LandmarkKind, type Layers,
+  type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, pairKey,
   type Park, type Road, type Sea, type Shore, type ShoreEnd,
   setUpperStreet, type ShapeKind, type Square, type SquareType, type Station, type Street,
   type IconlessKind, isIconless, upperIn, type LabelMode,
-  type UpperOf, upperStreet, validLayers, wayLevels, wayName,
+  type UpperOf, upperStreet,
 } from "./model";
 import { type MapLayout, mapLayout, pointsAttr, renderMap, svgEl } from "./render";
-import { DISTRICT_COLORS, type MapStyle, toMeters, toPixels } from "./style";
+import { type MapStyle } from "./style";
 
 /**
  * street: a straight street; polyline: a street of straight segments; curve:
@@ -84,9 +86,6 @@ function formatNumber(n: number, digits = 0): string {
 
 /** Font size of a measurement's caption, screen px. */
 const MEASURE_FONT_SIZE = 13;
-
-/** The whole-number values of a city block set from its menu. */
-type BlockNumber = "count" | "rows" | "columns" | "depth" | "spacing" | "offset" | "randomness";
 
 /** Shapes of waterways: the waterway tool draws as the street tool of the shape does. */
 export type WaterwayShape = "street" | "polyline" | "curve" | "ring";
@@ -200,8 +199,6 @@ type Family = "street" | "railway" | "waterway" | FringeType;
 /**
  * Shorter streets and polygon edges are taken for a double click or a shaky
  * click, and ignored.
- */
-export const MIN_STREET_LENGTH = 10;
 /** A click this close (map px) to the first vertex of a park or district closes it. */
 export const CLOSE_DISTANCE = 8;
 /** A click this close (map px) to the canvas edge ends the shoreline of a sea being drawn. */
@@ -214,14 +211,6 @@ const UNDO_LIMIT = 200;
 const DRAG_THRESHOLD = 3;
 /** A pasted copy is placed this far right and down of the object copied, map px. */
 export const PASTE_OFFSET = 20;
-/** A junction's possible layers are listed in a submenu if no more than this many... */
-const MAX_LAYER_ITEMS = 12;
-/** ...and the junction has no more than this many ways; otherwise chosen in a dialog. */
-const MAX_LISTED_WAYS = 5;
-/** Most streets of a grid in one direction, radii or rings. */
-const MAX_GRID_STREETS = 50;
-/** Largest block size of an irregular grid. */
-const MAX_GRID_BLOCK = 2000;
 /** Length of a new railway of a railway network, map px. */
 const STATION_RAILWAY_LENGTH = 80;
 /** Most railways on one side of a railway station. */
@@ -244,7 +233,7 @@ const AREA_KINDS = [
   "park", "district", "building", "castle", "square", "basin", "sea", "island", "station", "block",
 ] as const;
 
-const OBJECT_SELECTOR =OBJECT_KINDS.map((kind) => `[data-${kind}]`).join(",");
+const OBJECT_SELECTOR = OBJECT_KINDS.map((kind) => `[data-${kind}]`).join(",");
 
 function sameRef(a: ObjectRef, b: ObjectRef): boolean {
   return a.kind === b.kind && a.id === b.id;
@@ -255,17 +244,6 @@ const SAME_POINT = 1e-6;
 
 function samePoint(p: Point, q: Point): boolean {
   return Math.hypot(p[0] - q[0], p[1] - q[1]) < SAME_POINT;
-}
-
-/**
- * Point `index` of the line comes closer than MIN_STREET_LENGTH to a point
- * next to it. Other points may lie closer: a piece of a split curve may
- * have them so (see geometry.splitLine).
- */
-function tooShort(points: Point[], index: number): boolean {
-  const [x, y] = points[index];
-  return [points[index - 1], points[index + 1]].some((q) =>
-    q !== undefined && Math.hypot(x - q[0], y - q[1]) < MIN_STREET_LENGTH);
 }
 
 /** p and q are vertices next to each other along the closed polygon. */
@@ -394,13 +372,13 @@ export class Editor {
    */
   private hovered: { ref: ObjectRef; index: number } | null = null;
   /** The junctions of the map as drawn. */
-  private junctions: Junction[] = [];
+  junctions: Junction[] = [];
   /** The runs of the merged shorelines of the map as drawn (see shoreRuns). */
   private runs: ShoreRun[] = [];
   /** Pairs of ways meeting in water there (see wetPairs). */
   private wet = new Set<string>();
   /** How a pair of ways meets on the map as drawn (see upperStreet). */
-  private readonly upper: UpperOf = (a, b) => upperStreet(a, b, this.wet.has(pairKey(a, b)));
+  readonly upper: UpperOf = (a, b) => upperStreet(a, b, this.wet.has(pairKey(a, b)));
   /** A step of the current drag was refused because buildings or squares would overlap. */
   private clashed: Shaped | null = null;
   /** Copies of the objects copied last: one object, or a group. */
@@ -1560,7 +1538,7 @@ export class Editor {
       this.saveUndo();
       if (tool === "park") this.map.addPark(pts);
       else if (tool === "district") this.map.addDistrict(pts);
-      else this.fitGrid(this.map.addGrid(this.gridType, pts, this.gridWater));
+      else fitGrid(this.map, this.map.addGrid(this.gridType, pts, this.gridWater));
     } else if (tool === "area" || tool === "population") {
       if (pts.length < 3) return;
       this.pending = [];
@@ -1574,7 +1552,7 @@ export class Editor {
     this.changed();
   }
 
-  private toMapPoint(clientX: number, clientY: number): Point | null {
+  toMapPoint(clientX: number, clientY: number): Point | null {
     const ctm = this.svg.getScreenCTM();
     if (!ctm) return null;
     const p = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
@@ -1795,48 +1773,9 @@ export class Editor {
 
   // ---------- editing ----------
 
-  /**
-   * Points an object is dragged by. A street has its control points (ends of
-   * a straight one, box corners of a ring) and centre, a park or district its
-   * vertices and centre, a
-   * building, castle, square or basin its vertices or box corners and centre, a sea
-   * its shoreline's control points and centre, a landmark its position. The
-   * last point moves the whole object; the others reshape it, or rotate it
-   * around the last one. A fringe has only its ends, on its shoreline. A
-   * street grid has its vertices, its anchor (see geometry.gridAnchor) and
-   * centre; a city block its box corners, anchor (see geometry.blockAnchor;
-   * a suburban block has none) and centre. A railway network has its station's corners, the points of its
-   * railways but their ends attached to the station, and the station's centre.
-   */
+  /** Points an object is dragged by (see edits.controlPoints). */
   controlPoints(ref: ObjectRef): Point[] {
-    if (ref.kind === "station") {
-      const s = this.map.get("station", ref.id)!;
-      return [...s.points, ...this.stationRailways(s).flatMap((r) => r.points.slice(1)),
-        areaCenter(s)];
-    }
-    if (ref.kind === "grid") {
-      const g = this.map.get("grid", ref.id)!;
-      return [...g.points, gridAnchor(g), polygonCenter(g.points)];
-    }
-    if (ref.kind === "block") {
-      const b = this.map.get("block", ref.id)!;
-      return [...b.points, ...(b.pattern === "suburban" ? [] : [blockAnchor(b)]), areaCenter(b)];
-    }
-    if (ref.kind === "fringe") {
-      const f = this.map.get("fringe", ref.id)!;
-      const shores = this.map.shores();
-      return [shorePoint(f.from, shores), shorePoint(f.to, shores)];
-    }
-    if (ref.kind === "street") {
-      const s = this.map.get("street", ref.id)!;
-      return [...s.points, streetCenter(s)];
-    }
-    if (ref.kind === "landmark") {
-      const l = this.map.get("landmark", ref.id)!;
-      return [[l.x, l.y]];
-    }
-    const area = this.map.get(ref.kind, ref.id)!;
-    return [...area.points, areaCenter(area)];
+    return controlPoints(this.map, ref);
   }
 
   /**
@@ -1868,7 +1807,7 @@ export class Editor {
         g.points = g.points.map(([x, y], i): Point =>
           whole || i === index ? [x + dx, y + dy] : [x, y]);
       }
-      this.fitGrid(g);
+      fitGrid(this.map, g);
     } else if (ref.kind === "fringe") {
       const f = this.map.get("fringe", ref.id)!;
       const hit = this.shorePointAt(to);
@@ -1909,12 +1848,12 @@ export class Editor {
       const s = this.map.get("station", ref.id)!;
       if (whole) {
         if (!this.mayMove(ref, s.points.map(([x, y]): Point => [x + dx, y + dy]))) return false;
-        this.shiftObject(ref, dx, dy);
+        shiftObject(this.map, ref, dx, dy);
       } else if (index < 4) {
         const corners = resizeBox(s.points, index, [dx, dy], MIN_STREET_LENGTH);
-        if (!corners || !this.mayMove(ref, corners) || !this.fitStation(s, corners)) return false;
+        if (!corners || !this.mayMove(ref, corners) || !fitStation(this.map, s, corners)) return false;
       } else {
-        const [r, k] = this.stationPoint(s, index);
+        const [r, k] = stationPoint(this.map, s, index);
         const points = r.points.map(([x, y], i): Point => (i === k ? [x + dx, y + dy] : [x, y]));
         if (tooShort(points, k)) return false;
         r.points = points;
@@ -2100,7 +2039,7 @@ export class Editor {
         [g.dx, g.dy] = rotatePoint([g.dx, g.dy], [0, 0], angle);
       }
       g.angle += (angle * 180) / Math.PI;
-      this.fitGrid(g);
+      fitGrid(this.map, g);
     } else if (ref.kind === "block" && index === 4) {
       // The anchor turns the buildings: along the outline, or each round its centre.
       const b = this.map.get("block", ref.id)!;
@@ -2116,7 +2055,7 @@ export class Editor {
       const obj = this.map.get(ref.kind, ref.id)!;
       const old = obj.points;
       if (!this.mayMove(ref, old.map(turn))) return false;
-      this.mapPoints(ref, turn);
+      mapPoints(this.map, ref, turn);
       if (ref.kind === "district") this.moveSharedVertices(obj as District, old);
       if ("labelDx" in obj) [obj.labelDx, obj.labelDy] = rotatePoint([obj.labelDx, obj.labelDy], [0, 0], angle);
     }
@@ -2138,8 +2077,8 @@ export class Editor {
     if (ref.kind === "street" || ref.kind === "fringe") {
       const way = this.map.get(ref.kind, ref.id)!;
       const labels = way.labels.slice();
-      labels[index] = this.labelPosAt(way, [x, y]);
-      if (this.labelsApart(way, labels)) way.labels = labels;
+      labels[index] = labelPosAt(this.map, way, [x, y], this.runs);
+      if (labelsApart(this.map, way, labels, this.runs)) way.labels = labels;
       this.selection = { kind: "label", of: ref.kind, id: ref.id, index };
       this.changed();
       return;
@@ -2224,11 +2163,11 @@ export class Editor {
       this.select({ kind: "junction", ids: junction.ways.map((w) => w.id) });
       // The redraw made new junction objects: take the selected one's.
       const j = this.junctions.find((o) => junctionKey(o) === junctionKey(junction))!;
-      showContextMenu(e.clientX, e.clientY, this.junctionMenu(j));
+      showContextMenu(e.clientX, e.clientY, junctionMenu(this, j));
     } else if (obj) {
       this.select(obj);
       const label = e.target instanceof Element ? e.target.closest("text.label[data-label]") : null;
-      showContextMenu(e.clientX, e.clientY, this.objectMenu(obj, [e.clientX, e.clientY],
+      showContextMenu(e.clientX, e.clientY, objectMenu(this, obj, [e.clientX, e.clientY],
         label ? Number(label.getAttribute("data-label")) : undefined));
     } else {
       this.select(null);
@@ -2297,52 +2236,6 @@ export class Editor {
     this.changed();
   }
 
-  /**
-   * The object's menu; a nameless object other than a railway or thicket, which have no
-   * name, offers "Add label" first, opening the name editor at window point
-   * `at`. A named street, waterway, quay or beach offers "Add label" too:
-   * another label of its name, at the point of it nearest `at`, or the
-   * nearest place with room for it (see addLabel); and,
-   * right-clicked on one of its labels (`label`, its index), if it has more,
-   * "Remove label". A named object, other than a landmark with no icon, which is only its
-   * label, offers "Show label" if any of its labels is not shown, hidden or left out by
-   * decluttering (see LabelMode), and "Hide label" if any is; hidden, only "Show label".
-   */
-  private objectMenu(ref: ObjectRef, at: Point, label?: number): MenuItem[] {
-    const obj = this.map.get(ref.kind, ref.id)!;
-    if (ref.kind === "grid") return this.gridMenu(obj as Grid);
-    if (ref.kind === "block") return this.blockMenu(obj as Block);
-    const items = this.objectItems(ref);
-    if (!("name" in obj) || ("type" in obj && (obj.type === "railway" || obj.type === "thicket"))) {
-      return items;
-    }
-    if (!obj.name) return [{ label: "Add label", action: () => this.editName(ref, at) }, ...items];
-    if (this.isIconless(ref)) return items;
-    const show: MenuItem = { label: "Show label", action: () => this.setLabelMode(obj, "shown") };
-    if (obj.labelMode === "hidden") return [show, ...items];
-    const labels: MenuItem[] = [];
-    // Its labels on screen, by index (a ring's label is 2 texts of one index).
-    const onScreen = new Set(Array.from(this.svg.querySelectorAll(`text.label[data-${ref.kind}="${ref.id}"]`),
-      (text) => text.getAttribute("data-label") ?? "0"));
-    const count = ref.kind === "street" || ref.kind === "fringe" ? (obj as Street | Fringe).labels.length : 1;
-    if (ref.kind === "street" || ref.kind === "fringe") {
-      const way = obj as Street | Fringe;
-      labels.push({
-        label: "Add label",
-        action: () => {
-          const p = this.toMapPoint(...at);
-          if (p) this.addLabel(way, p);
-        },
-      });
-      if (label !== undefined && way.labels.length > 1) {
-        labels.push({ label: "Remove label", action: () => this.removeLabel(way, label) });
-      }
-    }
-    if (onScreen.size < count) labels.push(show);
-    if (onScreen.size > 0) labels.push({ label: "Hide label", action: () => this.setLabelMode(obj, "hidden") });
-    return [...labels, ...items];
-  }
-
   /** Hide the object's labels, or show them whatever decluttering would leave out: one undo step. */
   setLabelMode(obj: { labelMode?: LabelMode }, mode: LabelMode): void {
     this.saveUndo();
@@ -2358,7 +2251,7 @@ export class Editor {
    * there is no room for it anywhere along it.
    */
   addLabel(way: Street | Fringe, p: Point): void {
-    const pos = this.freeLabelPos(way, this.labelPosAt(way, p));
+    const pos = freeLabelPos(this.map, way, labelPosAt(this.map, way, p, this.runs), this.runs);
     if (pos === undefined) {
       this.tell(LABEL_OVERLAP_MESSAGE);
       return;
@@ -2379,8 +2272,14 @@ export class Editor {
     this.changed();
   }
 
+  /** The indexes (data-label) of the object's labels on screen: not hidden, not left out by decluttering. */
+  labelsOnScreen(ref: ObjectRef): Set<string> {
+    return new Set(Array.from(this.svg.querySelectorAll(`text.label[data-${ref.kind}="${ref.id}"]`),
+      (text) => text.getAttribute("data-label") ?? "0"));
+  }
+
   /** The object is a landmark with no icon: only its label (see ICONLESS_KINDS). */
-  private isIconless(ref: ObjectRef): boolean {
+  isIconless(ref: ObjectRef): boolean {
     return ref.kind === "landmark" && isIconless(this.map.get("landmark", ref.id)!.kind);
   }
 
@@ -2388,167 +2287,17 @@ export class Editor {
     return "controls" in way ? "street" : "fringe";
   }
 
-  /** The line a fringe's labels lie along (see geometry.fringeLabelLine). */
-  private fringeLabelPath(f: Fringe): Point[] {
-    const shores = this.map.shores();
-    return fringeLabelLine(f, fringeShores(f, this.runs, shores), shores);
-  }
-
-  /** The position (see Street.labels) of the point of the street or fringe nearest p. */
-  private labelPosAt(way: Street | Fringe, [x, y]: Point): number {
-    return "controls" in way ? projectOnStreet(way, x, y) : projectOnPath(this.fringeLabelPath(way), x, y);
-  }
-
-  /**
-   * No two of the street's or fringe's labels at these positions overlap:
-   * their centres lie at least a label's length apart along it (the halves
-   * of a ring's label, half the ring apart, are one label). A nameless
-   * one's do not.
-   */
-  private labelsApart(way: Street | Fringe, labels: number[]): boolean {
-    const ring = "controls" in way && way.ring;
-    const size = this.labelSize(way);
-    const at = labels.flatMap((p, k) => (ring ? [p, (p + 0.5) % 1] : [p]).map((q) => ({ q, k })));
-    return at.every((a, i) => at.slice(i + 1).every((b) => {
-      const d = Math.abs(a.q - b.q);
-      return a.k === b.k || (ring ? Math.min(d, 1 - d) : d) >= size - 1e-9;
-    }));
-  }
-
-  /** How long a label of the street or fringe is, as a fraction of its length (see Street.labels). */
-  private labelSize(way: Street | Fringe): number {
-    const line = "controls" in way ? streetPath(way) : this.fringeLabelPath(way);
-    return labelLength(way.name, labelFontSize(way.width, this.map.style.fontSize)) / (pathLength(line) || 1);
-  }
-
-  /**
-   * The position nearest `pos` for another label of the street or fringe
-   * where it overlaps none of its labels (see labelsApart) and, unless the
-   * way is a ring, runs past neither of its ends: `pos` itself, or a letter
-   * beyond the end of another label; undefined if there is none.
-   */
-  private freeLabelPos(way: Street | Fringe, pos: number): number | undefined {
-    const ring = "controls" in way && way.ring;
-    const size = this.labelSize(way);
-    const half = Math.min(size / 2, 0.5);
-    const place = (q: number) => (ring ? ((q % 1) + 1) % 1 : Math.min(1 - half, Math.max(half, q)));
-    const apart = (q: number) => {
-      const d = Math.abs(q - pos);
-      return ring ? Math.min(d, 1 - d) : d;
-    };
-    // The nearest free place is the point clicked or next to another label: a letter apart, so
-    // that on a curve they do not overlap on its inner side.
-    const step = size * (1 + 1 / Math.max(1, way.name.length));
-    const taken = way.labels.flatMap((q) => (ring ? [q, q + 0.5] : [q]));
-    return [pos, ...taken.flatMap((q) => [q - step, q + step])].map(place)
-      .filter((q) => this.labelsApart(way, [...way.labels, q]))
-      .sort((a, b) => apart(a) - apart(b))[0];
-  }
-
-  /**
-   * A street or waterway grid's menu: its numbers of streets (an irregular
-   * grid: its block size and dead end fraction; a braided grid: number of
-   * streets and of turns), the width of its streets (a braided grid's
-   * widest), whether they are pedestrian (not for a waterway grid), their
-   * randomness (a braided grid: its winding instead); Separate, which leaves
-   * its streets as streets of their own.
-   */
-  private gridMenu(g: Grid): MenuItem[] {
-    const ask = (label: string, value: number, max: number, set: (n: number) => void): MenuItem => ({
-      label: `${label}…`, action: () => this.askGridNumber(g, label, value, max, set),
-    });
-    const count = (label: string, i: 0 | 1, max = MAX_GRID_STREETS): MenuItem =>
-      ask(label, g.counts[i], max, (n) => {
-        g.counts[i] = n;
-      });
-    const ways = g.water ? "waterways" : "streets";
-    const braided = g.type === "braided";
-    // An irregular grid's block size is asked in whole meters, kept in whole map px.
-    const st = this.map.style;
-    const blockSize = ask("Block size (m)", Math.round(toMeters(g.counts[0], st)),
-      Math.round(toMeters(MAX_GRID_BLOCK, st)), (n) => {
-        g.counts[0] = Math.round(toPixels(n, st));
-      });
-    const counts = g.type === "rectangular"
-      ? [count(`Number of horizontal ${ways}`, 0), count(`Number of vertical ${ways}`, 1)]
-      : g.type === "radial"
-        ? [count("Number of radii", 0), count("Number of rings", 1)]
-        : braided ? [count(`Number of ${ways}`, 0), count("Number of turns", 1)]
-          : [blockSize, count("Dead end fraction", 1, 100)];
-    const pedestrian: MenuItem[] = g.water ? [] : [{
-      label: "Pedestrian", checked: g.pedestrian,
-      action: () => this.setGridPedestrian(g, !g.pedestrian),
-    }];
-    const width = `${braided ? "Max " : ""}${g.water ? "waterway" : "street"} width…`;
-    return [
-      ...counts,
-      { label: width[0].toUpperCase() + width.slice(1), action: () => this.askStreetWidth(g) },
-      ...pedestrian,
-      braided
-        ? ask("Winding", g.winding, 100, (n) => {
-          g.winding = n;
-        })
-        : ask("Randomness", g.randomness, 100, (n) => {
-          g.randomness = n;
-        }),
-      { label: "Separate", action: () => this.separateGrid(g) },
-      { label: "Delete grid", action: () => this.deleteSelected() },
-    ];
-  }
-
-  /**
-   * Ask a number from min to max, a whole one if `whole`, starting from
-   * `value`: null if cancelled, or refused with a message.
-   */
-  private async askNumber(label: string, value: number, min: number, max: number, whole = false):
-    Promise<number | null> {
-    const answer = await this.ask(`${label} (${min} to ${max})`, String(value), true);
-    if (answer === null) return null;
-    const n = Number(answer);
-    if (!Number.isFinite(n) || (whole && !Number.isInteger(n)) || n < min || n > max) {
-      this.tell(`${label} must be a ${whole ? "whole " : ""}number from ${min} to ${max}.`);
-      return null;
-    }
-    return n;
-  }
-
-  /** Ask a whole number from 0 to max for the grid, set it and rebuild the grid's streets. */
-  private async askGridNumber(
-    g: Grid, label: string, value: number, max: number, set: (n: number) => void,
-  ): Promise<void> {
-    const n = await this.askNumber(label, value, 0, max, true);
-    if (n === null || n === value) return;
-    this.saveUndo();
-    set(n);
-    this.fitGrid(g);
-    this.changed();
-  }
-
-  /**
-   * Rebuild the grid's streets (see geometry.gridStreets): its streets so far
-   * take the new places in order, keeping their ids and how they meet other
-   * ways; new ones are added, those left over deleted.
-   */
-  private fitGrid(g: Grid): void {
-    const places = gridStreets(g, MIN_STREET_LENGTH);
-    const old = g.streets.map((id) => this.map.getStreet(id))
-      .filter((s): s is Street => s !== undefined);
-    old.slice(places.length).forEach((s) => this.map.deleteStreet(s.id));
-    g.streets = places.map((place, i) => {
-      const s = old[i] ?? this.map.addStreet(place.points, place.controls);
-      Object.assign(s, place, {
-        name: "", type: g.water ? "water" : g.pedestrian ? "pedestrian" : "auto",
-      });
-      return s.id;
-    });
-  }
-
   /** Make all the grid's streets pedestrian, or open to traffic. */
   setGridPedestrian(g: Grid, pedestrian: boolean): void {
-    if (g.pedestrian === pedestrian) return;
+    this.setGrid(g, { pedestrian });
+  }
+
+  /** Change the grid's values and lay its streets out anew (see edits.fitGrid): one undo step. */
+  setGrid(g: Grid, values: Partial<Grid>): void {
+    if (JSON.stringify({ ...g, ...values }) === JSON.stringify(g)) return;
     this.saveUndo();
-    g.pedestrian = pedestrian;
-    this.fitGrid(g);
+    Object.assign(g, values);
+    fitGrid(this.map, g);
     this.changed();
   }
 
@@ -2561,12 +2310,6 @@ export class Editor {
   }
 
   // ---------- castles ----------
-
-  /** Ask a castle's tower protrusion (see Castle.protrusion), 0 to 100, and set it (see setCastle). */
-  private async askProtrusion(c: Castle): Promise<void> {
-    const n = await this.askNumber("Tower protrusion, % of tower width", c.protrusion, 0, 100);
-    if (n !== null) this.setCastle(c, { protrusion: n });
-  }
 
   /** Change the castle's values; refused, with a message, if it would then overlap another. */
   setCastle(c: Castle, values: Partial<Castle>): void {
@@ -2602,44 +2345,6 @@ export class Editor {
     this.map.addBlock(this.blockPattern, corners).seed = block.seed;
     this.pending = [];
     this.changed();
-  }
-
-  /**
-   * A city block's menu: Chamfered, Randomness, then by pattern: perimeter,
-   * the number and depth of its buildings; open, these, their spacing and
-   * Corners; sparse, its numbers of rows and columns and the spacing;
-   * suburban, not chamfered, the number of houses, spacing and House offset.
-   * Then Separate, which leaves its buildings as buildings of their own.
-   */
-  private blockMenu(b: Block): MenuItem[] {
-    const ask = (label: string, key: BlockNumber, min: number, max: number): MenuItem => ({
-      label: `${label}…`, action: () => this.askBlockNumber(b, label, key, min, max),
-    });
-    const toggle = (label: string, key: "chamfered" | "cornerBuildings"): MenuItem => ({
-      label, checked: b[key], action: () => this.setBlock(b, { [key]: !b[key] }),
-    });
-    const count = ask("Number of buildings", "count", 1, MAX_BLOCK_COUNT);
-    const depth = ask("Depth", "depth", 0, 100);
-    const spacing = ask("Spacing", "spacing", 0, 100);
-    const pattern = b.pattern === "perimeter" ? [count, depth]
-      : b.pattern === "open" ? [count, depth, spacing, toggle("Corners", "cornerBuildings")]
-        : b.pattern === "suburban" ? [count, spacing, ask("House offset", "offset", 0, 100)]
-          : [ask("Number of rows", "rows", 1, MAX_BLOCK_COUNT),
-            ask("Number of columns", "columns", 1, MAX_BLOCK_COUNT), spacing];
-    return [
-      ...(b.pattern === "suburban" ? [] : [toggle("Chamfered", "chamfered")]),
-      ask("Randomness", "randomness", 0, 100),
-      ...pattern,
-      { label: "Separate", action: () => this.separateBlock(b) },
-      { label: "Delete city block", action: () => this.deleteSelected() },
-    ];
-  }
-
-  /** Ask a whole number from min to max for the block and set it (see setBlock). */
-  private async askBlockNumber(b: Block, label: string, key: BlockNumber, min: number, max: number):
-    Promise<void> {
-    const n = await this.askNumber(label, b[key], min, max, true);
-    if (n !== null) this.setBlock(b, { [key]: n });
   }
 
   /** Change the block's values; refused, with a message, if its buildings would then overlap others. */
@@ -2705,59 +2410,7 @@ export class Editor {
     this.changed();
   }
 
-  /** The station's railways, in order (see Station). */
-  private stationRailways(s: Station): Street[] {
-    return s.railways.map((id) => this.map.getStreet(id)!);
-  }
-
-  /**
-   * The railway and index of its point that is control point `index` of the
-   * station (see controlPoints): after its 4 corners, the points of its
-   * railways but their attached ends.
-   */
-  private stationPoint(s: Station, index: number): [Street, number] {
-    let k = index - 4;
-    for (const r of this.stationRailways(s)) {
-      if (k < r.points.length - 1) return [r, k + 1];
-      k -= r.points.length - 1;
-    }
-    throw new Error(`No control point ${index} of station ${s.id}`);
-  }
-
-  /**
-   * Give the station these corners, its railways' attached ends following
-   * its sides, the rest of them staying. Refused, changing nothing, if an
-   * attached end would come closer than MIN_STREET_LENGTH to the next point.
-   */
-  private fitStation(s: Station, corners: Point[]): boolean {
-    const railways = this.stationRailways(s);
-    const ends = stationEnds(corners, s.sides, railways.length / s.sides);
-    if (railways.some((r, i) => tooShort([ends[i].at, r.points[1]], 0))) return false;
-    s.points = corners;
-    railways.forEach((r, i) => {
-      r.points = [ends[i].at, ...r.points.slice(1)];
-    });
-    return true;
-  }
-
-  /** Move or turn the whole railway network: its station and its railways. */
   // ---------- groups ----------
-
-  /**
-   * The objects a group may hold: all but seas, bound to the canvas edge, and
-   * quays and beaches, which move with their water; a grid's streets are its
-   * grid's, a railway network's railways its station's. Those whose control
-   * points all pass the test.
-   */
-  private movableRefs(test: (p: Point) => boolean): ObjectRef[] {
-    const owned = new Set([...this.map.grids.flatMap((g) => g.streets),
-      ...this.map.stations.flatMap((s) => s.railways)]);
-    return OBJECT_KINDS.filter((kind) => kind !== "sea" && kind !== "fringe")
-      .flatMap((kind) => this.map.items(kind)
-        .filter((o) => kind !== "street" || !owned.has(o.id))
-        .map((o): ObjectRef => ({ kind, id: o.id })))
-      .filter((ref) => this.controlPoints(ref).every(test));
-  }
 
   private selectGroup(refs: ObjectRef[]): void {
     this.select(refs.length > 0 ? { kind: "group", refs } : null);
@@ -2766,7 +2419,7 @@ export class Editor {
   /** Ctrl+A: select all objects as a group (see movableRefs), in select mode. */
   selectAll(): void {
     if (this.currentTool !== "select") this.tool = "select";
-    this.selectGroup(this.movableRefs(() => true));
+    this.selectGroup(movableRefs(this.map, () => true));
   }
 
   /**
@@ -2775,7 +2428,7 @@ export class Editor {
    */
   selectInBox(a: Point, b: Point): void {
     const [x1, y1, x2, y2] = boundingBox([a, b]);
-    const refs = this.movableRefs(([x, y]) => x >= x1 && x <= x2 && y >= y1 && y <= y2);
+    const refs = movableRefs(this.map, ([x, y]) => x >= x1 && x <= x2 && y >= y1 && y <= y2);
     this.selection = refs.length > 0 ? { kind: "group", refs } : null;
     const box: Box = [Math.max(0, x1), Math.max(0, y1), Math.min(this.map.width, x2), Math.min(this.map.height, y2)];
     this.selectionBox = box[2] > box[0] && box[3] > box[1] ? box : null;
@@ -2806,37 +2459,13 @@ export class Editor {
     for (const ref of refs) {
       const old = this.map.get(ref.kind, ref.id)!;
       const oldPoints = "points" in old ? old.points : [];
-      this.shiftObject(ref, dx, dy);
+      shiftObject(this.map, ref, dx, dy);
       if (ref.kind === "district") {
         this.moveSharedVertices(old as District, oldPoints, movedDistricts);
       }
     }
     this.changed();
     return true;
-  }
-
-  /**
-   * Move the object by (dx, dy), as it is: a grid's streets laid out anew,
-   * a station's railways with it; not the vertices other districts share.
-   */
-  private shiftObject(ref: ObjectRef, dx: number, dy: number): void {
-    this.mapPoints(ref, ([x, y]) => [x + dx, y + dy]);
-  }
-
-  /**
-   * Move each point of the object by f, as it is: a landmark's position, a
-   * grid's polygon (its streets laid out anew), a station with its railways;
-   * not the vertices other districts share. A fringe, bound to its
-   * shoreline, has none.
-   */
-  private mapPoints(ref: ObjectRef, f: (p: Point) => Point): void {
-    const obj = this.map.get(ref.kind, ref.id)!;
-    if ("x" in obj) [obj.x, obj.y] = f([obj.x, obj.y]);
-    else if ("points" in obj) obj.points = obj.points.map(f);
-    if (ref.kind === "grid") this.fitGrid(obj as Grid);
-    if (ref.kind === "station") {
-      for (const r of this.stationRailways(obj as Station)) r.points = r.points.map(f);
-    }
   }
 
   // ---------- multiple selection and merging ----------
@@ -2871,7 +2500,7 @@ export class Editor {
   private multiMenu(refs: ObjectRef[], at: Point): MenuItem[] {
     const objs = refs.map((r) => this.map.get(r.kind as "street" | "fringe", r.id)!);
     return [
-      { label: "Set width…", action: () => this.askStreetWidth(objs) },
+      { label: "Set width…", action: () => askStreetWidth(this, objs) },
       { label: "Merge", action: () => this.merge(refs, at) },
     ];
   }
@@ -3088,149 +2717,6 @@ export class Editor {
     ];
   }
 
-  private objectItems(ref: ObjectRef): MenuItem[] {
-    const street = ref.kind === "street" ? this.map.get("street", ref.id)! : null;
-    const fringe = ref.kind === "fringe" ? this.map.get("fringe", ref.id)! : null;
-    const special = street && (street.type === "railway" || isWater(street));
-    const what = special ? (street.type === "railway" ? "railway" : "waterway") : fringe ? fringe.type
-      : ref.kind === "island" ? this.map.get("island", ref.id)!.type : ref.kind === "station" ? "railway network" : this.isIconless(ref) ? "label" : ref.kind;
-    const del: MenuItem = { label: `Delete ${what}`, action: () => this.deleteSelected() };
-    const split: MenuItem[] = street && !street.ring && splitLine(street).length > 1
-      ? [{ label: "Split", action: () => this.split(street) }] : [];
-    if (street?.type === "railway") return [...split, del];
-    const banded = fringe ?? (street && isWater(street) ? street : null);
-    if (banded) {
-      return [{ label: "Set width…", action: () => this.askStreetWidth(banded) }, ...split, del];
-    }
-    const road = street ?? (ref.kind === "square" ? this.map.get("square", ref.id)! : null);
-    if (road) {
-      // One toggle: a street or square is open to traffic unless pedestrian.
-      const pedestrian = road.type === "pedestrian";
-      const types: MenuItem[] = [{
-        label: "Pedestrian", checked: pedestrian,
-        action: () => this.setStreetType(road, pedestrian ? "auto" : "pedestrian"),
-      }];
-      if (street) {
-        return [{ label: "Set width…", action: () => this.askStreetWidth(street) }, ...types, ...split, del];
-      }
-      const q = road as Square;
-      const fits = lawnOutline(q.shape, q.points, this.map.style.streetWidth) !== null;
-      return [
-        ...types,
-        {
-          label: "Lawn", checked: q.lawn, disabled: !q.lawn && !fits,
-          action: () => this.setLawn(q, !q.lawn),
-        },
-        del,
-      ];
-    }
-    if (ref.kind === "building") {
-      const b = this.map.get("building", ref.id)!;
-      const icon = (label: string, kind: LandmarkKind | null): MenuItem => ({
-        label, checked: b.icon === kind, action: () => this.setBuildingIcon(b, kind),
-      });
-      const icons = LANDMARK_KINDS.map((kind) => icon(kind, kind));
-      return [
-        b.icon
-          ? { label: "Landmark icon", submenu: [icon("None", null), ...icons] }
-          : { label: "Add landmark icon", submenu: icons },
-        del,
-      ];
-    }
-    if (ref.kind === "castle" && this.map.get("castle", ref.id)!.towers === "round") {
-      const c = this.map.get("castle", ref.id)!;
-      return [{ label: "Tower protrusion…", action: () => this.askProtrusion(c) }, del];
-    }
-    if (ref.kind === "district") {
-      const d = this.map.get("district", ref.id)!;
-      const colors = DISTRICT_COLORS.map((c, i): MenuItem => ({
-        label: c.name, checked: d.color === i, action: () => this.setDistrictColor(d, i),
-      }));
-      return [{ label: "Color", submenu: colors }, del];
-    }
-    return [del];
-  }
-
-  /**
-   * "Arrange layers": a submenu of the possible layers of the junction's ways
-   * (see validLayers), top to bottom, "Crossing" first, greyed out where not
-   * possible; layers that would contradict another junction of the same pair
-   * of ways are greyed out too. With more than MAX_LAYER_ITEMS of them, or
-   * more than MAX_LISTED_WAYS ways, a dialog instead.
-   */
-  private junctionMenu(j: Junction): MenuItem[] {
-    if (j.ways.length > MAX_LISTED_WAYS) {
-      return [{ label: "Arrange layers…", action: () => void this.askLayers(j) }];
-    }
-    const current = j.pairs.map(([a, b]) => this.upper(a, b)).join();
-    const all = possibleLayers(j.ways, j.pairs);
-    const item = (label: string, layers: Layers): MenuItem => ({
-      label,
-      checked: j.pairs.map(([a, b]) => upperIn(layers, a, b)).join() === current,
-      disabled: this.layersConflict(j, layers),
-      action: () => this.setLayers(j, layers),
-    });
-    const crossing = all.find((layers) => layers.length === 1);
-    const items: MenuItem[] = [
-      crossing
-        ? item("Crossing", crossing)
-        : { label: "Crossing", disabled: true },
-      ...all.filter((layers) => layers !== crossing)
-        .map((layers) => item(this.layersLabel(layers), layers)),
-    ];
-    if (items.length > MAX_LAYER_ITEMS) {
-      return [{ label: "Arrange layers…", action: () => void this.askLayers(j) }];
-    }
-    return [{ label: "Arrange layers", submenu: items }];
-  }
-
-  /** The layers top to bottom: "Up Street / Down Street + High Street / Mid River". */
-  private layersLabel(layers: Layers): string {
-    return layers.map((level) => level.map((id) => wayName(this.map.getWay(id)!)).join(" + "))
-      .join(" / ");
-  }
-
-  /**
-   * The layers would make another junction of the same pair of ways
-   * impossible: a pair meets in one way wherever it meets.
-   */
-  private layersConflict(j: Junction, layers: Layers): boolean {
-    const set = new Map<string, number | null>();
-    for (const [a, b] of j.pairs) {
-      const upper = upperIn(layers, a, b);
-      if (upper !== this.upper(a, b)) set.set(pairKey(a, b), upper);
-    }
-    if (set.size === 0) return false;
-    const upper: UpperOf = (a, b) => {
-      const key = pairKey(a, b);
-      return set.has(key) ? set.get(key)! : this.upper(a, b);
-    };
-    return this.junctions.some((o) => o !== j
-      && o.pairs.some(([a, b]) => set.has(pairKey(a, b)))
-      && !validLayers(o.ways, o.pairs, upper));
-  }
-
-  /**
-   * The dialog of a junction's layers: a level number per way, 1 on top,
-   * ways of the same number crossing. Impossible layers are refused.
-   */
-  private async askLayers(j: Junction): Promise<void> {
-    const levels = wayLevels(j.ways, j.pairs, this.upper);
-    const rows = j.ways.map((w, i) => ({ name: wayName(w), level: (levels?.get(w.id) ?? i) + 1 }));
-    const answer = await this.askLevels(rows);
-    if (!answer) return;
-    const numbers = [...new Set(answer)].sort((p, q) => p - q);
-    const layers = numbers.map((n) => j.ways.filter((_, i) => answer[i] === n).map((w) => w.id));
-    if (!validLayers(j.ways, j.pairs, (a, b) => upperIn(layers, a, b))) {
-      this.tell("These layers are not possible: a railway or water cannot cross another way "
-        + "on its level, water stays below squares, and only one way can go under water.");
-    } else if (this.layersConflict(j, layers)) {
-      this.tell("These layers contradict another junction of the same ways.");
-    } else {
-      this.setLayers(j, layers);
-    }
-  }
-
   /** Lay the junction's ways in the layers: set how each pair of them meets. */
   setLayers(j: Junction, layers: Layers): void {
     this.saveUndo();
@@ -3238,26 +2724,6 @@ export class Editor {
       if (!fixedJunction(a, b)) setUpperStreet(a, b, upperIn(layers, a, b));
     }
     this.changed();
-  }
-
-  /**
-   * Ask the width of a street, railway, waterway, fringe, or the streets of a
-   * grid; or of several of them at once.
-   */
-  private async askStreetWidth(street: { width: number } | { width: number }[]): Promise<void> {
-    const st = this.map.style;
-    const first = [street].flat()[0].width;
-    const shown = String(toMeters(first, st));
-    const answer = await this.ask("Width (m)", shown, true);
-    if (answer === null) return;
-    // Left as shown, exactly as wide: no rounding from meters.
-    const width = answer === shown ? first : toPixels(Number(answer), st);
-    const [min, max] = [toMeters(1, st), toMeters(1000, st)];
-    if (!Number.isFinite(width) || width < 1 || width > 1000) {
-      this.tell(`Width must be a number from ${min} to ${max}.`);
-      return;
-    }
-    this.setStreetWidth(street, width);
   }
 
   /** Name the object; a name emptied takes its label's mode away, so a new name shows as any. */
@@ -3277,7 +2743,7 @@ export class Editor {
     for (const s of [street].flat()) {
       s.width = width;
       const grid = this.map.grids.find((g) => g === s);
-      if (grid) this.fitGrid(grid);
+      if (grid) fitGrid(this.map, grid);
     }
     this.changed();
   }
@@ -3357,94 +2823,11 @@ export class Editor {
     if (box) this.cropTo([Math.floor(box[0]), Math.floor(box[1]), Math.ceil(box[2]), Math.ceil(box[3])]);
   }
 
-  /**
-   * The map cut to the box (map px, within the canvas), as a new map, with no
-   * undo. Border, title and scale bar keep their places by the canvas edges.
-   * What lies wholly outside is deleted: a grid or a railway network only if
-   * all of it does, a fringe with its water or if its label line does. What
-   * the edge cuts keeps its whole shape, and its label goes to the middle of
-   * its part inside: an area's to that part's centre, a street's or fringe's
-   * (one label) to the middle of its longest run inside. What lies wholly
-   * inside keeps its labels where they were.
-   */
+  /** The map cut to the box (map px, within the canvas), as a new map, with no undo (see edits.cropMap). */
   private cropTo([x1, y1, x2, y2]: Box): void {
     if (x2 - x1 < 1 || y2 - y1 < 1) return;
     const map = this.map;
-    const frame: Point[] = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
-    const within = ([x, y]: Point) => x >= x1 && x <= x2 && y >= y1 && y <= y2;
-    /** Of a shape by its convex pieces: null if wholly inside, else its parts inside (none if outside). */
-    const cut = (pieces: Point[][]) => pieces.flat().every(within) ? null : sharedAreas(pieces, [frame]);
-    const centerLabel = (a: Park | Sea, inside: Point[][]) => {
-      let [sx, sy, sw] = [0, 0, 0];
-      for (const piece of inside) {
-        const w = Math.abs(signedArea(piece));
-        const [cx, cy] = polygonCenter(piece);
-        [sx, sy, sw] = [sx + cx * w, sy + cy * w, sw + w];
-      }
-      if (sw === 0) return;
-      const [cx, cy] = areaCenter(a);
-      a.labelDx = sx / sw - cx;
-      a.labelDy = sy / sw - cy;
-    };
-    const lineLabel = (way: Street | Fringe, line: Point[]) => {
-      const runs = polylineOutside(line, [frame], true);
-      if (!way.name || runs.length === 0) return;
-      const longest = runs.reduce((a, b) => (pathLength(b) > pathLength(a) ? b : a));
-      way.labels = [this.labelPosAt(way, pointOnPath(longest, 0.5))];
-    };
-    /** The street or area is (partly) inside, its label placed if cut. */
-    const kept = (o: Street | Park | Sea, pieces: Point[][]): boolean => {
-      const inside = cut(pieces);
-      if (inside === null) return true;
-      if (inside.length === 0) return false;
-      if ("controls" in o) lineLabel(o, streetPath(o));
-      else centerLabel(o, inside);
-      return true;
-    };
-    const doomed: ObjectRef[] = [];
-    const owned = new Set([...map.grids.flatMap((g) => g.streets), ...map.stations.flatMap((s) => s.railways)]);
-    for (const s of map.streets) {
-      if (!owned.has(s.id) && !kept(s, roadPieces(s))) doomed.push({ kind: "street", id: s.id });
-    }
-    for (const g of map.grids) {
-      const streets = g.streets.map((id) => map.getStreet(id)).filter((s): s is Street => s !== undefined);
-      if (cut(convexPieces(g.points))?.length === 0 && streets.every((s) => cut(roadPieces(s))?.length === 0)) {
-        doomed.push({ kind: "grid", id: g.id });
-      }
-    }
-    for (const s of map.stations) {
-      const railways = this.stationRailways(s).map((r) => kept(r, roadPieces(r)));
-      if (!kept(s, convexPieces(s.points)) && !railways.some(Boolean)) doomed.push({ kind: "station", id: s.id });
-    }
-    const polygon = (a: Park) => convexPieces(a.points);
-    const shaped = (a: Park) => convexPieces(shapeOutline((a as Building | Castle).shape, a.points));
-    const shore = (a: Park) => roadPieces(a as Shore);
-    const areas: [ObjectKind, (a: Park) => Point[][]][] = [
-      ["park", polygon], ["district", polygon], ["building", shaped], ["castle", shaped],
-      ["block", (a) => convexPieces(blockOutline(a as Block))],
-      ["square", shore], ["basin", shore], ["sea", shore], ["island", shore],
-    ];
-    for (const [kind, pieces] of areas) {
-      for (const a of map.items(kind) as Park[]) {
-        if (!kept(a, pieces(a))) doomed.push({ kind, id: a.id });
-      }
-    }
-    for (const l of map.landmarks) {
-      if (!within([l.x, l.y])) doomed.push({ kind: "landmark", id: l.id });
-    }
-    for (const f of map.fringes) {
-      const line = this.fringeLabelPath(f);
-      if (line.length < 2 || line.every(within)) continue;
-      if (polylineOutside(line, [frame], true).length === 0) doomed.push({ kind: "fringe", id: f.id });
-      else lineLabel(f, line);
-    }
-    for (const ref of doomed) map.delete(ref);
-    for (const ref of this.movableRefs(() => true)) this.shiftObject(ref, -x1, -y1);
-    for (const sea of map.seas) this.shiftObject({ kind: "sea", id: sea.id }, -x1, -y1);
-    map.width = x2 - x1;
-    map.height = y2 - y1;
-    for (const sea of map.seas) fitSea(sea, map.width, map.height);
-    if (map.openSea) fitSea(map.openSea, map.width, map.height);
+    cropMap(map, [x1, y1, x2, y2]);
     this.setMap(map);
   }
 
@@ -3492,7 +2875,7 @@ export class Editor {
   /** A copy of the object of the map; of a railway station, with copies of its railways. */
   private copied(ref: ObjectRef): Copied {
     const obj = this.map.get(ref.kind, ref.id)!;
-    const railways = ref.kind === "station" ? this.stationRailways(obj as Station) : [];
+    const railways = ref.kind === "station" ? stationRailways(this.map, obj as Station) : [];
     return { kind: ref.kind, obj: structuredClone(obj), railways: structuredClone(railways) };
   }
 
@@ -3528,7 +2911,7 @@ export class Editor {
       }
       return { kind: c.kind, id: copy.id };
     });
-    for (const ref of refs) this.shiftObject(ref, ...move);
+    for (const ref of refs) shiftObject(this.map, ref, ...move);
     // Water and islands pasted are as if drawn where they land (see settleSurfaces).
     const refused = this.settleSurfaces(refs);
     if (refused) {

@@ -4,6 +4,7 @@ import {
   CLASH_MESSAGES, Editor, ISLAND_QUAY_MESSAGE, LABEL_OVERLAP_MESSAGE, PASTE_OFFSET, SLOT_MESSAGES, SURFACE_MESSAGES,
 } from "../src/editor";
 import { findJunctions } from "../src/geometry";
+import { askLayers } from "../src/menus";
 import { fringeShores, shoreRuns } from "../src/shores";
 import {
   CityMap, DEFAULT_TITLE, isWater, LANDMARK_LABEL_RANGE, type ObjectRef, type ShoreEnd, upperStreet, wayName,
@@ -668,7 +669,7 @@ describe("Junction of three ways", () => {
     const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     const j = findJunctions(editor.map.roads())[0];
     editor.askLevels = async () => [3, 3, 1]; // both streets under the river: two tunnels
-    await editor["askLayers"](j);
+    await askLayers(editor, j);
     expect(alert).toHaveBeenCalledOnce();
     editor.askLevels = async (ways) => {
       expect(ways).toEqual([
@@ -676,7 +677,7 @@ describe("Junction of three ways", () => {
         { name: "Mid River", level: 3 }]);
       return [3, 1, 2];
     };
-    await editor["askLayers"](j);
+    await askLayers(editor, j);
     expect(editor.map.roads()[2].over).toEqual([1]);
   });
 });
