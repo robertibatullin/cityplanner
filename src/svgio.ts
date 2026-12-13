@@ -2,13 +2,13 @@
 
 import { fitSea, fringeCourse, type Point, shoreRuns } from "./geometry";
 import {
-  type AnyShape, type Basin, BASIN_SHAPES, type BasinShape, type Block, BLOCK_OFFSET, BLOCK_PATTERNS, type BlockPattern,
+  type AnyShape, type Basin, BASIN_SHAPES, type BasinShape, type Block, BLOCK_OFFSET, BLOCK_PATTERNS,
   type Building, BUILDING_SHAPES, MAX_BLOCK_COUNT,
   type BuildingShape, type Castle, CASTLE_SHAPES, innerCorners,
-  CASTLE_PROTRUSION, CASTLE_TOWERS, type CastleShape, type CastleTowers, CityMap,
+  CASTLE_PROTRUSION, CASTLE_TOWERS, type CastleShape, CityMap,
   DEFAULT_MAP_HEIGHT,
-  DEFAULT_MAP_WIDTH, type District, type Fringe, FRINGE_TYPES, type FringeType, type Grid,
-  GRID_TYPES, GRID_WINDING, type GridType, innerIndexes, isBoxShape, type Island, ISLAND_TYPES, type IslandType, LANDMARK_KINDS, type Landmark, type LandmarkKind, type Park, type Sea, SHAPE_KINDS,
+  DEFAULT_MAP_WIDTH, type District, type Fringe, FRINGE_TYPES, type Grid,
+  GRID_TYPES, GRID_WINDING, innerIndexes, isBoxShape, type Island, ISLAND_TYPES, type IslandType, LANDMARK_KINDS, type Landmark, type LandmarkKind, type Park, type Sea, SHAPE_KINDS,
   type ShapeKind, type ShoreEnd, type Square, type Station, STREET_TYPES, type Street, type StreetType,
   ICONLESS_KINDS, type IconlessKind, DEFAULT_TITLE, type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
   type LabelMode,
@@ -60,7 +60,8 @@ export function parseMap(text: string): CityMap {
   const all = (selector: string) => Array.from(root.querySelectorAll(selector));
   // Streets are kept in the order drawn, which is by id; the file has them in layers.
   map.streets = all("g.street").map(parseStreet).sort((a, b) => a.id - b.id);
-  map.landmarks = all("g.landmark").map(parseLandmark);  map.parks = all("polygon.park").map((el) => parseArea(el, "park"));
+  map.landmarks = all("g.landmark").map(parseLandmark);
+  map.parks = all("polygon.park").map((el) => parseArea(el, "park"));
   map.districts = all("polygon.district").map(parseDistrict);
   map.buildings = all("polygon.building").map(parseBuilding);
   map.castles = all("polygon.castle").map(parseCastle);
@@ -114,11 +115,10 @@ export function parseMap(text: string): CityMap {
 
 /** The placement of the title or scale bar. */
 function parsePlacement(el: Element): Pick<Title, "vertical" | "horizontal"> {
-  const vertical = el.getAttribute("data-vertical") as Title["vertical"];
-  if (!TITLE_VERTICAL.includes(vertical)) malformed("data-vertical", vertical ?? "");
-  const horizontal = el.getAttribute("data-horizontal") as Title["horizontal"];
-  if (!TITLE_HORIZONTAL.includes(horizontal)) malformed("data-horizontal", horizontal ?? "");
-  return { vertical, horizontal };
+  return {
+    vertical: parseEnum(el, "data-vertical", TITLE_VERTICAL),
+    horizontal: parseEnum(el, "data-horizontal", TITLE_HORIZONTAL),
+  };
 }
 
 function parseTitle(el: Element): Title {
@@ -143,8 +143,7 @@ function parseStation(el: Element): Station {
 }
 
 function parseBlock(el: Element): Block {
-  const pattern = el.getAttribute("data-pattern") as BlockPattern;
-  if (!BLOCK_PATTERNS.includes(pattern)) malformed("data-pattern", pattern ?? "");
+  const pattern = parseEnum(el, "data-pattern", BLOCK_PATTERNS);
   const whole = (attr: string, min: number) => {
     const n = requiredNumber(el, attr);
     if (!Number.isInteger(n) || n < min || n > MAX_BLOCK_COUNT) malformed(attr, String(n));
@@ -175,8 +174,7 @@ function parseBlock(el: Element): Block {
 }
 
 function parseGrid(el: Element): Grid {
-  const type = el.getAttribute("data-type") as GridType;
-  if (!GRID_TYPES.includes(type)) malformed("data-type", type ?? "");
+  const type = parseEnum(el, "data-type", GRID_TYPES);
   const counts = parseIds(el, "data-counts");
   if (counts.length !== 2 || counts.some((n) => n < 0)) {
     malformed("data-counts", el.getAttribute("data-counts") ?? "");
@@ -205,8 +203,7 @@ function parseGrid(el: Element): Grid {
  * waters are read.
  */
 function parseFringe(g: Element): Fringe {
-  const type = g.getAttribute("data-type") as FringeType;
-  if (!FRINGE_TYPES.includes(type)) malformed("data-type", type ?? "");
+  const type = parseEnum(g, "data-type", FRINGE_TYPES);
   const old = g.hasAttribute("data-water");
   const end = (attr: string): ShoreEnd => {
     if (old) {
@@ -313,8 +310,7 @@ function parseLabelPositions(g: Element): number[] {
 }
 
 function parseLandmark(g: Element): Landmark {
-  const kind = g.getAttribute("data-kind") as LandmarkKind | IconlessKind;
-  if (![...LANDMARK_KINDS, ...ICONLESS_KINDS].includes(kind)) malformed("data-kind", kind ?? "");
+  const kind = parseEnum<LandmarkKind | IconlessKind>(g, "data-kind", [...LANDMARK_KINDS, ...ICONLESS_KINDS]);
   return {
     id: requiredNumber(g, "data-landmark"),
     kind,
@@ -353,8 +349,7 @@ function parseDistrict(el: Element): District {
 function parseShaped<S extends AnyShape>(
   el: Element, kind: string, shapes: readonly S[],
 ): Park & { shape: S } {
-  const shape = el.getAttribute("data-shape") as S;
-  if (!shapes.includes(shape)) malformed("data-shape", shape ?? "");
+  const shape = parseEnum(el, "data-shape", shapes);
   const count = 4 + innerCorners(shape);
   const points = isBoxShape(shape)
     ? parsePoints(el, "data-points", count, count) : parsePoints(el, "data-points", 3);
@@ -368,8 +363,7 @@ function parseBuilding(el: Element): Building {
 }
 
 function parseCastle(el: Element): Castle {
-  const towers = el.getAttribute("data-towers") as CastleTowers;
-  if (!CASTLE_TOWERS.includes(towers)) malformed("data-towers", towers ?? "");
+  const towers = parseEnum(el, "data-towers", CASTLE_TOWERS);
   // Missing in files from before towers' protrusion was set per castle.
   const protrusion = optionalNumber(el, "data-protrusion", CASTLE_PROTRUSION);
   return { ...parseShaped<CastleShape>(el, "castle", CASTLE_SHAPES), towers, protrusion };
@@ -377,8 +371,7 @@ function parseCastle(el: Element): Castle {
 
 /** Squares of older files have no lawn. */
 function parseSquare(el: Element): Square {
-  const type = el.getAttribute("data-type") ?? "auto";
-  if (type !== "auto" && type !== "pedestrian") malformed("data-type", type);
+  const type = parseEnum(el, "data-type", ["auto", "pedestrian"], "auto");
   return {
     ...parseShaped<ShapeKind>(el, "square", SHAPE_KINDS), type, over: parseIds(el, "data-over"),
     lawn: el.getAttribute("data-lawn") === "true",
@@ -394,15 +387,13 @@ function parseBasin(el: Element): Basin {
 
 /** An island; of files of older versions, with no type: an island. */
 function parseIsland(el: Element): Island {
-  const type = (el.getAttribute("data-type") ?? "island") as IslandType;
-  if (!ISLAND_TYPES.includes(type)) malformed("data-type", type);
+  const type = parseEnum<IslandType>(el, "data-type", ISLAND_TYPES, "island");
   return { ...parseShaped<BasinShape>(el, "island", BASIN_SHAPES), type };
 }
 
 /** A seashore's corners are found from the canvas size once the map is read. */
 function parseSea(el: Element): Sea {
-  const type = el.getAttribute("data-type") ?? "sea";
-  if (type !== "sea" && type !== "land") malformed("data-type", type);
+  const type = parseEnum(el, "data-type", ["sea", "land"], "sea");
   return {
     ...parseArea(el, "sea"),
     type,
@@ -435,6 +426,13 @@ function parseIds(el: Element, attr: string): number[] {
     if (!Number.isInteger(id)) malformed(attr, raw);
     return id;
   });
+}
+
+/** The attribute's value, one of `values`; missing, the fallback if given. */
+function parseEnum<T extends string>(el: Element, attr: string, values: readonly T[], fallback?: T): T {
+  const raw = el.getAttribute(attr) ?? fallback ?? null;
+  if (raw === null || !values.includes(raw as T)) malformed(attr, raw ?? "");
+  return raw as T;
 }
 
 function malformed(attr: string, raw: string): never {

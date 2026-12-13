@@ -348,6 +348,7 @@ body {
 .dialog h2 {
   margin: 0 0 4px;
   font-size: 14px;
+  white-space: pre-line; /* messages may have line breaks */
 }
 
 .dialog label {

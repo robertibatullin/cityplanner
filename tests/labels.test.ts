@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { LABEL_PADDING, type Point } from "../src/geometry";
 import {
-  declutterLabels, LABEL_CHAR_WIDTH, labelBox, labelLength, MIN_LABEL_SIZE, pathLabelBoxes,
+  declutterLabels, estimatedLength, LABEL_CHAR_WIDTH, labelBox, labelLength, MIN_LABEL_SIZE, pathLabelBoxes,
 } from "../src/labels";
 import { CityMap } from "../src/model";
 import { renderMap } from "../src/render";
@@ -10,9 +10,31 @@ const square = (x: number, y: number, size = 10): Point[] =>
   [[x, y], [x + size, y], [x + size, y + size], [x, y + size]];
 
 describe("label boxes", () => {
-  it("estimates a text's length from its letters and letter spacing", () => {
+  it("estimates a text's length from its letters and letter spacing, with no canvas to measure it", () => {
     expect(labelLength("abcd", 10)).toBeCloseTo(4 * 10 * LABEL_CHAR_WIDTH);
     expect(labelLength("abcd", 10, 2)).toBeCloseTo(4 * (10 * LABEL_CHAR_WIDTH + 2));
+    expect(estimatedLength("abcd", 10)).toBeCloseTo(4 * 10 * LABEL_CHAR_WIDTH);
+  });
+
+  it("measures a text's length on a canvas where there is one, in proportion to the font size", async () => {
+    // A canvas whose letters are 0.3 of the font size wide, "W" 0.9.
+    const context = {
+      font: "",
+      measureText(text: string) {
+        const size = Number(/^(\d+)px/.exec(this.font)![1]);
+        return { width: [...text].reduce((sum, c) => sum + (c === "W" ? 0.9 : 0.3) * size, 0) };
+      },
+    };
+    vi.stubGlobal("OffscreenCanvas", class { getContext() { return context; } });
+    vi.resetModules();
+    try {
+      const labels = await import("../src/labels");
+      expect(labels.labelLength("abcd", 10)).toBeCloseTo(12);
+      expect(labels.labelLength("WW", 20, 1)).toBeCloseTo(38);
+      expect(labels.estimatedLength("WW", 20)).toBeCloseTo(2 * 20 * LABEL_CHAR_WIDTH); // not measured
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("turns a box around its centre", () => {

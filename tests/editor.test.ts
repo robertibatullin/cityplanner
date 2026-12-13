@@ -34,6 +34,11 @@ function rightClick(el: Element): void {
   el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
 }
 
+/** Let the dialogs answered (see Editor.ask) resolve, and their actions run. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 function menuButtons(): HTMLButtonElement[] {
   return Array.from(document.querySelectorAll<HTMLButtonElement>(".context-menu button"));
 }
@@ -87,29 +92,32 @@ describe("Editor", () => {
     expect(host.querySelectorAll("text.label")).toHaveLength(1);
   });
 
-  it("changes width from the context menu and rejects bad input", () => {
+  it("changes width from the context menu and rejects bad input", async () => {
     drawStreet();
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
-    const prompt = vi.spyOn(window, "prompt");
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
+    const prompt = vi.spyOn(editor, "ask");
 
-    const setWidth = () => menuButtons().find((b) => b.textContent === "Set width…")!.click();
-    prompt.mockReturnValue("6");
+    const setWidth = async () => {
+      menuButtons().find((b) => b.textContent === "Set width…")!.click();
+      await settle();
+    };
+    prompt.mockResolvedValue("6");
     rightClick(host.querySelector("g.street polygon")!);
-    setWidth();
+    await setWidth();
     expect(editor.map.streets[0].width).toBe(6);
 
-    prompt.mockReturnValue("abc");
+    prompt.mockResolvedValue("abc");
     rightClick(host.querySelector("g.street polygon")!);
-    setWidth();
+    await setWidth();
     expect(editor.map.streets[0].width).toBe(6);
     expect(alert).toHaveBeenCalledOnce();
 
     // In meters on the map's scale: at 2 m per px, 6 px are shown as 12 m, and 10 m are 5 px.
     editor.map.style.metersPerPixel = 2;
-    prompt.mockReturnValue("10");
+    prompt.mockResolvedValue("10");
     rightClick(host.querySelector("g.street polygon")!);
-    setWidth();
-    expect(prompt).toHaveBeenLastCalledWith("Width (m):", "12");
+    await setWidth();
+    expect(prompt).toHaveBeenLastCalledWith("Width (m)", "12", true);
     expect(editor.map.streets[0].width).toBe(5);
   });
 
@@ -210,7 +218,7 @@ describe("Merging", () => {
   }
   const street = (id: number) => host.querySelector(`g.fills polygon[data-street="${id}"]`)!;
 
-  it("picks several ways by Ctrl+click, without handles; sets their width at once", () => {
+  it("picks several ways by Ctrl+click, without handles; sets their width at once", async () => {
     editor.map.addStreet([[0, 50], [200, 50]]);
     editor.map.addStreet([[300, 50], [500, 50]]);
     editor.tool = "select";
@@ -222,8 +230,9 @@ describe("Merging", () => {
     expect(host.querySelectorAll("polygon.selected")).toHaveLength(2);
     rightClick(street(2));
     expect(menuButtons().map((b) => b.textContent)).toEqual(["Set width…", "Merge"]);
-    vi.spyOn(window, "prompt").mockReturnValue("12");
+    vi.spyOn(editor, "ask").mockResolvedValue("12");
     menuButtons()[0].click();
+    await settle();
     expect(editor.map.streets.map((s) => s.width)).toEqual([12, 12]);
     expect(editor.canUndo).toBe(true);
     editor.undo();
@@ -289,7 +298,7 @@ describe("Merging", () => {
   });
 
   it("merges only ways of one kind and width", () => {
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     editor.map.addStreet([[0, 50], [200, 50]]);
     editor.map.addRailway([[300, 50], [500, 50]]);
     editor.map.addStreet([[0, 150], [200, 150]], [], 8);
@@ -301,7 +310,7 @@ describe("Merging", () => {
     expect(editor.map.streets).toHaveLength(3);
   });
 
-  it("merges quays of one shoreline along it, over the gap between them", () => {
+  it("merges quays of one shoreline along it, over the gap between them", async () => {
     editor.map.addWaterway([[0, 200], [600, 200]]); // banks at y 190 and 210
     editor.tool = "fringe";
     editor.fringeClick(50, 190);
@@ -312,7 +321,7 @@ describe("Merging", () => {
     editor.fringeClick(500, 210);
     const [a, b, c] = editor.map.fringes.map((f) => ({ kind: "fringe", id: f.id }) as const);
     expect(editor.mergeRefusal([a, c])).toContain("same shoreline");
-    vi.spyOn(window, "prompt").mockReturnValue("Long Quay");
+    vi.spyOn(editor, "ask").mockResolvedValue("Long Quay");
     editor.merge([b, a]);
     expect(editor.map.fringes).toHaveLength(2);
     const waters = editor.map.roads().filter(isWater);
@@ -320,6 +329,7 @@ describe("Merging", () => {
     const xs = shore.map(([x]) => x);
     expect([Math.min(...xs), Math.max(...xs)]).toEqual([50, 550]);
     menuButtons().at(-1)!.click(); // Other…
+    await settle();
     expect(editor.map.fringes[0].name).toBe("Long Quay");
   });
 
@@ -344,7 +354,7 @@ describe("Merging", () => {
     const before = where();
     expect(before).toEqual([[50, 200, 190], [100, 250, 210], [400, 550, 210]]);
     editor.tool = "select";
-    vi.spyOn(window, "alert").mockImplementation(() => {});
+    vi.spyOn(editor, "tell").mockImplementation(() => {});
     editor.merge([{ kind: "street", id: 1 }, { kind: "street", id: 2 }]);
     expect(editor.map.streets).toHaveLength(1);
     expect(editor.map.fringes.map((f) => [f.from.water, f.to.water])).toEqual([[1, 1], [1, 1], [1, 1]]);
@@ -637,7 +647,7 @@ describe("Junction of three ways", () => {
   });
 
   it("is arranged in a dialog when asked so, and impossible layers are refused", async () => {
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     const j = findJunctions(editor.map.roads())[0];
     editor.askLevels = async () => [3, 3, 1]; // both streets under the river: two tunnels
     await editor["askLayers"](j);
@@ -1164,7 +1174,7 @@ describe("Coordinate grid", () => {
   });
 
   it("drags a building over another to a free place; one ending on another goes back, with a message", () => {
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     editor.map.addBuilding("rectangle", [[100, 100], [200, 100], [200, 160], [100, 160]]);
     editor.map.addBuilding("rectangle", [[300, 100], [400, 100], [400, 160], [300, 160]]);
     editor.tool = "select";
@@ -1422,7 +1432,7 @@ describe("Railway network", () => {
   });
 
   it("may not overlap buildings or other stations; its railways may", async () => {
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     editor.map.addBuilding("rectangle", [[200, 320], [240, 320], [240, 340], [200, 340]]);
     await drawNetwork(); // its left railway runs over the building
     expect(editor.map.stations).toHaveLength(1);
@@ -1462,7 +1472,7 @@ describe("Railway network", () => {
 
   it("takes in a railway merged to its free end; not one merged at its station", async () => {
     await drawNetwork();
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     const free = editor.map.addRailway([[215, 330], [150, 300]]);
     editor.merge([{ kind: "street", id: free.id }, { kind: "street", id: 1 }]);
     expect(alert).not.toHaveBeenCalled();
@@ -1601,7 +1611,7 @@ describe("Building and square", () => {
   });
 
   it("squares may not overlap: drawing and moving are refused with an alert", () => {
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     editor.tool = "square";
     editor.boxClick(0, 0);
     editor.boxClick(100, 100);
@@ -1626,7 +1636,7 @@ describe("Building and square", () => {
   });
 
   it("buildings may not overlap buildings either, but may overlap squares", () => {
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     editor.tool = "building";
     editor.boxClick(0, 0);
     editor.boxClick(100, 100);
@@ -1710,21 +1720,23 @@ describe("Castle", () => {
       .toBe("#000000");
   });
 
-  it("with round towers has their protrusion set from its menu, kept off other castles", () => {
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+  it("with round towers has their protrusion set from its menu, kept off other castles", async () => {
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     editor.castleTowers = "round";
     drawCastle(100, 100);
     // 21 apart: the facing towers (30 wide, the other's at 25%) 32 apart at 50% protrusion, 27 at 100%.
     drawCastle(241, 100);
     editor.tool = "select";
-    const prompt = vi.spyOn(window, "prompt").mockReturnValue("50");
+    const prompt = vi.spyOn(editor, "ask").mockResolvedValue("50");
     rightClick(host.querySelector('g.castles polygon[data-castle="1"]')!);
     expect(menuButtons().map((b) => b.textContent)).toEqual(["Hide label", "Tower protrusion…", "Delete castle"]);
     menuButtons()[1].click();
+    await settle();
     expect(editor.map.castles[0].protrusion).toBe(50);
-    prompt.mockReturnValue("100");
+    prompt.mockResolvedValue("100");
     rightClick(host.querySelector('g.castles polygon[data-castle="1"]')!);
     menuButtons()[1].click();
+    await settle();
     expect(editor.map.castles[0].protrusion).toBe(50);
     expect(alert).toHaveBeenCalledWith(CLASH_MESSAGES.castle);
   });
@@ -1754,7 +1766,7 @@ describe("Castle", () => {
   });
 
   it("may not overlap another castle, its towers included", () => {
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     drawCastle(0, 0);
     drawCastle(130, 0); // the walls 10 apart, the bastions 7.5 out of each: overlap
     expect(editor.map.castles).toHaveLength(1);
@@ -2107,19 +2119,21 @@ describe("Street grid", () => {
     expect(editor.map.grids[0].points[0]).toEqual([0, 0]);
   });
 
-  it("is set up from its menu; Separate leaves its streets as streets", () => {
-    vi.spyOn(window, "prompt").mockReturnValue("3");
+  it("is set up from its menu; Separate leaves its streets as streets", async () => {
+    vi.spyOn(editor, "ask").mockResolvedValue("3");
     rightClick(streetEl(1));
     const labels = menuButtons().map((b) => b.textContent);
     expect(labels).toEqual(["Number of horizontal streets…", "Number of vertical streets…",
       "Street width…", "Pedestrian", "Randomness…", "Separate", "Delete grid"]);
     menuButtons()[0].click();
+    await settle();
     expect(editor.map.grids[0].counts).toEqual([3, 1]);
     expect(editor.map.streets).toHaveLength(4);
     expect(streetIds().slice(0, 2)).toEqual([1, 2]);
 
     rightClick(streetEl(1));
     menuButtons()[2].click(); // width 3
+    await settle();
     expect(editor.map.streets.every((s) => s.width === 3)).toBe(true);
 
     rightClick(streetEl(1));
@@ -2131,15 +2145,16 @@ describe("Street grid", () => {
     expect(menuButtons()[0].textContent).toBe("Add label");
   });
 
-  it("makes all its streets pedestrian at once, new ones too, and back", () => {
+  it("makes all its streets pedestrian at once, new ones too, and back", async () => {
     const pedestrian = () => editor.map.streets.map((s) => s.type === "pedestrian");
     rightClick(streetEl(1));
     menuButtons().find((b) => b.textContent === "Pedestrian")!.click();
     expect(editor.map.grids[0].pedestrian).toBe(true);
     expect(pedestrian()).toEqual([true, true]);
-    vi.spyOn(window, "prompt").mockReturnValue("3");
+    vi.spyOn(editor, "ask").mockResolvedValue("3");
     rightClick(streetEl(1));
     menuButtons()[0].click(); // 3 horizontal streets: 2 more
+    await settle();
     expect(pedestrian()).toEqual([true, true, true, true]);
     rightClick(streetEl(1));
     const toggle = menuButtons().find((b) => b.textContent === "Pedestrian")!;
@@ -2150,7 +2165,7 @@ describe("Street grid", () => {
     expect(pedestrian()).toEqual([true, true, true, true]);
   });
 
-  it("irregular: is set up by block size and dead end fraction", () => {
+  it("irregular: is set up by block size and dead end fraction", async () => {
     editor.gridType = "irregular";
     editor.tool = "grid";
     for (const [x, y] of [[300, 0], [500, 0], [500, 200], [300, 200]]) editor.polygonClick(x, y);
@@ -2159,11 +2174,12 @@ describe("Street grid", () => {
     const g = editor.map.grids[1];
     expect(g).toMatchObject({ type: "irregular", counts: [80, 20] });
     expect(g.streets.length).toBeGreaterThan(0);
-    vi.spyOn(window, "prompt").mockReturnValue("150");
+    vi.spyOn(editor, "ask").mockResolvedValue("150");
     rightClick(streetEl(g.streets[0]));
     expect(menuButtons().map((b) => b.textContent).slice(0, 2))
       .toEqual(["Block size (m)…", "Dead end fraction…"]);
     menuButtons()[0].click();
+    await settle();
     expect(g.counts).toEqual([150, 20]);
     expect(g.streets.length).toBeLessThanOrEqual(3);
   });
@@ -2575,15 +2591,16 @@ describe("Shoreline fringes", () => {
     expect(editor.map.getStreet(3)!.over).toEqual([]);
   });
 
-  it("has a menu to set its width and delete it", () => {
+  it("has a menu to set its width and delete it", async () => {
     basin([[100, 100], [300, 100], [300, 300], [100, 300]]);
     editor.fringeClick(200, 100);
     editor.fringeClick(300, 200);
     editor.tool = "select";
     rightClick(host.querySelector("g.fringe path.hit")!);
     expect(menuButtons().map((b) => b.textContent)).toEqual(["Add label", "Hide label", "Set width…", "Delete quay"]);
-    vi.spyOn(window, "prompt").mockReturnValue("35");
+    vi.spyOn(editor, "ask").mockResolvedValue("35");
     menuButtons()[2].click();
+    await settle();
     expect(editor.map.fringes[0].width).toBe(35);
     expect(editor.canCopy).toBe(false);
     editor.deleteSelected();
@@ -2591,7 +2608,7 @@ describe("Shoreline fringes", () => {
   });
 
   it("has several labels, as a street, apart from one another", () => {
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     basin([[100, 100], [500, 100], [500, 300], [100, 300]]);
     editor.fringeClick(100, 100);
     editor.fringeClick(500, 100); // along the top, 400 long
@@ -2643,7 +2660,7 @@ describe("Island", () => {
   });
 
   it("takes a quay only if wider than 2 default street widths", () => {
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     editor.boxClick(100, 100);
     editor.boxClick(140, 200); // 40 wide: 2 street widths
     editor.tool = "fringe";
@@ -2705,7 +2722,7 @@ describe("Sea background", () => {
   });
 
   it("refuses water all on water and land all on land; partly is allowed", () => {
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     seaMap();
     const box = (tool: "basin" | "island", x1: number, x2: number) => {
       editor.tool = tool;
@@ -2835,7 +2852,7 @@ describe("Basins and bays, moved water and islands", () => {
   });
 
   it("puts back a basin moved all into water, with a message; one moved partly over a waterway is a bay", () => {
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     box("basin", 100, 100, 500, 500); // Basin #1, id 1
     box("basin", 700, 100, 800, 200); // Basin #2, id 2
     dragCentre({ kind: "basin", id: 2 }, 750, 150, 300, 300);
@@ -2855,7 +2872,7 @@ describe("Basins and bays, moved water and islands", () => {
   });
 
   it("puts back water nudged by the arrow keys, or pasted, all into water", () => {
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     box("basin", 100, 100, 500, 500); // Basin #1, id 1
     box("basin", 400, 100, 510, 200); // Basin #2, id 2: its right side off Basin #1
     editor.setCoordinateGrid(true, 50); // the arrow keys move by 50
@@ -2898,7 +2915,7 @@ describe("Several labels of a street", () => {
   });
 
   it("adds a label clicked on another next to it, on the side clicked", () => {
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     editor.addLabel(street(), [305, 100]);
     expect(alert).not.toHaveBeenCalled();
     const [, added] = street().labels;
@@ -2910,7 +2927,7 @@ describe("Several labels of a street", () => {
   });
 
   it("refuses a label with no room for it anywhere along the street, nor one moved onto another", () => {
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     const short = editor.map.addStreet([[0, 300], [40, 300]]); // room for one label only
     short.name = "Long";
     editor.addLabel(short, [30, 300]);
@@ -2989,7 +3006,7 @@ describe("Several labels of a street", () => {
   });
 
   it("keeps a ring's label as a pair, apart from its other labels", () => {
-    vi.spyOn(window, "alert").mockImplementation(() => {});
+    vi.spyOn(editor, "tell").mockImplementation(() => {});
     const ring = editor.map.addRing([[0, 300], [400, 300], [400, 700], [0, 700]]);
     ring.name = "Ring";
     ring.labels = [0.25];
@@ -3160,7 +3177,7 @@ describe("Scale bar", () => {
   });
 
   it("may not take the title's place, nor the title its own", async () => {
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     editor.map.title = { ...DEFAULT_TITLE, vertical: "bottom", horizontal: "left" };
     editor.askScaleBar = async (s) => s; // the default place: bottom left
     await editor.editScaleBar();
@@ -3263,7 +3280,7 @@ describe("City block", () => {
   });
 
   it("may not have its buildings overlap a building", () => {
-    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
     editor.map.addBuilding("rectangle", [[10, 10], [30, 10], [30, 30], [10, 30]]);
     drawBlock("perimeter");
     expect(editor.map.blocks).toHaveLength(0);
@@ -3322,13 +3339,14 @@ describe("City block", () => {
     expect(b.angle).toBeCloseTo(90);
   });
 
-  it("is set up from its menu, per pattern; Separate leaves its buildings as buildings", () => {
+  it("is set up from its menu, per pattern; Separate leaves its buildings as buildings", async () => {
     drawBlock("open");
-    vi.spyOn(window, "prompt").mockReturnValue("5");
+    vi.spyOn(editor, "ask").mockResolvedValue("5");
     rightClick(buildings()[0]);
     expect(menuButtons().map((b) => b.textContent)).toEqual(["Chamfered", "Randomness…",
       "Number of buildings…", "Depth…", "Spacing…", "Corners", "Separate", "Delete city block"]);
     menuButtons()[2].click();
+    await settle();
     expect(editor.map.blocks[0].count).toBe(5);
     expect(buildings()).toHaveLength(5);
     rightClick(buildings()[0]);
@@ -3349,7 +3367,7 @@ describe("City block", () => {
     expect(editor.selection).toMatchObject({ kind: "group" });
   });
 
-  it("suburban: no anchor, no Chamfered; Separate leaves its ground as a park", () => {
+  it("suburban: no anchor, no Chamfered; Separate leaves its ground as a park", async () => {
     drawBlock("suburban");
     editor.select(ref);
     // Corners and centre only: the centre (index 4) moves it whole.
@@ -3358,11 +3376,12 @@ describe("City block", () => {
     expect(editor.moveControlPoint(ref, 4, [100, 50], [110, 50])).toBe(true);
     expect(editor.map.blocks[0].points[0][0]).toBeCloseTo(10);
     expect(host.querySelector('polygon.block[data-block="1"]')!.getAttribute("fill")).not.toBe("none");
-    vi.spyOn(window, "prompt").mockReturnValue("100");
+    vi.spyOn(editor, "ask").mockResolvedValue("100");
     rightClick(buildings()[0]);
     expect(menuButtons().map((b) => b.textContent)).toEqual(["Randomness…",
       "Number of buildings…", "Spacing…", "House offset…", "Separate", "Delete city block"]);
     menuButtons()[3].click();
+    await settle();
     expect(editor.map.blocks[0].offset).toBe(100);
     rightClick(buildings()[0]);
     menuButtons().find((b) => b.textContent === "Separate")!.click();

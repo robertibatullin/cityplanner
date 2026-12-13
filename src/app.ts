@@ -1,6 +1,7 @@
 /** Application shell: menu bar, file commands, dialogs, keyboard shortcuts, title and status. */
 
 import { type MenuItem, showContextMenu } from "./contextMenu";
+import { askValue, type FormField, showChoice, showForm, showMessage } from "./dialogs";
 import { Editor, MAX_STATION_RAILWAYS, type Tool, type WaterwayShape } from "./editor";
 import { canChooseSaveTarget, chooseSaveTarget, downloadFile, openFile, writeFile } from "./files";
 import {
@@ -68,18 +69,6 @@ const COLOR_FIELDS: [keyof MapStyle, string, string][] = [
   ["waterFill", "Water", "Water"],
 ];
 
-interface FormField {
-  label: string;
-  type: "color" | "number" | "select" | "text";
-  value: string | number;
-  min?: number;
-  max?: number;
-  /** The choices of a select field: its value is one of them. */
-  options?: string[];
-  /** Caption of the box the field is shown in, with the fields of the same group next to it. */
-  group?: string;
-}
-
 /** The min and max of a field asking in meters a size whose limits are in map px. */
 function metersRange(min: number, max: number, st: MapStyle): { min: number; max: number } {
   return { min: toMeters(min, st), max: toMeters(max, st) };
@@ -118,128 +107,6 @@ function byId<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
-/**
- * A modal form. Resolves to the values entered, or null if cancelled. Fields
- * of a group are shown in a captioned box; the boxes side by side, 2 a row.
- */
-function showForm(title: string, fields: FormField[]): Promise<string[] | null> {
-  return new Promise((resolve) => {
-    const overlay = document.createElement("div");
-    overlay.className = "dialog-overlay";
-    const form = document.createElement("form");
-    form.className = "dialog";
-    const heading = document.createElement("h2");
-    heading.textContent = title;
-    form.append(heading);
-    const groups = new Map<string, HTMLFieldSetElement>();
-    /** Where the field goes: the box of its group, made when first needed, or the form. */
-    const place = (field: FormField): HTMLElement => {
-      if (field.group === undefined) return form;
-      let box = groups.get(field.group);
-      if (!box) {
-        if (groups.size === 0) {
-          const grid = document.createElement("div");
-          grid.className = "dialog-groups";
-          form.append(grid);
-        }
-        box = document.createElement("fieldset");
-        const legend = document.createElement("legend");
-        legend.textContent = field.group;
-        box.append(legend);
-        form.querySelector(".dialog-groups")!.append(box);
-        groups.set(field.group, box);
-      }
-      return box;
-    };
-    const inputs = fields.map((field) => {
-      const label = document.createElement("label");
-      const caption = document.createElement("span");
-      caption.textContent = field.label;
-      if (field.type === "select") {
-        const select = document.createElement("select");
-        for (const option of field.options ?? []) select.add(new Option(option));
-        select.value = String(field.value);
-        label.append(caption, select);
-        place(field).append(label);
-        return select;
-      }
-      const input = document.createElement("input");
-      input.type = field.type;
-      input.value = String(field.value);
-      if (field.type === "number") {
-        input.required = true;
-        input.step = "any";
-        if (field.min !== undefined) input.min = String(field.min);
-        if (field.max !== undefined) input.max = String(field.max);
-      }
-      label.append(caption, input);
-      place(field).append(label);
-      return input;
-    });
-    const buttons = document.createElement("div");
-    buttons.className = "dialog-buttons";
-    const ok = document.createElement("button");
-    ok.type = "submit";
-    ok.textContent = "OK";
-    const cancel = document.createElement("button");
-    cancel.type = "button";
-    cancel.textContent = "Cancel";
-    buttons.append(ok, cancel);
-    form.append(buttons);
-
-    const close = (values: string[] | null) => {
-      overlay.remove();
-      resolve(values);
-    };
-    form.addEventListener("submit", (e) => {
-      e.preventDefault();
-      close(inputs.map((input) => input.value));
-    });
-    cancel.addEventListener("click", () => close(null));
-    form.addEventListener("keydown", (e) => {
-      e.stopPropagation(); // keys typed here are not editor hotkeys
-      if (e.key === "Escape") close(null);
-    });
-    overlay.append(form);
-    document.body.append(overlay);
-    inputs[0]?.focus();
-  });
-}
-
-/** A modal message with a button per choice. Resolves to the choice clicked, or null on Esc. */
-function showChoice(message: string, choices: string[]): Promise<string | null> {
-  return new Promise((resolve) => {
-    const overlay = document.createElement("div");
-    overlay.className = "dialog-overlay";
-    const box = document.createElement("div");
-    box.className = "dialog";
-    box.tabIndex = -1;
-    const heading = document.createElement("h2");
-    heading.textContent = message;
-    const buttons = document.createElement("div");
-    buttons.className = "dialog-buttons";
-    const close = (choice: string | null) => {
-      overlay.remove();
-      resolve(choice);
-    };
-    for (const choice of choices) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = choice;
-      button.addEventListener("click", () => close(choice));
-      buttons.append(button);
-    }
-    box.addEventListener("keydown", (e) => {
-      e.stopPropagation(); // not editor hotkeys
-      if (e.key === "Escape") close(null);
-    });
-    box.append(heading, buttons);
-    overlay.append(box);
-    document.body.append(overlay);
-    (buttons.firstElementChild as HTMLElement | null)?.focus();
-  });
-}
-
 /** Choices of the offer to save unsaved changes. */
 const SAVE = "Save";
 const DONT_SAVE = "Don't save";
@@ -259,6 +126,8 @@ export class App {
   constructor() {
     this.editor = new Editor(this.workspace);
     this.editor.onChange = () => this.refresh();
+    this.editor.ask = askValue;
+    this.editor.tell = showMessage;
     this.editor.askLevels = async (ways) => {
       const values = await showForm("Arrange layers: 1 = top, same number = crossing",
         ways.map(({ name, level }) => (
@@ -895,7 +764,7 @@ export class App {
       this.fileHandle = file.handle;
       this.editor.setMap(map);
     } catch (err) {
-      window.alert(`Cannot open the file:\n${(err as Error).message}`);
+      showMessage(`Cannot open the file:\n${(err as Error).message}`);
     }
   }
 
@@ -917,7 +786,7 @@ export class App {
       if (!handle) return;
       await this.write(handle);
     } catch (err) {
-      window.alert(`Cannot save the file:\n${(err as Error).message}`);
+      showMessage(`Cannot save the file:\n${(err as Error).message}`);
     }
   }
 
@@ -925,7 +794,7 @@ export class App {
     try {
       await writeFile(handle, serializeMap(this.editor.map));
     } catch (err) {
-      window.alert(`Cannot save the file:\n${(err as Error).message}`);
+      showMessage(`Cannot save the file:\n${(err as Error).message}`);
       return;
     }
     this.fileHandle = handle;

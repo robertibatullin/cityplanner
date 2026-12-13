@@ -36,6 +36,11 @@ function mid([ax, ay]: Point, [bx, by]: Point): Point {
   return [(ax + bx) / 2, (ay + by) / 2];
 }
 
+/** The point at share t of the way from p to q. */
+function lerp([px, py]: Point, [qx, qy]: Point, t: number): Point {
+  return [px + t * (qx - px), py + t * (qy - py)];
+}
+
 /**
  * Fine polyline of the curve of control points: a chain of quadratic Beziers
  * from the first point to the last, each controlled by an inner point and
@@ -564,7 +569,7 @@ export function convexIntersection(subject: Point[], clip: Point[]): Point[] {
       if (sp >= 0) out.push(p);
       if ((sp >= 0) !== (sq >= 0)) {
         const t = sp / (sp - sq);
-        out.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]);
+        out.push(lerp(p, q, t));
       }
     });
   });
@@ -1937,7 +1942,7 @@ export function segmentOutside(
     .filter((c): c is [number, number] => c !== null)
     .sort((u, v) => u[0] - v[0]);
   const [p, q] = seg;
-  const at = (t: number): Point => [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])];
+  const at = (t: number): Point => lerp(p, q, t);
   const outside: [number, number][] = [];
   const within: [number, number][] = [];
   let t = 0;
@@ -2013,24 +2018,28 @@ export function partsByLayer(line: Point[], layers: LineLayer[], rest: boolean):
 
 /** Position (0 = start, 1 = end, by length) of the point of the polyline nearest to (x, y). */
 export function projectOnPath(path: Point[], x: number, y: number): number {
-  let best = Infinity;
-  let bestAt = 0;
+  const { at, length } = nearestOnPath(path, [x, y]);
+  return length === 0 ? 0 : at / length;
+}
+
+/**
+ * The point of the polyline nearest to p: its distance from p, and from the
+ * start along the polyline; with the polyline's length.
+ */
+function nearestOnPath(path: Point[], [x, y]: Point): { dist: number; at: number; length: number } {
+  let best = { dist: Infinity, at: 0 };
   let travelled = 0;
   path.slice(1).forEach((q, i) => {
     const p = path[i];
-    const dx = q[0] - p[0];
-    const dy = q[1] - p[1];
+    const [dx, dy] = [q[0] - p[0], q[1] - p[1]];
     const length = Math.hypot(dx, dy);
     const t = length === 0 ? 0
       : Math.min(1, Math.max(0, ((x - p[0]) * dx + (y - p[1]) * dy) / (length * length)));
     const d = Math.hypot(p[0] + t * dx - x, p[1] + t * dy - y);
-    if (d < best) {
-      best = d;
-      bestAt = travelled + t * length;
-    }
+    if (d < best.dist) best = { dist: d, at: travelled + t * length };
     travelled += length;
   });
-  return travelled === 0 ? 0 : bestAt / travelled;
+  return { ...best, length: travelled };
 }
 
 /** Position (0 = start, 1 = end) of the point of the street nearest to (x, y). */
@@ -2062,8 +2071,7 @@ export function subPath(path: Point[], a: number, b: number): Point[] {
     const i = found < 0 ? path.length - 1 : Math.max(1, found);
     const [p, q] = [path[i - 1], path[i]];
     const length = along[i] - along[i - 1];
-    const k = length === 0 ? 0 : (s - along[i - 1]) / length;
-    return [p[0] + k * (q[0] - p[0]), p[1] + k * (q[1] - p[1])];
+    return lerp(p, q, length === 0 ? 0 : (s - along[i - 1]) / length);
   };
   if (total === 0) return [path[0], path[0]];
   const inner = path.filter((_, i) => along[i] > a * total && along[i] < b * total);
@@ -2081,10 +2089,7 @@ function densify(path: Point[], step: number): Point[] {
     if (i === 0) return [q];
     const p = path[i - 1];
     const n = Math.ceil(dist(p, q) / step);
-    return Array.from({ length: n }, (_, k): Point => {
-      const t = (k + 1) / n;
-      return [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])];
-    });
+    return Array.from({ length: n }, (_, k): Point => lerp(p, q, (k + 1) / n));
   });
 }
 
@@ -2358,23 +2363,6 @@ export interface FringeShores {
   shores: Point[][];
 }
 
-/** The point of the polyline nearest to p: its distance from p, and from the start along it. */
-function nearestOnPath(path: Point[], [x, y]: Point): { dist: number; at: number } {
-  let best = { dist: Infinity, at: 0 };
-  let travelled = 0;
-  path.slice(1).forEach((q, i) => {
-    const p = path[i];
-    const [dx, dy] = [q[0] - p[0], q[1] - p[1]];
-    const length = Math.hypot(dx, dy);
-    const t = length === 0 ? 0
-      : Math.min(1, Math.max(0, ((x - p[0]) * dx + (y - p[1]) * dy) / (length * length)));
-    const d = Math.hypot(p[0] + t * dx - x, p[1] + t * dy - y);
-    if (d < best.dist) best = { dist: d, at: travelled + t * length };
-    travelled += length;
-  });
-  return best;
-}
-
 /** 0 to 1 smoothly, with level ends, for t from 0 to 1. */
 function smoothStep(t: number): number {
   const u = Math.min(1, Math.max(0, t));
@@ -2554,25 +2542,30 @@ export function gridFrame(g: Grid): { origin: Point; u: Point; up: Point } {
 }
 
 /** Distance from p along unit direction d to the nearest polygon edge ahead; null if none. */
-function rayToEdge([px, py]: Point, [dx, dy]: Point, poly: Point[]): number | null {
-  let best: number | null = null;
+function rayToEdge(p: Point, d: Point, poly: Point[]): number | null {
+  const ts = edgeCrossings(p, d, poly).filter((t) => t > 1e-9);
+  return ts.length > 0 ? Math.min(...ts) : null;
+}
+
+/**
+ * Where the line p + t·d crosses the polygon's edges: the values of t, in
+ * the order of the edges. Edges parallel to it are skipped.
+ */
+function edgeCrossings([px, py]: Point, [dx, dy]: Point, poly: Point[]): number[] {
+  const ts: number[] = [];
   poly.forEach(([ax, ay], i) => {
     const [bx, by] = poly[(i + 1) % poly.length];
     const den = cross(dx, dy, bx - ax, by - ay);
     if (Math.abs(den) < 1e-12) return;
-    const t = cross(ax - px, ay - py, bx - ax, by - ay) / den;
     const s = cross(ax - px, ay - py, dx, dy) / den;
-    if (t > 1e-9 && s >= 0 && s <= 1 && (best === null || t < best)) best = t;
+    if (s >= 0 && s <= 1) ts.push(cross(ax - px, ay - py, bx - ax, by - ay) / den);
   });
-  return best;
+  return ts;
 }
 
 /** Distance from p to the segment a-b. */
 function segmentDistance(p: Point, a: Point, b: Point): number {
-  const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
-  const l2 = dx * dx + dy * dy;
-  const t = l2 === 0 ? 0 : Math.min(1, Math.max(0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2));
-  return dist(p, [a[0] + t * dx, a[1] + t * dy]);
+  return nearestOnPath([a, b], p).dist;
 }
 
 /**
@@ -2588,21 +2581,11 @@ export function gridAnchor(g: Grid): Point {
 
 /** Parts of segment p-q inside the polygon (even-odd rule), as parameter ranges. */
 function segmentInPolygon(p: Point, q: Point, poly: Point[]): [number, number][] {
-  const [dx, dy] = [q[0] - p[0], q[1] - p[1]];
-  const ts = [0, 1];
-  poly.forEach(([ax, ay], i) => {
-    const [bx, by] = poly[(i + 1) % poly.length];
-    const den = cross(dx, dy, bx - ax, by - ay);
-    if (Math.abs(den) < 1e-12) return;
-    const t = cross(ax - p[0], ay - p[1], bx - ax, by - ay) / den;
-    const s = cross(ax - p[0], ay - p[1], dx, dy) / den;
-    if (t > 0 && t < 1 && s >= 0 && s <= 1) ts.push(t);
-  });
+  const ts = [0, 1, ...edgeCrossings(p, [q[0] - p[0], q[1] - p[1]], poly).filter((t) => t > 0 && t < 1)];
   ts.sort((a, b) => a - b);
   const out: [number, number][] = [];
   ts.slice(1).forEach((t, i) => {
-    const m = (ts[i] + t) / 2;
-    if (t - ts[i] < 1e-12 || !pointInPolygon([p[0] + m * dx, p[1] + m * dy], poly)) return;
+    if (t - ts[i] < 1e-12 || !pointInPolygon(lerp(p, q, (ts[i] + t) / 2), poly)) return;
     const last = out.at(-1);
     if (last && last[1] === ts[i]) last[1] = t;
     else out.push([ts[i], t]);
@@ -2616,10 +2599,9 @@ function polylineInPolygon(line: Point[], poly: Point[]): Point[][] {
   line.slice(1).forEach((q, i) => {
     const p = line[i];
     for (const [a, b] of segmentInPolygon(p, q, poly)) {
-      const at = (t: number): Point => [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])];
       const run = runs.at(-1);
-      if (run && a === 0 && dist(run[run.length - 1], p) < 1e-9) run.push(at(b));
-      else runs.push([at(a), at(b)]);
+      if (run && a === 0 && dist(run[run.length - 1], p) < 1e-9) run.push(lerp(p, q, b));
+      else runs.push([lerp(p, q, a), lerp(p, q, b)]);
     }
   });
   return runs;

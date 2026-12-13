@@ -6,13 +6,14 @@
  * one longer than its street, or fitted into a street too narrow to read it
  * (MIN_LABEL_SIZE); a label shown from its object's menu always shows.
  * Only the view is decluttered, never the file.
- * No DOM.
+ * No DOM; texts are measured on a canvas where the browser has one.
  */
 
 import {
   type Box, boundingBox, boxesOverlap, convexIntersection, type CurvedLabelPlacement, pathLength,
   type Point, rotatePoint, subPath,
 } from "./geometry";
+import { FONT_FAMILY } from "./style";
 
 /**
  * Smallest font size (screen px) a label fitted into a street, waterway or
@@ -23,9 +24,46 @@ export const MIN_LABEL_SIZE = 8;
 /** Average width of a letter of the label font, relative to the font size. */
 export const LABEL_CHAR_WIDTH = 0.55;
 
-/** About how long the text is: each letter LABEL_CHAR_WIDTH of the font size, plus the letter spacing. */
-export function labelLength(name: string, fontSize: number, letterSpacing = 0): number {
+/**
+ * About how long the text is: each letter LABEL_CHAR_WIDTH of the font size,
+ * plus the letter spacing. The same on every machine: what boxes kept in the
+ * file are sized by (the title's frame, the scale bar's box).
+ */
+export function estimatedLength(name: string, fontSize: number, letterSpacing = 0): number {
   return name.length * (fontSize * LABEL_CHAR_WIDTH + letterSpacing);
+}
+
+/** Font size texts are measured in (see labelLength): their widths scale with it. */
+const MEASURE_SIZE = 100;
+
+/** Widths of texts measured at MEASURE_SIZE, by text. */
+const measured = new Map<string, number>();
+
+/** The browser's text measurer, in the label font at MEASURE_SIZE; null where there is none (tests). */
+let measurer: OffscreenCanvasRenderingContext2D | null | undefined;
+
+function measureText(text: string): number | null {
+  if (measurer === undefined) {
+    measurer = typeof OffscreenCanvas === "undefined" ? null : new OffscreenCanvas(1, 1).getContext("2d");
+    if (measurer) measurer.font = `${MEASURE_SIZE}px ${FONT_FAMILY}`;
+  }
+  if (!measurer) return null;
+  let width = measured.get(text);
+  if (width === undefined) {
+    width = measurer.measureText(text).width;
+    measured.set(text, width);
+  }
+  return width;
+}
+
+/**
+ * How long the text is in the label font, plus the letter spacing: measured
+ * where the browser can, otherwise estimated (see estimatedLength).
+ */
+export function labelLength(name: string, fontSize: number, letterSpacing = 0): number {
+  const width = measureText(name);
+  return width === null ? estimatedLength(name, fontSize, letterSpacing)
+    : (width * fontSize) / MEASURE_SIZE + name.length * letterSpacing;
 }
 
 /** The box a line of text of the length covers, centred at the point and turned by the angle (degrees). */

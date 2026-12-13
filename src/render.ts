@@ -60,7 +60,7 @@ import {
   suburbanPlots,
 } from "./geometry";
 import {
-  declutterLabels, type LabelArea, labelBox, labelLength, MIN_LABEL_SIZE, pathLabelBoxes,
+  declutterLabels, estimatedLength, type LabelArea, labelBox, labelLength, MIN_LABEL_SIZE, pathLabelBoxes,
 } from "./labels";
 import {
   type AnyShape, type Basin, type Block, type Border, type Building, type Castle, type CityMap, type Title, type District, type Fringe, type Grid,
@@ -335,12 +335,9 @@ export function renderMap(
       hide = [...hide, ...waters.filter((w) => w.id < s.id && boxesOverlap(box, boundingBox(roadOutline(w))))
         .flatMap((w) => hiders.get(w.id)!)];
     }
+    const attr = `data-${"corners" in s ? "sea" : isIsland(s) ? "island" : roadKind(s as Road)}`;
     for (const run of runs.filter((r) => r.water === s.id)) {
-      shorelines.append(...polylineOutside(run.line, hide).map((line) => svgEl(doc, "polyline", {
-        [`data-${"corners" in s ? "sea" : isIsland(s) ? "island" : roadKind(s as Road)}`]: String(s.id),
-        points: pointsAttr(line),
-        fill: "none", stroke: st.streetStroke, "stroke-width": STREET_STROKE_WIDTH,
-      })));
+      shorelines.append(...polylineOutside(run.line, hide).map((line) => sideLine(doc, attr, s.id, line, st)));
     }
   }
   for (const f of map.fringes) {
@@ -379,10 +376,8 @@ export function renderMap(
   // A quay's land side, as a street's side line: hidden where others cover it (see meetQuays).
   for (const { quay } of quays) {
     for (const [, outer] of bands.get(quay.id)!) {
-      sides.append(...polylineOutside(outer, hiders.get(quay.id)!).map((line) => svgEl(doc, "polyline", {
-        "data-fringe": String(quay.id), points: pointsAttr(line),
-        fill: "none", stroke: st.streetStroke, "stroke-width": STREET_STROKE_WIDTH,
-      })));
+      sides.append(...polylineOutside(outer, hiders.get(quay.id)!)
+        .map((line) => sideLine(doc, "data-fringe", quay.id, line, st)));
     }
   }
   for (const s of map.streets.filter((r) => r.type === "railway")) {
@@ -461,11 +456,9 @@ function renderTitle(doc: Document, map: CityMap, t: Title): SVGGElement {
     "data-enclosed": String(t.enclosed), "data-font-size": t.fontSize, "data-color": t.color,
   });
   const pad = TITLE_PADDING * t.fontSize;
-  const [w, h] = [labelLength(t.text, t.fontSize) + 2 * pad, t.fontSize + 2 * pad];
-  const inset = (map.border?.width ?? 0) + TITLE_MARGIN * t.fontSize;
-  const x = t.horizontal === "left" ? inset
-    : t.horizontal === "right" ? map.width - inset - w : (map.width - w) / 2;
-  const y = t.vertical === "top" ? inset : map.height - inset - h;
+  // Estimated, not measured: the frame, kept in the file, is the same on every machine.
+  const [w, h] = [estimatedLength(t.text, t.fontSize) + 2 * pad, t.fontSize + 2 * pad];
+  const [x, y] = slotCorner(map, t, w, h, t.fontSize);
   if (t.enclosed) {
     g.append(svgEl(doc, "rect", {
       "data-title": "1", x, y, width: w, height: h,
@@ -480,6 +473,19 @@ function renderTitle(doc: Document, map: CityMap, t: Title): SVGGElement {
   text.textContent = t.text;
   g.append(text);
   return g;
+}
+
+/**
+ * The top left corner of a box w by h placed at the canvas edges as the title
+ * or scale bar is: TITLE_MARGIN font sizes in from them, and from the border.
+ */
+function slotCorner(
+  map: CityMap, { vertical, horizontal }: Pick<Title, "vertical" | "horizontal">, w: number, h: number,
+  fontSize: number,
+): Point {
+  const inset = (map.border?.width ?? 0) + TITLE_MARGIN * fontSize;
+  const x = horizontal === "left" ? inset : horizontal === "right" ? map.width - inset - w : (map.width - w) / 2;
+  return [x, vertical === "top" ? inset : map.height - inset - h];
 }
 
 /** A length in meters as the scale bar marks it: in km from 1000 m. */
@@ -503,13 +509,10 @@ function renderScaleBar(doc: Document, map: CityMap, s: ScaleBar): SVGGElement {
   const end = lengthText(s.length);
   const length = toPixels(s.length, map.style); // kept in meters, drawn on the map's scale
   // The marks are centred over the bar's ends: half of each sticks out of it.
-  const [left, right] = [labelLength("0", f) / 2, labelLength(end, f) / 2];
+  const [left, right] = [estimatedLength("0", f) / 2, estimatedLength(end, f) / 2]; // as the title's
   const barHeight = SCALE_BAR_HEIGHT * f;
   const [w, h] = [left + length + right + 2 * pad, f + barHeight + 2 * pad];
-  const inset = (map.border?.width ?? 0) + TITLE_MARGIN * f;
-  const x = s.horizontal === "left" ? inset
-    : s.horizontal === "right" ? map.width - inset - w : (map.width - w) / 2;
-  const y = s.vertical === "top" ? inset : map.height - inset - h;
+  const [x, y] = slotCorner(map, s, w, h, f);
   g.append(svgEl(doc, "rect", {
     "data-scale-bar": "1", x, y, width: w, height: h,
     fill: map.style.landColor, stroke: BORDER_COLOR, "stroke-width": TITLE_FRAME_WIDTH,
@@ -887,12 +890,7 @@ function renderFringe(
       }));
     }
   }
-  for (const line of bridges) {
-    g.append(svgEl(doc, "polyline", {
-      "data-fringe": id, points: pointsAttr(line), fill: "none",
-      stroke: st.streetStroke, "stroke-width": STREET_STROKE_WIDTH,
-    }));
-  }
+  g.append(...bridges.map((line) => sideLine(doc, "data-fringe", f.id, line, st)));
   return g;
 }
 
@@ -927,12 +925,15 @@ function renderStreetFill(doc: Document, s: Street, st: MapStyle): SVGGElement {
 function renderRoadSides(
   doc: Document, r: Road, show: (line: Point[]) => Point[][], st: MapStyle,
 ): SVGPolylineElement[] {
-  return roadSides(r)
-    .flatMap(show)
-    .map((run) => svgEl(doc, "polyline", {
-      [roadAttr(r)]: String(r.id), points: pointsAttr(run), fill: "none",
-      stroke: st.streetStroke, "stroke-width": STREET_STROKE_WIDTH,
-    }));
+  return roadSides(r).flatMap(show).map((run) => sideLine(doc, roadAttr(r), r.id, run, st));
+}
+
+/** A run of a street's side line, shoreline or the like, of the object `attr` and `id` name. */
+function sideLine(doc: Document, attr: string, id: number, line: Point[], st: MapStyle): SVGPolylineElement {
+  return svgEl(doc, "polyline", {
+    [attr]: String(id), points: pointsAttr(line), fill: "none",
+    stroke: st.streetStroke, "stroke-width": STREET_STROKE_WIDTH,
+  });
 }
 
 /** A square's main shape: its fill; its outline is drawn with the street sides. */
@@ -996,7 +997,7 @@ function renderBlock(doc: Document, b: Block, st: MapStyle): SVGElement[] {
     "data-points": pointsAttr(b.points),
     points: pointsAttr(blockOutline(b)), fill: suburban ? st.parkFill : "none", stroke: "none",
   });
-  const ring = (points: Point[]) => `M${points.map(([x, y]) => `${fmt(x)} ${fmt(y)}`).join("L")}Z`;
+  const ring = (points: Point[]) => `${pathData(points)}Z`;
   const plots = suburban
     ? [svgEl(doc, "path", {
       "data-block": id, d: suburbanPlots(b).map(ring).join(""), fill: "none",

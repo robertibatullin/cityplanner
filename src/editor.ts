@@ -356,6 +356,13 @@ export class Editor {
   askScaleBar: (scaleBar: ScaleBar) => Promise<ScaleBar | null> = async () => null;
   /** Asks what the population tool needs; null if cancelled. Set by the application. */
   askPopulation: () => Promise<PopulationInputs | null> = async () => null;
+  /**
+   * Asks one value, a number if `number`, starting from `value`: resolves to
+   * the text entered, or null if cancelled. Set by the application.
+   */
+  ask: (label: string, value: string, number?: boolean) => Promise<string | null> = async () => null;
+  /** Shows a message: why something was refused. Set by the application. */
+  tell: (message: string) => void = () => {};
   /** The measurement shown, if any. */
   measurement: Measurement | null = null;
 
@@ -933,7 +940,7 @@ export class Editor {
     const hit = this.shorePointAt([x, y]);
     if (!hit) return;
     if (this.fringeType === "quay" && this.islandTooSmall([[hit.end.water, hit.end.side]])) {
-      window.alert(ISLAND_QUAY_MESSAGE);
+      this.tell(ISLAND_QUAY_MESSAGE);
       return;
     }
     if (this.pending.length === 0) {
@@ -945,7 +952,7 @@ export class Editor {
     const course = start && this.fringeCourse(start.end, hit.end, false);
     if (!course) return;
     if (this.fringeType === "quay" && this.islandTooSmall(course.via)) {
-      window.alert(ISLAND_QUAY_MESSAGE);
+      this.tell(ISLAND_QUAY_MESSAGE);
       return;
     }
     this.saveUndo();
@@ -1030,7 +1037,7 @@ export class Editor {
     };
     if (tool === "building" || tool === "castle" || tool === "square") {
       if (this.clashTest()([{ kind: tool, obj: tool === "castle" ? castle : { shape, points } }])) {
-        window.alert(CLASH_MESSAGES[tool]);
+        this.tell(CLASH_MESSAGES[tool]);
         return;
       }
     }
@@ -1069,7 +1076,7 @@ export class Editor {
   private wrongSurface(points: Point[], water: boolean, shores = this.map.shores(), alert = true): string | null {
     if (!points.every((p) => this.wetAt(p, shores) === water)) return null;
     const message = SURFACE_MESSAGES[water ? "water" : "land"];
-    if (alert) window.alert(message);
+    if (alert) this.tell(message);
     return message;
   }
 
@@ -1496,7 +1503,7 @@ export class Editor {
     this.clashed = null;
     if (!this.moveControlPoint(ref, index, at, [at[0] + dx * step, at[1] + dy * step])) {
       if (!repeat) this.undoStack.pop();
-      if (this.clashed && !repeat) window.alert(CLASH_MESSAGES[this.clashed]);
+      if (this.clashed && !repeat) this.tell(CLASH_MESSAGES[this.clashed]);
       this.clashed = null;
       return true;
     }
@@ -1504,7 +1511,7 @@ export class Editor {
     if (refused) {
       this.map = before ?? this.undoStack.pop()!;
       this.changed();
-      if (!repeat) window.alert(refused);
+      if (!repeat) this.tell(refused);
     } else if (ref.kind === "basin" || ref.kind === "island") {
       this.changed(); // a new name or type
     }
@@ -1765,7 +1772,7 @@ export class Editor {
     if (this.stale) this.redraw(); // the drag's changes, drawn once it ends
     if (!drag.last) drag.click?.();
     else drag.end?.();
-    if (refused) window.alert(refused);
+    if (refused) this.tell(refused);
   }
 
   // ---------- editing ----------
@@ -2256,7 +2263,7 @@ export class Editor {
     const title = await this.askTitle(this.map.title ?? { ...DEFAULT_TITLE });
     if (!title) return;
     if (!title.text.trim()) this.setFrame("title", null);
-    else if (this.map.scaleBar && sameSlot(title, this.map.scaleBar)) window.alert(SLOT_MESSAGES.title);
+    else if (this.map.scaleBar && sameSlot(title, this.map.scaleBar)) this.tell(SLOT_MESSAGES.title);
     else this.setFrame("title", title);
   }
 
@@ -2269,7 +2276,7 @@ export class Editor {
   async editScaleBar(): Promise<void> {
     const scaleBar = await this.askScaleBar(this.map.scaleBar ?? { ...DEFAULT_SCALE_BAR });
     if (!scaleBar) return;
-    if (this.map.title && sameSlot(scaleBar, this.map.title)) window.alert(SLOT_MESSAGES.scaleBar);
+    if (this.map.title && sameSlot(scaleBar, this.map.title)) this.tell(SLOT_MESSAGES.scaleBar);
     else this.setFrame("scaleBar", scaleBar);
   }
 
@@ -2343,7 +2350,7 @@ export class Editor {
   addLabel(way: Street | Fringe, p: Point): void {
     const pos = this.freeLabelPos(way, this.labelPosAt(way, p));
     if (pos === undefined) {
-      window.alert(LABEL_OVERLAP_MESSAGE);
+      this.tell(LABEL_OVERLAP_MESSAGE);
       return;
     }
     const labels = [...way.labels, pos];
@@ -2479,18 +2486,28 @@ export class Editor {
     ];
   }
 
-  /** Ask a whole number from 0 to max for the grid, set it and rebuild the grid's streets. */
-  private askGridNumber(
-    g: Grid, label: string, value: number, max: number, set: (n: number) => void,
-  ): void {
-    const answer = window.prompt(`${label} (0 to ${max}):`, String(value));
-    if (answer === null) return;
+  /**
+   * Ask a number from min to max, a whole one if `whole`, starting from
+   * `value`: null if cancelled, or refused with a message.
+   */
+  private async askNumber(label: string, value: number, min: number, max: number, whole = false):
+    Promise<number | null> {
+    const answer = await this.ask(`${label} (${min} to ${max})`, String(value), true);
+    if (answer === null) return null;
     const n = Number(answer);
-    if (!Number.isInteger(n) || n < 0 || n > max) {
-      window.alert(`${label} must be a whole number from 0 to ${max}.`);
-      return;
+    if (!Number.isFinite(n) || (whole && !Number.isInteger(n)) || n < min || n > max) {
+      this.tell(`${label} must be a ${whole ? "whole " : ""}number from ${min} to ${max}.`);
+      return null;
     }
-    if (n === value) return;
+    return n;
+  }
+
+  /** Ask a whole number from 0 to max for the grid, set it and rebuild the grid's streets. */
+  private async askGridNumber(
+    g: Grid, label: string, value: number, max: number, set: (n: number) => void,
+  ): Promise<void> {
+    const n = await this.askNumber(label, value, 0, max, true);
+    if (n === null || n === value) return;
     this.saveUndo();
     set(n);
     this.fitGrid(g);
@@ -2536,28 +2553,29 @@ export class Editor {
   // ---------- castles ----------
 
   /** Ask a castle's tower protrusion (see Castle.protrusion), 0 to 100, and set it (see setCastle). */
-  private askProtrusion(c: Castle): void {
-    const answer = window.prompt("Tower protrusion, % of tower width (0 to 100):", String(c.protrusion));
-    if (answer === null) return;
-    const n = Number(answer);
-    if (!Number.isFinite(n) || n < 0 || n > 100) {
-      window.alert("Tower protrusion must be a number from 0 to 100.");
-      return;
-    }
-    this.setCastle(c, { protrusion: n });
+  private async askProtrusion(c: Castle): Promise<void> {
+    const n = await this.askNumber("Tower protrusion, % of tower width", c.protrusion, 0, 100);
+    if (n !== null) this.setCastle(c, { protrusion: n });
   }
 
   /** Change the castle's values; refused, with a message, if it would then overlap another. */
   setCastle(c: Castle, values: Partial<Castle>): void {
-    const changed = { ...c, ...values };
-    if (JSON.stringify(changed) === JSON.stringify(c)) return;
-    if (this.clashes([{ kind: "castle", id: c.id }], [{ kind: "castle", obj: changed }])) {
-      window.alert(CLASH_MESSAGES.castle);
-      this.clashed = null;
+    this.setShaped("castle", c, values);
+  }
+
+  /**
+   * Change the values of a castle or city block; refused, with a message, if
+   * it (its buildings) would then overlap another it may not (see clashing).
+   */
+  private setShaped<K extends "castle" | "block">(kind: K, obj: MapObjects[K], values: Partial<MapObjects[K]>): void {
+    const changed = { ...obj, ...values };
+    if (JSON.stringify(changed) === JSON.stringify(obj)) return;
+    if (this.clashTest([{ kind, id: obj.id }])([{ kind, obj: changed }])) {
+      this.tell(CLASH_MESSAGES[kind]);
       return;
     }
     this.saveUndo();
-    Object.assign(c, values);
+    Object.assign(obj, values);
     this.changed();
   }
 
@@ -2567,7 +2585,7 @@ export class Editor {
   private addBlock(corners: Point[]): void {
     const block = { ...new CityMap().addBlock(this.blockPattern, corners), id: 0 };
     if (this.clashTest()([{ kind: "block", obj: block }])) {
-      window.alert(CLASH_MESSAGES.block);
+      this.tell(CLASH_MESSAGES.block);
       return;
     }
     this.saveUndo();
@@ -2608,28 +2626,15 @@ export class Editor {
   }
 
   /** Ask a whole number from min to max for the block and set it (see setBlock). */
-  private askBlockNumber(b: Block, label: string, key: BlockNumber, min: number, max: number): void {
-    const answer = window.prompt(`${label} (${min} to ${max}):`, String(b[key]));
-    if (answer === null) return;
-    const n = Number(answer);
-    if (!Number.isInteger(n) || n < min || n > max) {
-      window.alert(`${label} must be a whole number from ${min} to ${max}.`);
-      return;
-    }
-    this.setBlock(b, { [key]: n });
+  private async askBlockNumber(b: Block, label: string, key: BlockNumber, min: number, max: number):
+    Promise<void> {
+    const n = await this.askNumber(label, b[key], min, max, true);
+    if (n !== null) this.setBlock(b, { [key]: n });
   }
 
   /** Change the block's values; refused, with a message, if its buildings would then overlap others. */
   setBlock(b: Block, values: Partial<Block>): void {
-    const changed = { ...b, ...values };
-    if (JSON.stringify(changed) === JSON.stringify(b)) return;
-    if (this.clashTest([{ kind: "block", id: b.id }])([{ kind: "block", obj: changed }])) {
-      window.alert(CLASH_MESSAGES.block);
-      return;
-    }
-    this.saveUndo();
-    Object.assign(b, values);
-    this.changed();
+    this.setShaped("block", b, values);
   }
 
   /**
@@ -2667,7 +2672,7 @@ export class Editor {
    */
   async addStation(corners: Point[]): Promise<void> {
     if (this.clashTest()([{ kind: "station", obj: { shape: "rectangle", points: corners } }])) {
-      window.alert(CLASH_MESSAGES.station);
+      this.tell(CLASH_MESSAGES.station);
       return;
     }
     this.pending = [];
@@ -2676,7 +2681,7 @@ export class Editor {
     if (!answer) return;
     const { sides, count } = answer;
     if (!Number.isInteger(count) || count < 1 || count > MAX_STATION_RAILWAYS) {
-      window.alert(`The number of railways must be a whole number from 1 to ${MAX_STATION_RAILWAYS}.`);
+      this.tell(`The number of railways must be a whole number from 1 to ${MAX_STATION_RAILWAYS}.`);
       return;
     }
     this.saveUndo();
@@ -2909,7 +2914,7 @@ export class Editor {
   merge(refs: ObjectRef[], at: Point = [0, 0]): void {
     const refusal = this.mergeRefusal(refs);
     if (refusal) {
-      window.alert(refusal);
+      this.tell(refusal);
       return;
     }
     const ways = refs.map((r) => this.map.getWay(r.id)!);
@@ -3065,8 +3070,9 @@ export class Editor {
       {
         label: "Other…",
         action: () => {
-          const answer = window.prompt("Name:", way.name);
-          if (answer !== null) name(answer.trim());
+          void this.ask("Name", way.name).then((answer) => {
+            if (answer !== null) name(answer.trim());
+          });
         },
       },
     ];
@@ -3206,10 +3212,10 @@ export class Editor {
     const numbers = [...new Set(answer)].sort((p, q) => p - q);
     const layers = numbers.map((n) => j.ways.filter((_, i) => answer[i] === n).map((w) => w.id));
     if (!validLayers(j.ways, j.pairs, (a, b) => upperIn(layers, a, b))) {
-      window.alert("These layers are not possible: a railway or water cannot cross another way "
+      this.tell("These layers are not possible: a railway or water cannot cross another way "
         + "on its level, water stays below squares, and only one way can go under water.");
     } else if (this.layersConflict(j, layers)) {
-      window.alert("These layers contradict another junction of the same ways.");
+      this.tell("These layers contradict another junction of the same ways.");
     } else {
       this.setLayers(j, layers);
     }
@@ -3228,17 +3234,17 @@ export class Editor {
    * Ask the width of a street, railway, waterway, fringe, or the streets of a
    * grid; or of several of them at once.
    */
-  private askStreetWidth(street: { width: number } | { width: number }[]): void {
+  private async askStreetWidth(street: { width: number } | { width: number }[]): Promise<void> {
     const st = this.map.style;
     const first = [street].flat()[0].width;
     const shown = String(toMeters(first, st));
-    const answer = window.prompt("Width (m):", shown);
+    const answer = await this.ask("Width (m)", shown, true);
     if (answer === null) return;
     // Left as shown, exactly as wide: no rounding from meters.
     const width = answer === shown ? first : toPixels(Number(answer), st);
     const [min, max] = [toMeters(1, st), toMeters(1000, st)];
     if (!Number.isFinite(width) || width < 1 || width > 1000) {
-      window.alert(`Width must be a number from ${min} to ${max}.`);
+      this.tell(`Width must be a number from ${min} to ${max}.`);
       return;
     }
     this.setStreetWidth(street, width);
@@ -3517,7 +3523,7 @@ export class Editor {
     const refused = this.settleSurfaces(refs);
     if (refused) {
       this.map = this.undoStack.pop()!;
-      window.alert(refused);
+      this.tell(refused);
       return;
     }
     this.selection = refs.length === 1 ? refs[0] : { kind: "group", refs };
