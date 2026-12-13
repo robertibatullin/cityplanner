@@ -161,14 +161,26 @@ export function mapLayout(map: CityMap): MapLayout {
  * zoom, as the editor shows it at that
  * zoom: labels are left out that would overlap more important ones, or that
  * are longer than their streets, or whose text fitted into a street is
- * smaller than MIN_LABEL_SIZE on screen (see labels.ts).
+ * smaller than MIN_LABEL_SIZE on screen (see labels.ts). The ids of its
+ * definitions (label paths, masks, clips, filters) begin with `idPrefix`, so
+ * that two pictures in one page do not share them.
  */
-export function renderMap(doc: Document, map: CityMap, zoom?: number, layout?: MapLayout): SVGSVGElement {
+export function renderMap(
+  doc: Document, map: CityMap, zoom?: number, layout?: MapLayout, idPrefix = "",
+): SVGSVGElement {
   // The shapes' outlines and pieces computed once (see withShapeCache).
-  return withShapeCache(() => drawMap(doc, map, zoom, layout ?? mapLayout(map)));
+  return withShapeCache(() => drawMap(doc, map, zoom, layout ?? mapLayout(map), idPrefix));
 }
 
-function drawMap(doc: Document, map: CityMap, zoom: number | undefined, layout: MapLayout): SVGSVGElement {
+/** A picture's <defs>, and the ids of what is put in it (see renderMap). */
+interface Defs {
+  el: SVGDefsElement;
+  id: (name: string) => string;
+}
+
+function drawMap(
+  doc: Document, map: CityMap, zoom: number | undefined, layout: MapLayout, idPrefix: string,
+): SVGSVGElement {
   const st = map.style;
   const svg = svgEl(doc, "svg", {
     width: map.width,
@@ -213,7 +225,7 @@ function drawMap(doc: Document, map: CityMap, zoom: number | undefined, layout: 
   const visibleRuns = (r: Road, line: Point[]) => partsByLayer(line, tunnelLayers(r, false), true)
     .flatMap((run) => polylineOutside(run, hiders.get(r.id)!));
 
-  const defs = svgEl(doc, "defs");
+  const defs: Defs = { el: svgEl(doc, "defs"), id: (name) => idPrefix + name };
   const districts = svgEl(doc, "g", { class: "districts" });
   const water = svgEl(doc, "g", { class: "water" });
   const fringes = svgEl(doc, "g", { class: "fringes" });
@@ -318,10 +330,10 @@ function drawMap(doc: Document, map: CityMap, zoom: number | undefined, layout: 
     const box = roadBox(s);
     const onIt = map.parks.filter((p) => boxesOverlap(box, boundingBox(p.points)));
     if (onIt.length > 0) {
-      const clipId = `island-clip-${s.id}`;
+      const clipId = defs.id(`island-clip-${s.id}`);
       const clip = svgEl(doc, "clipPath", { id: clipId });
       clip.append(svgEl(doc, "polygon", { points: pointsAttr(roadOutline(s)) }));
-      defs.append(clip);
+      defs.el.append(clip);
       const g = svgEl(doc, "g", { class: "island-parks", "clip-path": `url(#${clipId})` });
       g.append(...onIt.map((p) => svgEl(doc, "polygon", {
         "data-park": String(p.id), points: pointsAttr(p.points), ...parkPaint(st),
@@ -423,7 +435,7 @@ function drawMap(doc: Document, map: CityMap, zoom: number | undefined, layout: 
   });
   const grids = svgEl(doc, "g", { class: "grids" });
   grids.append(...map.grids.map((g) => renderGrid(doc, g)));
-  if (defs.childElementCount > 0) svg.append(defs);
+  if (defs.el.childElementCount > 0) svg.append(defs.el);
   svg.append(parks, water, castles, fringes, fills, sides, shorelines, railways, tunnelSides,
     buildings, landmarks, districts, labels, grids);
   if (map.border) svg.append(renderBorder(doc, map, map.border));
@@ -730,8 +742,8 @@ function streetFill(s: { type: string }, st: MapStyle): string {
  * them do: the water over its tunnel, the islands over that water, where it
  * comes up, and the quays over it; so that what lies there shows.
  */
-function cutMask(doc: Document, defs: SVGDefsElement, r: Road, cuts: [Point[], string][]): string {
-  const id = `cut-mask-${r.id}`;
+function cutMask(doc: Document, defs: Defs, r: Road, cuts: [Point[], string][]): string {
+  const id = defs.id(`cut-mask-${r.id}`);
   const [x1, y1, x2, y2] = roadBox(r);
   const box = { x: x1 - 1, y: y1 - 1, width: x2 - x1 + 2, height: y2 - y1 + 2 };
   const mask = svgEl(doc, "mask", { id, maskUnits: "userSpaceOnUse", ...box });
@@ -739,7 +751,7 @@ function cutMask(doc: Document, defs: SVGDefsElement, r: Road, cuts: [Point[], s
   for (const [outline, fill] of cuts) {
     mask.append(svgEl(doc, "polygon", { points: pointsAttr(outline), fill }));
   }
-  defs.append(mask);
+  defs.el.append(mask);
   return `url(#${id})`;
 }
 
@@ -817,27 +829,28 @@ const HILL_SHADE_OPACITY = 0.25;
  * Its outline is stroked, shifted up left, blurred and clipped to the hill.
  * Clicks pass through it.
  */
-function renderHillShade(doc: Document, defs: SVGDefsElement, h: Island): SVGGElement {
+function renderHillShade(doc: Document, defs: Defs, h: Island): SVGGElement {
   const outline = roadOutline(h);
   const [x0, y0, x1, y1] = boundingBox(outline);
   const w = HILL_SHADE * Math.min(x1 - x0, y1 - y0);
-  const clip = svgEl(doc, "clipPath", { id: `hill-clip-${h.id}` });
+  const [clipId, blurId] = [defs.id(`hill-clip-${h.id}`), defs.id(`hill-blur-${h.id}`)];
+  const clip = svgEl(doc, "clipPath", { id: clipId });
   clip.append(svgEl(doc, "polygon", { points: pointsAttr(outline) }));
   // The filter's region holds the whole blurred stroke.
   const blur = svgEl(doc, "filter", {
-    id: `hill-blur-${h.id}`, filterUnits: "userSpaceOnUse",
+    id: blurId, filterUnits: "userSpaceOnUse",
     x: fmt(x0 - 4 * w), y: fmt(y0 - 4 * w), width: fmt(x1 - x0 + 8 * w), height: fmt(y1 - y0 + 8 * w),
   });
   blur.append(svgEl(doc, "feGaussianBlur", { stdDeviation: fmt(w / 2) }));
-  defs.append(clip, blur);
+  defs.el.append(clip, blur);
   const g = svgEl(doc, "g", {
-    class: "hill-shade", "data-island": String(h.id), "clip-path": `url(#hill-clip-${h.id})`,
+    class: "hill-shade", "data-island": String(h.id), "clip-path": `url(#${clipId})`,
     "pointer-events": "none",
   });
   g.append(svgEl(doc, "polygon", {
     points: pointsAttr(outline.map(([x, y]): Point => [x - w, y - w])),
     fill: "none", stroke: "#000000", "stroke-width": fmt(2 * w), "stroke-linejoin": "round",
-    opacity: HILL_SHADE_OPACITY, filter: `url(#hill-blur-${h.id})`,
+    opacity: HILL_SHADE_OPACITY, filter: `url(#${blurId})`,
   }));
   return g;
 }
@@ -1084,7 +1097,7 @@ function pathData(points: Point[]): string {
  * longer than the street) and the street's length.
  */
 function renderStreetLabels(
-  doc: Document, defs: SVGDefsElement, s: Street, color: string, st: MapStyle,
+  doc: Document, defs: Defs, s: Street, color: string, st: MapStyle,
 ): { texts: SVGTextElement[]; boxes: Point[][]; length: number; fontSize: number }[] {
   return s.labels.map((pos, k) => {
     const label = renderStreetLabel(doc, defs, s, color, st, pos, k);
@@ -1095,7 +1108,7 @@ function renderStreetLabels(
 
 /** Label k of the street, at `pos` along it (see renderStreetLabels). */
 function renderStreetLabel(
-  doc: Document, defs: SVGDefsElement, s: Street, color: string, st: MapStyle, pos: number, k: number,
+  doc: Document, defs: Defs, s: Street, color: string, st: MapStyle, pos: number, k: number,
 ): { texts: SVGTextElement[]; boxes: Point[][]; length: number; fontSize: number } {
   if (isStraight(s)) {
     const lp = labelPlacement(s, st.fontSize, pos);
@@ -1130,11 +1143,11 @@ function renderStreetLabel(
  * apart the paths of an object's labels, if it has more than one.
  */
 function renderPathLabel(
-  doc: Document, defs: SVGDefsElement, kind: string, id: number, name: string,
+  doc: Document, defs: Defs, kind: string, id: number, name: string,
   lp: CurvedLabelPlacement, color: string, part = "",
 ): SVGTextElement {
-  const pathId = `${kind}-label-path-${id}${part}`;
-  defs.append(svgEl(doc, "path", { id: pathId, d: pathData(lp.path) }));
+  const pathId = defs.id(`${kind}-label-path-${id}${part}`);
+  defs.el.append(svgEl(doc, "path", { id: pathId, d: pathData(lp.path) }));
   const text = renderLabel(doc, kind, id, "", 0, 0, lp.fontSize, color);
   text.removeAttribute("x");
   text.removeAttribute("y");

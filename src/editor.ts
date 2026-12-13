@@ -3633,19 +3633,10 @@ export class Editor {
   private showDragged(): void {
     const refs = this.draggedRefs();
     if (refs.length === 0) return;
-    const picture = renderMap(document, this.viewMap(refs), this.zoom);
+    // Its ids (label paths, masks, clips) apart from the map's, as drawn when the drag began.
+    const picture = renderMap(document, this.viewMap(refs), this.zoom, undefined, "drag-");
     const preview = svgEl(document, "g", { class: "drag-preview" });
     preview.append(...Array.from(picture.children).filter((el) => !el.matches("rect.land")));
-    // Its ids (label paths, masks, clips) are the map's too, where the first, as drawn when the
-    // drag began, would win: renamed, and referred to by the new names.
-    const ids = new Set(Array.from(preview.querySelectorAll("[id]"), (el) => el.id));
-    for (const el of [preview, ...Array.from(preview.querySelectorAll("*"))]) {
-      if (ids.has(el.id)) el.id = `drag-${el.id}`;
-      for (const attr of Array.from(el.attributes)) {
-        const value = attr.value.replace(/#([\w-]+)/g, (ref, id: string) => (ids.has(id) ? `#drag-${id}` : ref));
-        if (value !== attr.value) el.setAttribute(attr.name, value);
-      }
-    }
     this.scaleIcons(preview);
     for (const ref of refs) preview.querySelector(this.mainShapeSelector(ref))?.classList.add("selected");
     if (this.dragPreview) {
