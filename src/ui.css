@@ -26,8 +26,13 @@ body {
   background: none;
 }
 
-.menubar button:hover {
+.menubar button:hover:enabled {
   background: #e6eef8;
+}
+
+/* The Draw menu in Layout, the Pages menu in Draw (see App.refresh). */
+.menubar button:disabled {
+  color: #aaa;
 }
 
 .middle {
@@ -62,13 +67,23 @@ body {
   color: #333;
 }
 
-.palette button:hover {
+.palette button:hover:enabled {
   background: #e6eef8;
 }
 
 .palette button.active {
   background: #cfe0f5;
   border-color: #7aa7d8;
+}
+
+/* The drawing tools, in Layout. */
+.palette button:disabled {
+  color: #b0b0b0;
+}
+
+/* The mode switch, Draw and Layout, apart from the tools below it. */
+.palette button.mode + button:not(.mode) {
+  margin-top: 6px;
 }
 
 .palette svg {
@@ -308,9 +323,52 @@ body {
   pointer-events: none;
 }
 
-/* View > Hide/show: hidden on screen only, still saved. Icons are left out by the editor (Editor.icons). */
-.workspace.hide-districts g.districts,
-.workspace.hide-districts text.label[data-district],
+/*
+ * Layout on a partial page: the canvas outside it dimmed; a click there
+ * makes the page under it active, or the whole-canvas page.
+ */
+.workspace .page-dim {
+  fill: rgba(40, 40, 40, 0.45);
+}
+
+/* Layout: the pages' outlines, the active partial page's solid. */
+.workspace .page-frame {
+  fill: none;
+  stroke: #1a5fb4;
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.workspace .page-frame.active {
+  stroke-dasharray: none;
+}
+
+/* Layout: the active partial page's corners, dragged to resize it. */
+.workspace .page-handle {
+  fill: #fff;
+  stroke: #1a5fb4;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  cursor: nwse-resize;
+}
+
+.workspace .page-handle[data-corner="1"],
+.workspace .page-handle[data-corner="3"] {
+  cursor: nesw-resize;
+}
+
+/* Layout: only labels are dragged. */
+.workspace[data-mode="layout"][data-tool="select"] g.landmark {
+  cursor: default;
+}
+
+.workspace[data-mode="draw"][data-tool="select"] text.label {
+  cursor: pointer;
+}
+
+/* View > Hide/show: hidden on screen only, still saved. Districts and icons are the map's (CityMap.districtsShown). */
 .workspace.hide-border [data-border],
 .workspace.hide-title [data-title],
 .workspace.hide-scale-bar [data-scale-bar] {

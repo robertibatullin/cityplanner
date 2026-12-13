@@ -55,16 +55,41 @@ describe("map edits", () => {
     expect([map.width, map.height]).toEqual([200, 200]);
   });
 
+  it("crop a map: inside kept with its labels, outside deleted, labels of what is cut moved inside", () => {
+    const map = new CityMap();
+    const cutStreet = map.addStreet([[0, 200], [300, 200]]);
+    map.addStreet([[600, 600], [700, 600]]);
+    const inner = map.addPark([[200, 100], [300, 100], [300, 200], [200, 200]]);
+    inner.labelDx = 10;
+    const cutPark = map.addPark([[450, 100], [600, 100], [600, 200], [450, 200]]);
+    map.addLandmark("Museum", 150, 100);
+    map.addLandmark("Museum", 1000, 700);
+    map.title = { ...DEFAULT_TITLE };
+    cropMap(map, [100, 50, 500, 350]);
+    expect([map.width, map.height]).toEqual([400, 300]);
+    expect(map.title).not.toBeNull();
+    expect(map.streets.map((s) => s.id)).toEqual([cutStreet.id]);
+    expect(map.streets[0].points).toEqual([[-100, 150], [200, 150]]);
+    // Middle of its part inside, kept half its font size (12) in from the edge.
+    expect(map.streets[0].labels[0]).toBeCloseTo((100 + 6 + 300) / 2 / 300);
+    expect(map.parks.map((p) => p.id)).toEqual([inner.id, cutPark.id]);
+    expect(map.parks[0]).toMatchObject({ points: [[100, 50], [200, 50], [200, 150], [100, 150]], labelDx: 10 });
+    // In the middle of its part inside, to a grid step (see labels.labelSpot).
+    expect(Math.abs(map.parks[1].labelDx + 50)).toBeLessThan(1);
+    expect(Math.abs(map.parks[1].labelDy)).toBeLessThan(2);
+    expect(map.landmarks).toMatchObject([{ x: 50, y: 50 }]);
+  });
+
   it("crop a map: the title and scale bar scale with the canvas width, the bar to whole 100 m", () => {
     const map = new CityMap(1200, 800);
-    const title = map.title = { ...DEFAULT_TITLE, fontSize: 36 };
-    const bar = map.scaleBar = { ...DEFAULT_SCALE_BAR, length: 500 };
+    map.title = { ...DEFAULT_TITLE, fontSize: 36 };
+    map.scaleBar = { ...DEFAULT_SCALE_BAR, length: 500 };
     cropMap(map, [0, 0, 400, 400]); // a third of the width
-    expect(title.fontSize).toBeCloseTo(12);
-    expect(bar.length).toBe(200); // 166.7 m, rounded
-    bar.length = 100;
+    expect(map.title.fontSize).toBeCloseTo(12);
+    expect(map.scaleBar.length).toBe(200); // 166.7 m, rounded
+    map.scaleBar.length = 100;
     cropMap(map, [0, 0, 100, 100]);
-    expect(bar.length).toBe(100); // never shorter
+    expect(map.scaleBar.length).toBe(100); // never shorter
   });
 
   it("crop a map: a cut area's label lies inside its part; a label with no room inside is left out "

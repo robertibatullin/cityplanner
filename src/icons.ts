@@ -41,8 +41,15 @@ export const LANDMARK_ICONS: Record<LandmarkKind, string> = {
     + "M2-3.5H6.5V-2.7H2ZM2-1H6.5V-0.2H2ZM2 1.5H6.5V2.3H2ZM2 4H6.5V4.8H2Z",
 };
 
-/** Icons of the tool palette's buttons: the Select tool and the tool families of the Draw menu. */
+/**
+ * Icons of the tool palette's buttons: the modes, the Select tool and the
+ * tool families of the Draw menu.
+ */
 export const TOOL_ICONS = {
+  // Draw mode: a pencil, its tip apart.
+  draw: "M-8 8L-6.5 2.5L3.5-7.5L7.5-3.5L-2.5 6.5Z" + "M-6.2 3.6L-3.6 6.2L-7.3 7.3Z",
+  // Layout mode: a page in its border, its title at the top.
+  layout: box(-7, -9, 14, 18) + box(-5, -7, 10, 14) + box(-3, -5.5, 6, 2),
   // A mouse pointer.
   select: "M-5-9L6 2H1L4 8L1.6 9L-1.4 3L-5 6.5Z",
   // A street with its centre line dashed.

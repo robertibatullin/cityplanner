@@ -7,7 +7,7 @@ or hidden). A page is never edited as a map: it is derived from the master
 whenever it is shown, so pages cannot contradict the master or each other.
 A page is exported as a plain map SVG.
 
-Five phases, each a session of its own. Phases 1–2 change no UI.
+Five phases. Phases 1–2 change no UI. All done (phases 3–5 in one session).
 
 ## Concepts
 
@@ -83,7 +83,18 @@ Tests in `tests/edits.test.ts`: overrides applied and winning over
 cropping, overrides of absent objects ignored, page elements in place,
 master unchanged.
 
-## Phase 3. Draw and Layout in the editor
+## Phase 3. Draw and Layout in the editor (done 2026-12-13)
+
+As built: the active page is kept by id (`Editor.page` reads it from the
+map), so undo never leaves a stale page. Measuring stays offered in Layout
+(it changes nothing; phase 4 left Measure enabled). On a partial page, label
+changes act on the page's picture as drawn (`pageMap`) and are kept as its
+overrides. In Layout a press on a label drags it; any other click makes the
+page under it active (the smallest, if several); a drag elsewhere sets the
+selection box for New page from selection. A landmark with no icon (only
+its label) is only selected in Layout. The districts and icons settings are
+written on the root only when false (`data-districts-shown`,
+`data-icons-shown`).
 
 - `Editor.mode: "draw" | "layout"`; `Editor.page: Page | null`, the active
   page, null for the whole-canvas page. The editor's `map` is always the
@@ -102,7 +113,7 @@ master unchanged.
   press on a label selects its object, as a click does now). Everything
   else as now. Labels are drawn as the whole-canvas page sets them.
 - **Layout** refuses everything that changes the master's shapes, names or
-  whole-map settings: the tool stays Select (Draw and Measure disabled),
+  whole-map settings: the tool stays Select or a measuring tool (Draw disabled),
   control points and centres don't move, no Delete, Copy, Paste, Merge,
   Rename, nudge or rotation, no Properties, junction menus not offered.
   The coordinate grid is not drawn. The object menu has only the Label
@@ -122,25 +133,48 @@ master unchanged.
   active page (or, on the whole-canvas page, the map's label values and
   frame); a click inside a page's rectangle activates it.
 
-## Phase 4. Modes and pages in the app
+## Phase 4. Modes and pages in the app (done 2026-12-13)
+
+As built: the key is M; the switch is two buttons (Draw, Layout) at the top
+of the palette, and Draw/Layout items at the top of the View menu. In
+Layout, Edit > Select all and View > Hide/show > Districts and Icons are
+disabled too, and the plain tool keys do nothing. Pages are named "Page n"
+by their id; the whole-canvas page is "Whole canvas". Exported files are
+named after the map's file and the page ("town-Page 2.svg"); Export all
+pages writes them into a folder chosen (`showDirectoryPicker`), or, where
+the browser cannot ask for one, downloads them.
+
+Changed after Robert's review (same day): New page from selection is also
+in the selection box's right-click menu, and has a key, Alt+S; a new page
+takes copies of the map's border, title and scale bar, scaled to its width
+as cropping scales them (`partFrame`), not none; right-click in the active
+page offers its Border…, Title…, Scale bar…, Delete page and Export page…
+after the label items (Delete page and Export page… only there, no longer
+in the Pages menu), which
+are no longer in a Label submenu; on a partial page the master is drawn
+without its labels, which showed again in the dimmed canvas.
 
 - Switching mode: a Draw/Layout switch at the top of the tool palette and
-  in the View menu (key to be chosen); in Layout the Draw and Measure menus,
+  in the View menu (key to be chosen); in Layout the Draw menu,
   the tool palette's tools and Map's drawing dialogs are disabled, and Map >
   Border…, Title…, Scale bar… enabled (disabled in Draw).
 - **Pages** menu (enabled in Layout): the pages (radio, the whole-canvas
   page first, by name), New page from selection (a box dragged over the
   canvas, in master coordinates, with no frame and no label values of its
-  own), Rename page…, Delete page (not the whole-canvas one), Export page…
+  own), Delete page (not the whole-canvas one), Export page…
   (`serializeMap(pageMap(…))`; the whole-canvas page: the master without
   pages), Export all pages… (one SVG per page). File > New from visible /
   New from selection go away.
 - PgUp/PgDown make the previous/next page active, the whole-canvas page
   first.
-- Status line and window title name the mode and the active page.
+- Window title names the mode and the active page.
 - Help: a page for Layout and the Pages menu; Draw's pages updated.
 
-## Phase 5. Resizing a page
+## Phase 5. Resizing a page (done 2026-12-13)
+
+As built: a page is no smaller than 50 map px either way (`MIN_PAGE_SIZE`),
+as is a new one; on the way only the outline and corners move, the page is
+drawn anew when the drag ends.
 
 - In Layout, the active partial page's box has handles at its corners:
   dragging one resizes it, the opposite corner fixed (as a box shape, Ctrl

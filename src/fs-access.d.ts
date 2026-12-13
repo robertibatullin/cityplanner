@@ -8,4 +8,5 @@ interface FilePickerType {
 interface Window {
   showOpenFilePicker?(options?: { types?: FilePickerType[]; multiple?: boolean }): Promise<FileSystemFileHandle[]>;
   showSaveFilePicker?(options?: { suggestedName?: string; types?: FilePickerType[] }): Promise<FileSystemFileHandle>;
+  showDirectoryPicker?(options?: { mode?: "read" | "readwrite" }): Promise<FileSystemDirectoryHandle>;
 }

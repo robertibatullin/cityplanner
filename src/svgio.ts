@@ -60,6 +60,9 @@ export function parseMap(text: string): CityMap {
   );
   if (openSea && map.openSea) map.openSea.over = parseIds(openSea, "data-over");
   map.style = parseStyle(root);
+  // Files of older versions show both.
+  map.districtsShown = root.getAttribute("data-districts-shown") !== "false";
+  map.iconsShown = root.getAttribute("data-icons-shown") !== "false";
   // The pages, read last, are taken out first: their borders, titles and scale bars are not the map's.
   const pages = Array.from(root.children).find((el) => el.matches("g.pages"));
   pages?.remove();

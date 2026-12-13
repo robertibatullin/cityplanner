@@ -34,9 +34,11 @@ const key = (code: string, type = "keydown") =>
   document.dispatchEvent(new KeyboardEvent(type, { code, key: code === "Space" ? " " : code.slice(3).toLowerCase(), bubbles: true }));
 
 describe("Menu bar", () => {
-  it("has File, Edit, View, Draw, Map, Measure, Help", () => {
+  it("has File, Edit, View, Draw, Map, Pages, Measure, Help", () => {
     expect(Array.from(document.querySelectorAll("#menubar button"), (b) => b.textContent))
-      .toEqual(["File", "Edit", "View", "Draw", "Map", "Measure", "Help"]);
+      .toEqual(["File", "Edit", "View", "Draw", "Map", "Pages", "Measure", "Help"]);
+    openBarMenu("File");
+    expect(menuLabels()).toEqual(["New…", "Open…", "Save", "Save As…"]); // no New from visible, New from selection
   });
 
   it("lists the Draw menu's tools in workflow order, by group", () => {
@@ -78,11 +80,12 @@ describe("Menu bar", () => {
 
 describe("Tool palette", () => {
   const button = (label: string) => document.querySelector<HTMLButtonElement>(`#palette button[aria-label="${label}"]`)!;
-  const active = () => Array.from(document.querySelectorAll("#palette button.active"), (b) => b.getAttribute("aria-label"));
+  const active = () => Array.from(document.querySelectorAll("#palette button.active:not(.mode)"),
+    (b) => b.getAttribute("aria-label"));
 
-  it("has Select, then a button per tool family in the Draw menu's order, tooltips naming their keys", () => {
+  it("has the modes, Select, then a button per tool family in the Draw menu's order, tooltips naming their keys", () => {
     expect(Array.from(document.querySelectorAll("#palette button"), (b) => b.getAttribute("aria-label"))).toEqual([
-      "Select", "Street", "Street grid", "Square", "Railway", "Waterway", "Waterway grid", "Basin/bay", "Seashore",
+      "Draw mode", "Layout mode", "Select", "Street", "Street grid", "Square", "Railway", "Waterway", "Waterway grid", "Basin/bay", "Seashore",
       "Shoreline fringe", "Island/peninsula/hill", "Building", "City block", "District", "Park", "Text", "Landmark",
     ]);
     expect([button("Select").title, button("Street").title, button("Building").title, button("Seashore").title])
@@ -119,6 +122,67 @@ describe("Tool palette", () => {
     Array.from(document.querySelectorAll<HTMLButtonElement>(".context-menu button"))
       .find((b) => b.querySelector("span")!.textContent === "Tool palette")!.click();
     expect(document.getElementById("palette")!.hidden).toBe(true);
+  });
+});
+
+describe("Modes and pages", () => {
+  const paletteButton = (label: string) =>
+    document.querySelector<HTMLButtonElement>(`#palette button[aria-label="${label}"]`)!;
+  const barButton = (name: string) =>
+    Array.from(document.querySelectorAll<HTMLButtonElement>("#menubar button")).find((b) => b.textContent === name)!;
+  const item = (label: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(".context-menu button"))
+    .find((b) => b.querySelector("span")!.textContent === label)!;
+
+  it("switches by the palette and by M; in Layout, drawing tools and the Draw menu are disabled, Pages enabled", () => {
+    const ed = app.editor;
+    expect(ed.mode).toBe("draw");
+    expect([barButton("Draw").disabled, barButton("Pages").disabled]).toEqual([false, true]);
+    expect(document.title).toBe("Untitled - Draw - CityPlanner");
+    paletteButton("Layout mode").click();
+    expect(ed.mode).toBe("layout");
+    expect(ed.tool).toBe("select");
+    expect(paletteButton("Layout mode").classList.contains("active")).toBe(true);
+    expect([paletteButton("Select").disabled, paletteButton("Street").disabled]).toEqual([false, true]);
+    expect([barButton("Draw").disabled, barButton("Pages").disabled]).toEqual([true, false]);
+    expect(document.title).toBe("Untitled - Layout: Whole canvas - CityPlanner");
+    key("KeyD"); // no drawing tool in Layout
+    expect(ed.tool).toBe("select");
+    key("KeyM");
+    expect(ed.mode).toBe("draw");
+  });
+
+  it("enables the map's settings in Draw, the page's border, title and scale bar in Layout", () => {
+    const disabled = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".context-menu > button"))
+      .filter((b) => b.disabled).map((b) => b.querySelector("span")!.textContent);
+    openBarMenu("Map");
+    expect(disabled()).toEqual(["Border…", "Title…", "Scale bar…"]);
+    app.editor.setMode("layout");
+    openBarMenu("Map");
+    expect(disabled()).toEqual(["Canvas size…", "Colors…", "Map settings…"]);
+    openBarMenu("View");
+    expect(menuLabels().slice(0, 2)).toEqual(["Draw", "Layout"]);
+  });
+
+  it("lists the pages, the whole canvas first, and makes one active; PgUp and PgDown step through them", () => {
+    const ed = app.editor;
+    ed.setMode("layout");
+    ed.selectInBox([0, 0], [200, 200]);
+    ed.newPage();
+    ed.selectInBox([100, 100], [400, 300]);
+    ed.newPage();
+    expect(document.title).toBe("*Untitled - Layout: Page 2 - CityPlanner");
+    openBarMenu("Pages");
+    // Delete page and Export page… are in the page's own menu only.
+    expect(menuLabels()).toEqual(["Whole canvas", "Page 1", "Page 2", "New page from selection", "Export all pages…"]);
+    item("Whole canvas").click();
+    expect(ed.page).toBeNull();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }));
+    expect(ed.page?.name).toBe("Page 1");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+    expect(ed.page).toBeNull();
+    ed.selectInBox([500, 300], [800, 600]);
+    document.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyS", altKey: true, bubbles: true }));
+    expect(ed.page?.box).toEqual([500, 300, 800, 600]); // Alt+S: New page from selection
   });
 });
 

@@ -66,6 +66,25 @@ export async function writeFile(handle: FileSystemFileHandle, text: string): Pro
   await writable.close();
 }
 
+/**
+ * Ask for a folder to write files into. Returns null if cancelled, undefined
+ * if the browser cannot ask (files are then downloaded: see downloadFile).
+ */
+export async function chooseFolder(): Promise<FileSystemDirectoryHandle | null | undefined> {
+  if (!window.showDirectoryPicker) return undefined;
+  try {
+    return await window.showDirectoryPicker({ mode: "readwrite" });
+  } catch (err) {
+    if (isAbort(err)) return null;
+    throw err;
+  }
+}
+
+/** Write a file of the name into the folder, replacing one of that name. */
+export async function writeFileIn(folder: FileSystemDirectoryHandle, name: string, text: string): Promise<void> {
+  await writeFile(await folder.getFileHandle(name, { create: true }), text);
+}
+
 /** Fallback save: the browser downloads the file. */
 export function downloadFile(name: string, text: string): void {
   const url = URL.createObjectURL(new Blob([text], { type: "image/svg+xml" }));

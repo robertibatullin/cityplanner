@@ -2,13 +2,16 @@
 
 import { type MenuItem, showContextMenu } from "./contextMenu";
 import { askValue, type FormField, showChoice, showForm, showMessage } from "./dialogs";
-import { Editor, MAX_STATION_RAILWAYS, type Tool } from "./editor";
-import { canChooseSaveTarget, chooseSaveTarget, downloadFile, openFile, writeFile } from "./files";
+import { pageMap } from "./edits";
+import { Editor, MAX_STATION_RAILWAYS, type Mode, type Tool } from "./editor";
+import {
+  canChooseSaveTarget, chooseFolder, chooseSaveTarget, downloadFile, openFile, writeFile, writeFileIn,
+} from "./files";
 import { TOOL_ICONS } from "./icons";
 import {
   type AnyShape, BASIN_SHAPES, BLOCK_PATTERNS, BUILDING_SHAPES, CASTLE_SHAPES, CASTLE_TOWERS, type CastleTowers, CityMap,
   FRINGE_TYPES, GRID_TYPES, ICONLESS_KINDS, type IconlessKind, isIconless, LANDMARK_KINDS, SHAPE_KINDS, SHAPE_NAMES,
-  MIN_STREET_METERS, minStreetWidth, type ScaleBar, type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
+  MIN_STREET_METERS, minStreetWidth, type Page, type ScaleBar, type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
 } from "./model";
 import { type MapStyle, PT_PER_PX, toMeters, toPixels, toPoints } from "./style";
 import { parseMap, serializeMap } from "./svgio";
@@ -163,6 +166,15 @@ const TOOL_FAMILIES: ToolFamily[] = [
 /** The Select tool, first in the tool palette (see App.buildPalette); not in the Draw menu. */
 const SELECT_TOOL: ToolFamily = { ...variant("Select", "select", {}, "V"), icon: TOOL_ICONS.select };
 
+/** The modes, as the View menu and the tool palette's switch name them; M switches. */
+const MODE_NAMES: Record<Mode, string> = { draw: "Draw", layout: "Layout" };
+
+/** The whole-canvas page's name in the Pages menu and the window title (see Editor.page). */
+const WHOLE_CANVAS = "Whole canvas";
+
+/** The menus of the menu bar, in order. */
+const MENUS = ["File", "Edit", "View", "Draw", "Map", "Pages", "Measure", "Help"];
+
 /** The choice of no variants that the choice is or holds, active in the editor, if any. */
 function activeVariant(ed: Editor, choice: ToolChoice): ToolChoice | undefined {
   if (!choice.variants) return choice.active!(ed) ? choice : undefined;
@@ -269,9 +281,12 @@ export class App {
   /** The open menu of the menu bar, if any. */
   private barMenu: HTMLElement | null = null;
   private readonly workspace = byId("workspace");
-  /** The tool palette: a button per tool family, Select first (see buildPalette). */
+  /** The menu bar's buttons, by menu name. */
+  private readonly menuButtons = new Map<string, HTMLButtonElement>();
+  /** The tool palette: the mode switch, then a button per tool family, Select first (see buildPalette). */
   private readonly palette = byId("palette");
   private readonly paletteButtons: [ToolFamily, HTMLButtonElement][] = [];
+  private readonly modeButtons: [Mode, HTMLButtonElement][] = [];
   /** The variant of each family last used, chosen by its palette button. */
   private readonly lastVariant = new Map<ToolFamily, ToolChoice>();
   /** Latest mouse position in the window, where a key opens a menu of a family's variants (see keyChoice). */
@@ -286,6 +301,7 @@ export class App {
     this.editor.ask = askValue;
     this.editor.askForm = showForm;
     this.editor.tell = (message) => this.notify(message);
+    this.editor.exportPage = (page) => void this.exportPage(page);
     this.editor.askLevels = async (ways) => {
       const values = await showForm("Arrange layers: 1 = top, same number = crossing",
         ways.map(({ name, level }) => (
@@ -353,7 +369,7 @@ export class App {
     };
 
     const menubar = byId("menubar");
-    for (const name of ["File", "Edit", "View", "Draw", "Map", "Measure", "Help"]) {
+    for (const name of MENUS) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = name;
@@ -363,6 +379,7 @@ export class App {
         if (this.barMenu?.isConnected) this.openMenu(button, name);
       });
       menubar.append(button);
+      this.menuButtons.set(name, button);
     }
     this.buildPalette();
     document.addEventListener("keydown", (e) => this.onKeyDown(e));
@@ -382,23 +399,26 @@ export class App {
     this.refresh();
   }
 
-  private openMenu(button: HTMLElement, name: string): void {
+  /** Open the menu of the menu bar: not the Draw menu in Layout, nor Pages in Draw (see refresh). */
+  private openMenu(button: HTMLButtonElement, name: string): void {
+    if (button.disabled) return;
     const rect = button.getBoundingClientRect();
     this.barMenu = showContextMenu(rect.left, rect.bottom, this.menuItems(name));
   }
 
-  /** Items of a menu of the menu bar, built when it opens, so they show the current state. */
+  /**
+   * Items of a menu of the menu bar, built when it opens, so they show the
+   * current state. What changes the map's shapes, names or whole-map
+   * settings is disabled in Layout; the border, title and scale bar, of the
+   * active page, in Draw.
+   */
   private menuItems(name: string): MenuItem[] {
     const ed = this.editor;
+    const layout = ed.mode === "layout";
     const tool = (t: Tool) => ({ checked: ed.tool === t, action: () => { ed.tool = t; } });
     if (name === "File") {
       return [
         { label: "New…", shortcut: "Alt+N", action: () => void this.newMap() },
-        { label: "New from visible", shortcut: "Alt+V", action: () => void this.newFromVisible() },
-        {
-          label: "New from selection", shortcut: "Alt+S", disabled: !ed.selectionBox,
-          action: () => void this.newFrom(() => ed.newFromSelection()),
-        },
         { label: "Open…", shortcut: "Ctrl+O", action: () => void this.open() },
         { label: "Save", shortcut: "Ctrl+S", action: () => void this.save() },
         { label: "Save As…", shortcut: "Ctrl+Shift+S", action: () => void this.saveAs() },
@@ -407,7 +427,7 @@ export class App {
     if (name === "Edit") {
       return [
         { label: "Select", shortcut: "V", ...tool("select") },
-        { label: "Select all", shortcut: "Ctrl+A", action: () => ed.selectAll() },
+        { label: "Select all", shortcut: "Ctrl+A", disabled: layout, action: () => ed.selectAll() },
         { label: "Undo", shortcut: "Ctrl+Z", disabled: !ed.canUndo, action: () => ed.undo() },
         { label: "Redo", shortcut: "Ctrl+Y", disabled: !ed.canRedo, action: () => ed.redo() },
         { label: "Copy", shortcut: "Ctrl+C", disabled: !ed.canCopy, action: () => ed.copy() },
@@ -417,21 +437,27 @@ export class App {
     }
     if (name === "Map") {
       return [
-        { label: "Canvas size…", action: () => void this.askCanvasSize() },
-        { label: "Colors…", action: () => void this.askColors() },
-        { label: "Map settings…", action: () => void this.askMapSettings() },
-        { label: "Border…", action: () => void ed.editBorder() },
-        { label: "Title…", action: () => void ed.editTitle() },
-        { label: "Scale bar…", action: () => void ed.editScaleBar() },
+        { label: "Canvas size…", disabled: layout, action: () => void this.askCanvasSize() },
+        { label: "Colors…", disabled: layout, action: () => void this.askColors() },
+        { label: "Map settings…", disabled: layout, action: () => void this.askMapSettings() },
+        { label: "Border…", disabled: !layout, action: () => void ed.editBorder() },
+        { label: "Title…", disabled: !layout, action: () => void ed.editTitle() },
+        { label: "Scale bar…", disabled: !layout, action: () => void ed.editScaleBar() },
       ];
     }
+    if (name === "Pages") return this.pageItems();
     if (name === "View") {
       // Checked while shown; hidden on screen only, still saved (see ui.css).
       const shown = (label: string, hide: string): MenuItem => ({
         label, checked: !this.workspace.classList.contains(hide),
         action: () => this.workspace.classList.toggle(hide),
       });
+      const mode = (m: Mode): MenuItem => ({
+        label: MODE_NAMES[m], shortcut: "M", checked: ed.mode === m, action: () => ed.setMode(m),
+      });
       return [
+        mode("draw"),
+        mode("layout"),
         {
           label: "Zoom",
           submenu: [
@@ -450,8 +476,15 @@ export class App {
               label: "Coordinate grid", checked: ed.coordinateGrid,
               action: () => ed.setCoordinateGrid(!ed.coordinateGrid),
             },
-            shown("Districts", "hide-districts"),
-            { label: "Icons", checked: ed.icons, action: () => ed.setIcons(!ed.icons) },
+            // Of the whole map, saved with it: set in Draw (see Editor.setShown).
+            {
+              label: "Districts", checked: ed.map.districtsShown, disabled: layout,
+              action: () => ed.setShown("districts", !ed.map.districtsShown),
+            },
+            {
+              label: "Icons", checked: ed.map.iconsShown, disabled: layout,
+              action: () => ed.setShown("icons", !ed.map.iconsShown),
+            },
             {
               label: "Tool palette", checked: !this.palette.hidden,
               action: () => { this.palette.hidden = !this.palette.hidden; },
@@ -475,6 +508,24 @@ export class App {
       ];
     }
     return this.drawItems();
+  }
+
+  /**
+   * The Pages menu, in Layout: the pages, the active one checked, the
+   * whole-canvas page first, the others by name (see Editor.pages); New page
+   * from selection (see Editor.newPage); Export all pages… (see
+   * exportAllPages). Delete page and Export page… are in the page's own
+   * right-click menu (see Editor.layoutMenu).
+   */
+  private pageItems(): MenuItem[] {
+    const ed = this.editor;
+    const active = ed.page;
+    return [
+      { label: WHOLE_CANVAS, checked: active === null, action: () => ed.setPage(null) },
+      ...ed.pages.map((p): MenuItem => ({ label: p.name, checked: p === active, action: () => ed.setPage(p.id) })),
+      { label: "New page from selection", shortcut: "Alt+S", disabled: !ed.selectionBox, action: () => ed.newPage() },
+      { label: "Export all pages…", action: () => void this.exportAllPages() },
+    ];
   }
 
   /**
@@ -508,19 +559,33 @@ export class App {
   }
 
   /**
-   * The tool palette: Select, then a button per tool family, in the Draw
+   * The tool palette: the mode switch (Draw, Layout), then Select, then a
+   * button per tool family, in the Draw
    * menu's order, its tooltip its name and keys. A click chooses the family:
    * its variant used last, or its first; a click on the active family's
    * button, or on the corner arrow of one with variants, opens a menu of its
-   * variants beside it, as in the Draw menu.
+   * variants beside it, as in the Draw menu. The families are disabled in
+   * Layout (see refresh).
    */
   private buildPalette(): void {
+    const icon = (path: string) => `<svg viewBox="-10 -10 20 20"><path fill-rule="evenodd" d="${path}"/></svg>`;
+    for (const mode of ["draw", "layout"] as const) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "mode";
+      button.title = `${MODE_NAMES[mode]} mode (M)`;
+      button.setAttribute("aria-label", `${MODE_NAMES[mode]} mode`);
+      button.innerHTML = icon(TOOL_ICONS[mode]);
+      button.addEventListener("click", () => this.editor.setMode(mode));
+      this.palette.append(button);
+      this.modeButtons.push([mode, button]);
+    }
     for (const family of [SELECT_TOOL, ...TOOL_FAMILIES]) {
       const button = document.createElement("button");
       button.type = "button";
       button.title = paletteTooltip(family);
       button.setAttribute("aria-label", family.label);
-      button.innerHTML = `<svg viewBox="-10 -10 20 20"><path fill-rule="evenodd" d="${family.icon}"/></svg>`;
+      button.innerHTML = icon(family.icon);
       if (family.variants) {
         const more = document.createElement("span");
         more.className = "more";
@@ -541,14 +606,27 @@ export class App {
     }
   }
 
+  /**
+   * Show the editor's state: the palette's active mode and tool, the tools
+   * disabled in Layout, the Draw menu in Layout and the Pages menu in Draw;
+   * the window title (the file, the mode and, in Layout, the active page),
+   * and the status line.
+   */
   private refresh(): void {
+    const ed = this.editor;
+    const layout = ed.mode === "layout";
+    for (const [mode, button] of this.modeButtons) button.classList.toggle("active", ed.mode === mode);
     for (const [family, button] of this.paletteButtons) {
-      const active = activeVariant(this.editor, family);
+      const active = activeVariant(ed, family);
       if (active) this.lastVariant.set(family, active);
       button.classList.toggle("active", !!active);
+      button.disabled = layout && family !== SELECT_TOOL;
     }
+    this.menuButtons.get("Draw")!.disabled = layout;
+    this.menuButtons.get("Pages")!.disabled = !layout;
     const name = this.fileName ?? "Untitled";
-    document.title = `${this.editor.dirty ? "*" : ""}${name} - ${APP_NAME}`;
+    const mode = layout ? `Layout: ${ed.page?.name ?? WHOLE_CANVAS}` : "Draw";
+    document.title = `${ed.dirty ? "*" : ""}${name} - ${mode} - ${APP_NAME}`;
     const zoom = `Zoom ${Math.round(this.editor.zoom * 100)}%`;
     this.status.classList.toggle("notice", this.notice !== null);
     this.status.textContent = this.notice ?? `${this.hint()}  |  Right-click: edit  |  ${zoom}`;
@@ -579,11 +657,15 @@ export class App {
     const tool = ed.tool === "waterway" ? ed.waterwayShape : ed.tool;
     switch (tool) {
       case "select":
+        if (ed.mode === "layout") {
+          return "Layout: drag label: move · click: page under it · drag on canvas: box for a new page · "
+            + "drag page corner: resize · right-click: label, border, title, scale bar · PgUp/PgDn: page · M: Draw";
+        }
         if (ed.selection?.kind === "group") {
           return `${ed.selection.refs.length} selected: drag to move · Ctrl+C: copy · Del: delete`
             + cancel;
         }
-        return "Click: select · double-click label: rename ·drag: move/reshape · arrows: move pointed handle · "
+        return "Click: select · double-click label: rename · drag: move/reshape · arrows: move pointed handle · "
           + "right-drag: rotate · Ctrl+click: merge · drag on empty/Ctrl+A: group · Del: delete";
       case "street":
         return drawing ? `Straight ${way}: click end` + cancel : `Straight ${way}: click start`;
@@ -679,8 +761,15 @@ export class App {
       this.editor.zoomBy(e.key === "-" ? -1 : 1); // "=" is "+" without Shift
     } else if (plain && !e.shiftKey && e.code === "KeyV") {
       this.editor.tool = "select";
+    } else if (plain && !e.shiftKey && e.code === "KeyM") {
+      this.editor.setMode(this.editor.mode === "draw" ? "layout" : "draw");
+    } else if (plain && (e.key === "PageUp" || e.key === "PageDown")) {
+      // The previous or next page, in Layout; not scrolling the workspace.
+      e.preventDefault();
+      if (this.editor.mode === "layout") this.editor.stepPage(e.key === "PageUp" ? -1 : 1);
     } else if (plain && !e.shiftKey && e.code.startsWith("Key") && keyChoice(e.code.slice(3))) {
-      // A tool, or a menu of a family's variants at the mouse.
+      // A tool, or a menu of a family's variants at the mouse; drawing tools are not offered in Layout.
+      if (this.editor.mode === "layout") return;
       const choice = keyChoice(e.code.slice(3))!;
       if (choice.variants) showContextMenu(this.mouse.x, this.mouse.y, this.choiceItem(choice).submenu!);
       else choice.choose!(this.editor);
@@ -701,12 +790,13 @@ export class App {
     } else if (e.ctrlKey && e.code === "KeyZ") {
       e.preventDefault();
       this.editor.undo();
-    } else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && ["KeyN", "KeyV", "KeyS"].includes(e.code)) {
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === "KeyN") {
       // Not Ctrl+N or Ctrl+Shift+N: browsers keep those for new windows.
       e.preventDefault();
-      if (e.code === "KeyN") void this.newMap();
-      else if (e.code === "KeyV") void this.newFromVisible();
-      else if (this.editor.selectionBox) void this.newFrom(() => this.editor.newFromSelection());
+      void this.newMap();
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === "KeyS") {
+      e.preventDefault(); // Pages > New page from selection, in Layout
+      this.editor.newPage();
     } else if (e.ctrlKey && e.code === "KeyO") {
       e.preventDefault();
       void this.open();
@@ -814,19 +904,6 @@ export class App {
     this.editor.setMap(new CityMap(undefined, undefined, values[0] === SEA));
   }
 
-  /** File > New from visible: a new map of the part of this one the view shows (see Editor.newFromVisible). */
-  newFromVisible(): Promise<void> {
-    return this.newFrom(() => this.editor.newFromVisible());
-  }
-
-  /** A new map cut from this one by `crop` (File > New from visible, New from selection), with no file yet. */
-  private async newFrom(crop: () => void): Promise<void> {
-    if (!(await this.offerSave())) return;
-    this.fileName = null;
-    this.fileHandle = null;
-    crop();
-  }
-
   async open(): Promise<void> {
     if (!(await this.offerSave())) return;
     try {
@@ -878,5 +955,65 @@ export class App {
   private markSaved(): void {
     this.editor.dirty = false;
     this.refresh();
+  }
+
+  // ---------- exporting pages ----------
+
+  /**
+   * A page's picture as a map file of its own, with no pages (see
+   * edits.pageMap); of the whole-canvas page (null), the map without its pages.
+   */
+  private pageFile(page: Page | null): string {
+    const map = this.editor.map;
+    if (page) return serializeMap(pageMap(map, page));
+    const whole = map.clone();
+    whole.pages = [];
+    return serializeMap(whole);
+  }
+
+  /** A page's file name: the map's, without ".svg", and the page's name, e.g. "town-Page 2.svg". */
+  private pageFileName(page: Page | null): string {
+    const base = (this.fileName ?? "map.svg").replace(/\.svg$/i, "");
+    return `${base}-${page?.name ?? WHOLE_CANVAS}.svg`.replace(/[\\/:*?"<>|]/g, "_");
+  }
+
+  /**
+   * Export page… (the page's right-click menu): the page's picture saved as a map file of its own
+   * (see pageFile), where the user chooses, or downloaded. The map's own file
+   * is not changed.
+   */
+  private async exportPage(page: Page | null): Promise<void> {
+    const name = this.pageFileName(page);
+    try {
+      if (!canChooseSaveTarget()) {
+        downloadFile(name, this.pageFile(page));
+        return;
+      }
+      const handle = await chooseSaveTarget(name);
+      if (handle) await writeFile(handle, this.pageFile(page));
+    } catch (err) {
+      showMessage(`Cannot export the page:\n${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * Pages > Export all pages…: every page, the whole-canvas page included,
+   * saved as a map file of its own (see pageFile, pageFileName) into a
+   * folder the user chooses; where the browser cannot ask for a folder,
+   * downloaded one by one.
+   */
+  private async exportAllPages(): Promise<void> {
+    const pages = [null, ...this.editor.pages];
+    try {
+      const folder = await chooseFolder();
+      if (folder === undefined) {
+        for (const p of pages) downloadFile(this.pageFileName(p), this.pageFile(p));
+        return;
+      }
+      if (!folder) return;
+      for (const p of pages) await writeFileIn(folder, this.pageFileName(p), this.pageFile(p));
+    } catch (err) {
+      showMessage(`Cannot export the pages:\n${(err as Error).message}`);
+    }
   }
 }

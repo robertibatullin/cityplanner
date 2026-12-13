@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeContextMenu } from "../src/contextMenu";
 import { type FormField } from "../src/dialogs";
 import {
-  CLASH_MESSAGES, Editor, ISLAND_QUAY_MESSAGE, LABEL_OVERLAP_MESSAGE, PASTE_OFFSET, SLOT_MESSAGES, SURFACE_MESSAGES,
+  CLASH_MESSAGES, Editor, ISLAND_QUAY_MESSAGE, LABEL_OVERLAP_MESSAGE, MIN_PAGE_SIZE, PASTE_OFFSET, SLOT_MESSAGES,
+  SMALL_PAGE_MESSAGE, SURFACE_MESSAGES,
 } from "../src/editor";
 import { findJunctions, narrowestPart } from "../src/geometry";
 import { askLayers } from "../src/menus";
@@ -21,6 +22,8 @@ beforeEach(() => {
   host = document.createElement("div");
   document.body.append(host);
   editor = new Editor(host);
+  // jsdom lays nothing out: window points are taken as map points, 1:1.
+  vi.spyOn(editor, "toMapPoint").mockImplementation((x, y) => [x, y]);
 });
 
 afterEach(() => {
@@ -123,9 +126,13 @@ describe("Editor", () => {
     rightClick(host.querySelector("rect.land")!);
     expect(menuButtons()).toHaveLength(0);
     rightClick(host.querySelector("g.street polygon")!);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Properties…", "Rename…", "Delete street"]);
+    // In Layout, its label items, then the active page's.
+    editor.setMode("layout");
+    rightClick(host.querySelector("g.street polygon")!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Properties…", "Rename…", "Label", "Automatic", "Always shown", "Hidden", "Add a label here",
-        "Delete street"]);
+      .toEqual(["Automatic", "Always shown", "Hidden", "Add a label here", "Border…", "Title…", "Scale bar…",
+        "Export page…"]);
   });
 
   it("selects without drawing the map anew: only its marks", () => {
@@ -721,8 +728,12 @@ describe("Street label", () => {
     expect(nameEditor()).toBeNull();
   });
 
-  it("moves along the street", () => {
+  it("moves along the street, in Layout only", () => {
     editor.dirty = false;
+    editor.moveLabel({ kind: "street", id: 1 }, 150, 80);
+    expect(editor.map.streets[0].labels[0]).toBe(0.5); // not in Draw
+    expect(editor.dirty).toBe(false);
+    editor.setMode("layout");
     editor.moveLabel({ kind: "street", id: 1 }, 150, 80);
     expect(editor.map.streets[0].labels[0]).toBeCloseTo(0.75);
     expect(Number(label().getAttribute("x"))).toBeCloseTo(150);
@@ -922,33 +933,73 @@ describe("Landmark", () => {
   });
 
   it("keeps its label near it", () => {
+    editor.setMode("layout");
     editor.moveLabel({ kind: "landmark", id: 1 }, 400, 100);
     expect(editor.map.landmarks[0]).toMatchObject({ labelDx: LANDMARK_LABEL_RANGE, labelDy: 0 });
     expect(editor.selection).toEqual({ kind: "label", of: "landmark", id: 1 });
   });
 
-  it("has only Rename, Label and Delete in its context menu", () => {
+  it("has only Rename and Delete in its context menu; in Layout, its label's and the page's items", () => {
+    rightClick(host.querySelector("g.landmark path")!);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Rename…", "Delete landmark"]);
+    editor.setMode("layout");
     rightClick(host.querySelector("g.landmark path")!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Rename…", "Label", "Automatic", "Always shown", "Hidden", "Delete landmark"]);
+      .toEqual(["Automatic", "Always shown", "Hidden", "Border…", "Title…", "Scale bar…", "Export page…"]);
   });
 
-  it("is hidden with its label while icons are hidden; a text label and a building's label stay", () => {
+  it("is hidden with its label while the map's icons are hidden; a text label and a building's label stay", () => {
     editor.landmarkKind = "Label";
     editor.placeLandmark(300, 300);
     const b = editor.map.addBuilding("rectangle", [[500, 500], [560, 500], [560, 540], [500, 540]]);
     b.icon = "Church";
     editor.select({ kind: "landmark", id: 1 });
-    editor.setIcons(false);
+    editor.dirty = false;
+    editor.setShown("icons", false);
+    expect(editor.map.iconsShown).toBe(false);
+    expect(editor.dirty).toBe(true);
     expect(editor.selection).toBeNull();
-    expect(host.querySelector('[data-landmark="1"]')).toBeNull();
+    expect(host.querySelector('g.landmark[data-landmark="1"]')!.getAttribute("display")).toBe("none");
+    expect(host.querySelector('text.label[data-landmark="1"]')).toBeNull();
     expect(host.querySelector('text.label[data-landmark="2"]')).not.toBeNull();
     expect(host.querySelector("path[data-building]")).toBeNull();
     expect(host.querySelector("text.label[data-building]")).not.toBeNull();
-    expect(serializeMap(editor.map)).toContain("Museum #1"); // still saved
-    editor.setIcons(true);
+    // Saved as the map's setting: the landmark kept as data, not shown.
+    const saved = parseMap(serializeMap(editor.map));
+    expect([saved.iconsShown, saved.landmarks[0].name]).toEqual([false, "Museum #1"]);
+    editor.undo(); // one undo step
+    expect(editor.map.iconsShown).toBe(true);
     expect(host.querySelector('text.label[data-landmark="1"]')).not.toBeNull();
     expect(host.querySelector("path[data-building]")).not.toBeNull();
+  });
+});
+
+describe("Districts shown", () => {
+  it("are hidden on the map, its file and every page, with their labels, by a setting of the map in Draw", () => {
+    const d = editor.map.addDistrict([[0, 0], [300, 0], [300, 300], [0, 300]]);
+    editor.redraw();
+    editor.select({ kind: "label", of: "district", id: d.id });
+    editor.setShown("districts", false);
+    expect(editor.selection).toBeNull();
+    expect(host.querySelector("g.districts")!.getAttribute("display")).toBe("none");
+    expect(host.querySelector("text.label[data-district]")).toBeNull();
+    const saved = parseMap(serializeMap(editor.map));
+    expect([saved.districtsShown, saved.districts.length]).toEqual([false, 1]);
+    // In Layout, not changed.
+    editor.setMode("layout");
+    editor.setShown("districts", true);
+    expect(editor.map.districtsShown).toBe(false);
+  });
+});
+
+describe("Selection box", () => {
+  it("is the box dragged over the canvas, cut to it, shown until the selection changes", () => {
+    editor.selectInBox([500, 350], [100.5, 50.5]);
+    expect(editor.selectionBox).toEqual([100.5, 50.5, 500, 350]);
+    expect(host.querySelector("rect.box-selection")?.getAttribute("width")).toBe("399.5");
+    editor.select(null);
+    expect(editor.selectionBox).toBeNull();
+    expect(host.querySelector("rect.box-selection")).toBeNull();
   });
 });
 
@@ -988,66 +1039,257 @@ describe("Atlas pages", () => {
   });
 });
 
-describe("New from visible", () => {
-  /** The view showing the canvas from (100, 50) to (500, 350), at 1:1, padded by 16 px. */
-  function viewPart(): void {
-    const set = (name: string, value: number) =>
-      Object.defineProperty(host, name, { configurable: true, writable: true, value });
-    set("clientWidth", 400);
-    set("clientHeight", 300);
-    set("scrollLeft", 116);
-    set("scrollTop", 66);
+describe("Draw and Layout", () => {
+  /** Mouse events at map (x, y): the view is stubbed to map client px to map px 1:1. */
+  function mouse(type: string, x: number, y: number, target: EventTarget, init: MouseEventInit = {}): void {
+    target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, ...init }));
+  }
+  const release = () => document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  /** A park (label at 150, 150) and a street (label at 500, 400), with a page round the park only. */
+  function setUp(): void {
+    release(); // a drag an earlier test's editor began, listening on the document, ends
+    vi.spyOn(editor as unknown as { toMapPoint: (x: number, y: number) => [number, number] },
+      "toMapPoint").mockImplementation((x, y) => [x, y]);
+    editor.map.addPark([[100, 100], [200, 100], [200, 200], [100, 200]]);
+    editor.map.addStreet([[300, 400], [700, 400]]);
+    editor.tool = "select";
+  }
+  /** The page round the park, made from a box dragged over the canvas, active. */
+  function newPage(box: [number, number, number, number] = [50, 50, 400, 300]): void {
+    editor.setMode("layout");
+    editor.selectInBox([box[0], box[1]], [box[2], box[3]]);
+    editor.newPage();
   }
 
-  it("keeps what is inside, deletes what is outside, and moves the labels of what is cut", () => {
-    const map = editor.map;
-    const cutStreet = map.addStreet([[0, 200], [300, 200]]);
-    map.addStreet([[600, 600], [700, 600]]);
-    const inner = map.addPark([[200, 100], [300, 100], [300, 200], [200, 200]]);
-    inner.labelDx = 10;
-    const cutPark = map.addPark([[450, 100], [600, 100], [600, 200], [450, 200]]);
-    map.addLandmark("Museum", 150, 100);
-    map.addLandmark("Museum", 1000, 700);
-    map.title = { ...DEFAULT_TITLE };
-    editor.dirty = true;
-    viewPart();
-    editor.newFromVisible();
-
-    expect([editor.map.width, editor.map.height]).toEqual([400, 300]);
-    expect(editor.dirty).toBe(false);
+  it("Draw refuses the border, title, scale bar and labels; a press on a label selects, not drags", async () => {
+    setUp();
+    const before = serializeMap(editor.map);
+    editor.askBorder = async (b) => b;
+    editor.askTitle = async (t) => ({ ...t, text: "Riverton" });
+    await editor.editBorder();
+    await editor.editTitle();
+    editor.setLabelMode({ kind: "park", id: 1 }, "hidden");
+    editor.addLabel(editor.map.streets[0], [600, 400]);
+    editor.moveLabel({ kind: "park", id: 1 }, 170, 170);
+    const label = host.querySelector('text.label[data-park="1"]')!;
+    mouse("mousedown", 150, 150, label);
+    mouse("mousemove", 180, 180, document);
+    release();
+    expect(editor.selection).toEqual({ kind: "park", id: 1 });
+    expect(serializeMap(editor.map)).toBe(before);
     expect(editor.canUndo).toBe(false);
-    expect(editor.map.title).not.toBeNull();
-    expect(editor.map.streets.map((s) => s.id)).toEqual([cutStreet.id]);
-    expect(editor.map.streets[0].points).toEqual([[-100, 150], [200, 150]]);
-    // Middle of its part inside, kept half its font size (12) in from the edge.
-    expect(editor.map.streets[0].labels[0]).toBeCloseTo((100 + 6 + 300) / 2 / 300);
-    expect(editor.map.parks.map((p) => p.id)).toEqual([inner.id, cutPark.id]);
-    expect(editor.map.parks[0]).toMatchObject({ points: [[100, 50], [200, 50], [200, 150], [100, 150]], labelDx: 10 });
-    // In the middle of its part inside, to a grid step (see labels.labelSpot).
-    expect(Math.abs(editor.map.parks[1].labelDx + 50)).toBeLessThan(1);
-    expect(Math.abs(editor.map.parks[1].labelDy)).toBeLessThan(2);
-    expect(editor.map.landmarks).toMatchObject([{ x: 50, y: 50 }]);
   });
 
-  it("from selection: cuts the map to the box selected, shown until the selection changes", () => {
-    const map = editor.map;
-    map.addPark([[200, 100], [300, 100], [300, 200], [200, 200]]);
-    map.addLandmark("Museum", 1000, 700);
-    editor.newFromSelection();
-    expect(editor.map.width).toBe(1200); // no box, nothing
-    editor.selectInBox([500, 350], [100.5, 50.5]);
-    expect(editor.selectionBox).toEqual([100.5, 50.5, 500, 350]);
-    expect(host.querySelector("rect.box-selection")?.getAttribute("width")).toBe("399.5");
-    editor.select(null);
-    expect(editor.selectionBox).toBeNull();
-    expect(host.querySelector("rect.box-selection")).toBeNull();
+  it("Layout refuses what changes shapes, names and whole-map settings; Select and measuring stay", () => {
+    setUp();
+    editor.setCoordinateGrid(true, 50);
+    editor.setMode("layout");
+    const before = serializeMap(editor.map);
+    editor.tool = "street";
+    expect(editor.tool).toBe("select");
+    editor.select({ kind: "park", id: 1 });
+    expect(host.querySelectorAll("circle.handle, .junction, .coordinate-grid")).toHaveLength(0);
+    expect(editor.nudge(1, 0, false)).toBe(false);
+    expect([editor.canCopy, editor.canPaste]).toEqual([false, false]);
+    editor.deleteSelected();
+    editor.selectAll();
+    editor.setShown("districts", false);
+    doubleClick(host.querySelector('text.label[data-park="1"]')!);
+    expect(document.querySelector("input.name-editor")).toBeNull();
+    rightClick(host.querySelector("polygon.park")!);
+    expect(menuButtons()[0].textContent).toBe("Automatic"); // no Properties, Rename, Delete
+    closeContextMenu();
+    editor.selectInBox([0, 0], [800, 800]); // the box only, no group
+    expect(editor.selection).toBeNull();
+    expect(editor.selectionBox).not.toBeNull();
+    expect(serializeMap(editor.map)).toBe(before);
+    expect(editor.canUndo).toBe(false);
+    editor.tool = "distance";
+    expect(editor.tool).toBe("distance");
+  });
 
-    editor.selectInBox([100, 50], [500, 350]);
-    editor.newFromSelection();
-    expect([editor.map.width, editor.map.height]).toEqual([400, 300]);
-    expect(editor.map.parks[0].points[0]).toEqual([100, 50]);
-    expect(editor.map.landmarks).toEqual([]);
-    expect(editor.selectionBox).toBeNull();
+  it("makes a page of the box dragged, drawn over the dimmed master; the other pages dashed", () => {
+    setUp();
+    newPage();
+    expect(editor.map.pages).toEqual([{
+      id: 1, name: "Page 1", box: [50, 50, 400, 300], border: null, title: null, scaleBar: null, labels: [],
+    }]);
+    expect(editor.page?.id).toBe(1);
+    const picture = host.querySelector("svg.page-picture")!;
+    expect([picture.getAttribute("x"), picture.getAttribute("width")]).toEqual(["50", "350"]);
+    expect(picture.querySelector('text.label[data-park="1"]')).not.toBeNull();
+    expect(picture.querySelector("[data-street]")).toBeNull(); // outside the page
+    expect(host.querySelector("path.page-dim")).not.toBeNull();
+    expect(host.querySelectorAll("circle.page-handle")).toHaveLength(4);
+    editor.setPage(null);
+    expect(host.querySelector("svg.page-picture, path.page-dim, circle.page-handle")).toBeNull();
+    expect(host.querySelectorAll("rect.page-frame")).toHaveLength(1);
+    editor.undo();
+    expect(editor.map.pages).toEqual([]);
+  });
+
+  it("draws a label once on a partial page cutting its object: the page's, not the master's outside it", () => {
+    setUp();
+    newPage([250, 300, 500, 500]); // cuts the street (300..700, 400)
+    const labels = Array.from(host.querySelectorAll('text.label[data-street="1"]'));
+    expect(labels).toHaveLength(1);
+    expect(labels[0].closest("svg.page-picture")).not.toBeNull();
+  });
+
+  it("gives a new page the map's border, title and scale bar, scaled to its width", () => {
+    setUp();
+    editor.map.border = { width: 10 };
+    editor.map.title = { ...DEFAULT_TITLE, fontSize: 36 };
+    editor.map.scaleBar = { length: 500, vertical: "bottom", horizontal: "left" };
+    newPage([0, 0, 400, 300]); // a third of the canvas width
+    const page = editor.page!;
+    expect(page.border).toEqual({ width: 10 });
+    expect(page.title!.fontSize).toBeCloseTo(12);
+    expect(page.scaleBar!.length).toBe(200); // 166.7 m, to whole 100 m
+    expect(editor.map.title!.fontSize).toBe(36);
+    page.border!.width = 5;
+    expect(editor.map.border.width).toBe(10); // copies
+  });
+
+  it("offers New page from selection in the selection box's menu, the page's elements in the page's", async () => {
+    setUp();
+    editor.setMode("layout");
+    editor.selectInBox([600, 500], [900, 700]);
+    const at = (x: number, y: number) => {
+      closeContextMenu();
+      host.querySelector("rect.land")!.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return menuButtons().map((b) => b.querySelector("span")!.textContent);
+    };
+    expect(at(700, 600)).toEqual(["New page from selection"]);
+    expect(menuButtons()[0].querySelector(".shortcut")?.textContent).toBe("Alt+S");
+    menuButtons()[0].click();
+    expect(editor.page?.box).toEqual([600, 500, 900, 700]);
+    expect(at(700, 600)).toEqual(["Border…", "Title…", "Scale bar…", "Delete page", "Export page…"]);
+    editor.askBorder = async () => ({ width: 8 });
+    clickItem("Border…");
+    await settle();
+    expect(editor.page!.border).toEqual({ width: 8 });
+    const exported = vi.fn();
+    editor.exportPage = exported;
+    at(700, 600);
+    clickItem("Export page…");
+    expect(exported).toHaveBeenCalledWith(editor.page);
+    expect(at(100, 100)).toEqual([]); // outside the active page
+    at(700, 600);
+    clickItem("Delete page");
+    expect([editor.map.pages, editor.page]).toEqual([[], null]);
+  });
+
+  it("refuses a page smaller than MIN_PAGE_SIZE, and deletes the active one", () => {
+    setUp();
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
+    newPage([0, 0, 30, 400]);
+    expect(alert).toHaveBeenCalledWith(SMALL_PAGE_MESSAGE);
+    expect(editor.map.pages).toEqual([]);
+    newPage();
+    editor.deletePage();
+    expect([editor.map.pages, editor.page]).toEqual([[], null]);
+  });
+
+  it("changes a partial page's labels and frame as its own, the map's staying; undo covers them", async () => {
+    setUp();
+    newPage();
+    const park = editor.map.parks[0];
+    editor.moveLabel({ kind: "park", id: 1 }, 170, 140);
+    expect([park.labelDx, park.labelDy]).toEqual([0, 0]);
+    expect(editor.page!.labels).toEqual([{ ref: { kind: "park", id: 1 }, labelDx: 20, labelDy: -10 }]);
+    expect(Number(host.querySelector('svg.page-picture text.label[data-park="1"]')!.getAttribute("x"))).toBe(120);
+    editor.setLabelMode({ kind: "park", id: 1 }, "hidden");
+    expect(park.labelMode).toBeUndefined();
+    expect(editor.page!.labels[0].labelMode).toBe("hidden");
+    expect(host.querySelector('svg.page-picture text.label[data-park="1"]')).toBeNull();
+    expect(host.querySelector('text.label[data-park="1"]')).toBeNull(); // nor the master's, under the page
+    editor.setLabelMode({ kind: "park", id: 1 }, undefined);
+    expect(editor.page!.labels[0].labelMode).toBeNull(); // automatic, whatever the master's
+    editor.askTitle = async (t) => ({ ...t, text: "Old Town" });
+    await editor.editTitle();
+    expect([editor.page!.title?.text, editor.map.title]).toEqual(["Old Town", null]);
+    expect(host.querySelector("svg.page-picture g.title text")!.textContent).toBe("Old Town");
+    // The title and the 2 modes (a label moved is the undo step of its drag, which saves it as it begins).
+    for (let i = 0; i < 3; i++) editor.undo();
+    expect(editor.page!.labels).toEqual([{ ref: { kind: "park", id: 1 }, labelDx: 20, labelDy: -10 }]);
+    expect(editor.page!.title).toBeNull();
+  });
+
+  it("adds and removes a street's labels on a partial page as its own", () => {
+    setUp();
+    newPage([250, 300, 800, 500]);
+    const s = editor.map.streets[0];
+    editor.addLabel(s, [650, 400]);
+    expect(s.labels).toEqual([0.5]);
+    const own = editor.page!.labels[0];
+    expect(own.labels).toHaveLength(2);
+    expect(own.labels![1]).toBeCloseTo(0.875);
+    expect(host.querySelectorAll('svg.page-picture text.label[data-street="1"]')).toHaveLength(2);
+    editor.removeLabel(s, 0);
+    expect(editor.page!.labels[0].labels).toHaveLength(1);
+    expect(s.labels).toEqual([0.5]);
+  });
+
+  it("drags a label on a partial page, previewed as the page draws it, kept as the page's", () => {
+    setUp();
+    newPage();
+    const label = host.querySelector('svg.page-picture text.label[data-park="1"]')!;
+    mouse("mousedown", 150, 150, label);
+    mouse("mousemove", 160, 170, document);
+    expect(host.querySelector("svg.drag-preview")?.getAttribute("x")).toBe("50");
+    release();
+    expect(host.querySelector(".drag-preview")).toBeNull();
+    expect(editor.page!.labels).toEqual([{ ref: { kind: "park", id: 1 }, labelDx: 10, labelDy: 20 }]);
+    expect(editor.map.parks[0].labelDx).toBe(0);
+    editor.undo();
+    expect(editor.page!.labels).toEqual([]);
+  });
+
+  it("activates by a click the smallest page under it; outside every one, the whole-canvas page", () => {
+    setUp();
+    newPage([0, 0, 600, 600]);
+    newPage([100, 100, 300, 300]);
+    editor.setPage(null);
+    const click = (x: number, y: number, target: Element) => {
+      mouse("mousedown", x, y, target);
+      release();
+    };
+    click(250, 250, host.querySelector("rect.land")!);
+    expect(editor.page?.name).toBe("Page 2");
+    click(500, 500, host.querySelector("path.page-dim")!);
+    expect(editor.page?.name).toBe("Page 1");
+    click(900, 700, host.querySelector("path.page-dim")!);
+    expect(editor.page).toBeNull();
+    // A label is selected, not a page activated.
+    click(150, 150, host.querySelector('text.label[data-park="1"]')!);
+    expect([editor.page, editor.selection]).toEqual([null, { kind: "park", id: 1 }]);
+  });
+
+  it("resizes the active page by a corner, the opposite one fixed, within the canvas; Ctrl keeps its proportions", () => {
+    setUp();
+    newPage([100, 100, 300, 200]);
+    const drag = (corner: number, to: [number, number], init: MouseEventInit = {}) => {
+      const handle = host.querySelector(`circle.page-handle[data-corner="${corner}"]`)!;
+      const [x, y] = [Number(handle.getAttribute("cx")), Number(handle.getAttribute("cy"))];
+      mouse("mousedown", x, y, handle, init);
+      mouse("mousemove", ...to, document);
+      release();
+    };
+    drag(2, [400, 260]);
+    expect(editor.page!.box).toEqual([100, 100, 400, 260]);
+    drag(0, [-50, 120]); // not off the canvas
+    expect(editor.page!.box).toEqual([0, 120, 400, 260]);
+    drag(2, [300, 300]);
+    expect(editor.page!.box).toEqual([0, 120, 300, 300]); // 300 by 180
+    // Twice as wide would be twice as high, 360, up past the canvas's top: as high as it lets.
+    drag(1, [600, 120], { ctrlKey: true });
+    expect(editor.page!.box).toEqual([0, 0, 500, 300]);
+    editor.undo();
+    expect(editor.page!.box).toEqual([0, 120, 300, 300]);
+    drag(2, [20, 20]); // no smaller than MIN_PAGE_SIZE
+    expect(editor.page!.box).toEqual([0, 120, MIN_PAGE_SIZE, 120 + MIN_PAGE_SIZE]);
   });
 });
 
@@ -1123,7 +1365,9 @@ describe("Park and district", () => {
     editor.tool = "park";
     drawSquare();
     editor.finishDrawing();
+    editor.setMode("layout");
     editor.moveLabel({ kind: "park", id: 1 }, 50, 80);
+    editor.setMode("draw");
     editor.moveControlPoint({ kind: "park", id: 1 }, 4, [0, 0], [100, 0]);
     const label = host.querySelector('text.label[data-park="1"]')!;
     expect([label.getAttribute("x"), label.getAttribute("y")]).toEqual(["150", "80"]);
@@ -1843,7 +2087,7 @@ describe("Building and square", () => {
     const square = () => host.querySelector("polygon.square")!;
     rightClick(square());
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Properties…", "Rename…", "Label", "Automatic", "Always shown", "Hidden", "Delete square"]);
+      .toEqual(["Properties…", "Rename…", "Delete square"]);
     closeContextMenu();
     const asked = await openProperties(square(), { Pedestrian: true });
     expect(fieldLabels(asked)).toEqual(["Pedestrian", "Lawn"]);
@@ -2045,7 +2289,7 @@ describe("Castle", () => {
     editor.tool = "select";
     rightClick(host.querySelector("polygon.castle")!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Rename…", "Label", "Automatic", "Always shown", "Hidden", "Delete castle"]);
+      .toEqual(["Rename…", "Delete castle"]);
   });
 });
 
@@ -2250,7 +2494,7 @@ describe("Curved street and railway", () => {
     editor.tool = "polyline";
     drawArch(100);
     editor.finishDrawing();
-    editor.tool = "select";
+    editor.setMode("layout"); // labels are dragged in Layout
     vi.spyOn(editor as unknown as { toMapPoint: (x: number, y: number) => [number, number] },
       "toMapPoint").mockImplementation((x, y) => [x, y]);
     const mouse = (type: string, x: number, y: number, target: Element) => target.dispatchEvent(
@@ -2496,6 +2740,7 @@ describe("Ring street", () => {
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     expect(labels().map((l) => l.textContent)).toEqual(["Ring Road", "Ring Road"]);
 
+    editor.setMode("layout");
     editor.moveLabel({ kind: "street", id: 1 }, 200, 210); // to the bottom of the ring
     expect(editor.map.streets[0].labels[0]).toBeCloseTo(0.25, 1);
     expect(paths()).not.toEqual(before);
@@ -2519,9 +2764,7 @@ describe("Ring street", () => {
   it("is a street in its menu", () => {
     editor.tool = "select";
     rightClick(host.querySelector('g.street polygon[data-street="1"]')!);
-    expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Properties…", "Rename…", "Label", "Automatic", "Always shown", "Hidden", "Add a label here",
-        "Delete street"]);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Properties…", "Rename…", "Delete street"]);
   });
 });
 
@@ -2593,7 +2836,9 @@ describe("Rotation", () => {
     editor.polygonClick(0, 100);
     editor.finishDrawing();
     const ref = { kind: "park", id: 1 } as const;
+    editor.setMode("layout");
     editor.moveLabel(ref, 80, 50); // 30 right of the centre (50,50)
+    editor.setMode("draw");
     expect(editor.rotateControlPoint(ref, 4, [50, 50], [60, 60])).toBe(false);
     editor.rotateControlPoint(ref, 1, [100, 0], [100, 100]); // a quarter turn
     const p = editor.map.parks[0];
@@ -2747,8 +2992,7 @@ describe("Water", () => {
     const waterway = host.querySelector(`g.water [data-street="2"]`)!;
     rightClick(waterway);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Properties…", "Rename…", "Label", "Automatic", "Always shown", "Hidden", "Add a label here", "Close",
-        "Delete waterway"]);
+      .toEqual(["Properties…", "Rename…", "Close", "Delete waterway"]);
     closeContextMenu();
     // From 1 map px, not a street's least: at 0.1 m per px, 0.1 m.
     editor.map.style.metersPerPixel = 0.1;
@@ -2962,8 +3206,7 @@ describe("Shoreline fringes", () => {
     editor.fringeClick(300, 200);
     editor.tool = "select";
     rightClick(host.querySelector("g.fringe path.hit")!);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Properties…", "Rename…", "Label", "Automatic",
-      "Always shown", "Hidden", "Add a label here", "Delete quay"]);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Properties…", "Rename…", "Delete quay"]);
     closeContextMenu();
     const asked = await openProperties(host.querySelector("g.fringe path.hit")!, { "Width (m)": 35 });
     expect(asked.title).toBe("Quay properties");
@@ -2997,7 +3240,7 @@ describe("Shoreline fringes", () => {
     basin([[100, 100], [500, 100], [500, 300], [100, 300]]);
     editor.fringeClick(100, 100);
     editor.fringeClick(500, 100); // along the top, 400 long
-    editor.tool = "select";
+    editor.setMode("layout");
     const quay = editor.map.fringes[0];
     const labels = () => Array.from(host.querySelectorAll(`text.label[data-fringe="${quay.id}"]`));
     editor.addLabel(quay, [400, 90]);
@@ -3280,8 +3523,7 @@ describe("Basins and bays, moved water and islands", () => {
 describe("Several labels of a street", () => {
   beforeEach(() => {
     editor.map.addStreet([[0, 100], [600, 100]]).name = "Long"; // a label 20 to 30 px long
-    editor.tool = "select";
-    editor.redraw();
+    editor.setMode("layout"); // labels are changed in Layout, on the whole-canvas page the map's own
   });
   const street = () => editor.map.streets[0];
   const labels = () => Array.from(host.querySelectorAll('text.label[data-street="1"]'));
@@ -3327,7 +3569,9 @@ describe("Several labels of a street", () => {
   it("removes a label right-clicked, but not the only one", () => {
     editor.addLabel(street(), [120, 100]);
     rightClick(labels()[0]);
-    expect(menuButtons().map((b) => b.textContent)).toContain("Remove this label");
+    // A label's menu only: not the page's.
+    expect(menuButtons().map((b) => b.textContent))
+      .toEqual(["Automatic", "Always shown", "Hidden", "Add a label here", "Remove this label"]);
     clickItem("Remove this label");
     expect(street().labels).toEqual([0.2]);
     expect(labels()).toHaveLength(1);
@@ -3373,7 +3617,7 @@ describe("Several labels of a street", () => {
   });
 
   it("shows a new name of an object whose label was hidden and its name emptied", () => {
-    editor.setLabelMode(street(), "hidden");
+    editor.setLabelMode({ kind: "street", id: 1 }, "hidden");
     editor.setName(street(), "");
     editor.setName(street(), "Short");
     expect(labels()).toHaveLength(1);
@@ -3496,6 +3740,9 @@ describe("Landmark with no icon", () => {
 });
 
 describe("Border and title", () => {
+  // Changed in Layout, of the active page: here the whole-canvas page, the map's own.
+  beforeEach(() => editor.setMode("layout"));
+
   it("are added and set by their dialogs, from the defaults, one undo step each", async () => {
     editor.askBorder = async (b) => ({ width: b.width + 5 });
     await editor.editBorder();
@@ -3522,7 +3769,7 @@ describe("Border and title", () => {
   it("have menus to change or delete them", () => {
     editor.map.border = { width: 10 };
     editor.map.title = { ...DEFAULT_TITLE };
-    editor.tool = "select";
+    editor.redraw();
     rightClick(host.querySelector("g.title text")!);
     expect(menuButtons().map((b) => b.textContent)).toEqual(["Title settings…", "Delete title"]);
     menuButtons()[1].click();
@@ -3541,6 +3788,8 @@ describe("Border and title", () => {
 });
 
 describe("Scale bar", () => {
+  beforeEach(() => editor.setMode("layout"));
+
   it("is added and set by its dialog, keeping its length in meters on a new scale", async () => {
     editor.setStyle({ ...editor.map.style, metersPerPixel: 2 });
     editor.askScaleBar = async (s) => ({ ...s, length: 600, horizontal: "right" });
@@ -3579,7 +3828,6 @@ describe("Scale bar", () => {
 
   it("has a menu to change or delete it", () => {
     editor.map.scaleBar = { length: 200, vertical: "top", horizontal: "left" };
-    editor.tool = "select";
     editor.redraw();
     rightClick(host.querySelector("g.scale-bar text")!);
     expect(menuButtons().map((b) => b.textContent)).toEqual(["Scale bar settings…", "Delete scale bar"]);

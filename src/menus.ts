@@ -28,45 +28,44 @@ const MAX_WIDTH = 1000;
 const NO_ICON = "None";
 
 /**
- * The object's menu, of actions only: Properties… (see properties), if it
+ * The object's menu, of actions only. In Draw: Properties… (see properties), if it
  * has values other than its name (renamed only by Rename… or a double click
  * on its label, never in its Properties form); for a named object, Rename… (see
  * Editor.hasName), opening the name editor over its label nearest window
- * point `at`, or at `at` if it has none on screen, and, if it has a name and
- * a label of its own (not a landmark with no icon, which is only its label),
- * the Label submenu (see labelItems); Split and Close/Open (a street), Separate
- * (a grid, a city block); Delete.
+ * point `at`, or at `at` if it has none on screen; Split and Close/Open (a
+ * street), Separate (a grid, a city block); Delete. In Layout, only its
+ * label items (see labelItems), if it has a name and a label of its own (not
+ * a landmark with no icon, which is only its label); else nothing.
  */
 export function objectMenu(editor: Editor, ref: ObjectRef, at: Point, label?: number): MenuItem[] {
   const obj = editor.map.get(ref.kind, ref.id)!;
-  const named = editor.hasName(ref) ? obj as { name: string; labelMode?: LabelMode } : null;
+  const named = editor.hasName(ref) ? obj as { name: string } : null;
+  if (editor.mode === "layout") return named?.name && !editor.isIconless(ref) ? labelItems(editor, ref, at, label) : [];
   return [
     ...(properties(editor, ref) ? [{ label: "Properties…", action: () => void editProperties(editor, ref) }] : []),
     ...(named ? [{ label: "Rename…", action: () => editor.editName(ref, at) }] : []),
-    ...(named?.name && !editor.isIconless(ref)
-      ? [{ label: "Label", submenu: labelItems(editor, ref, named, at, label) }] : []),
     ...actionItems(editor, ref),
     { label: `Delete ${objectWhat(editor, ref)}`, action: () => editor.deleteSelected() },
   ];
 }
 
 /**
- * The Label submenu: its mode (see LabelMode), one of Automatic (shown as
+ * The label items of an object's menu in Layout, of its labels on the active page (see
+ * Editor.labelled): its mode (see LabelMode), one of Automatic (shown as
  * decluttering decides), Always shown and Hidden; for a street, waterway or
  * fringe, Add a label here, another label of its name at the point of it
  * nearest window point `at`, or the nearest place with room for it (see
  * Editor.addLabel), and, right-clicked on one of its labels (`label`, its
  * index), if it has more, Remove this label.
  */
-function labelItems(
-  editor: Editor, ref: ObjectRef, obj: { labelMode?: LabelMode }, at: Point, label?: number,
-): MenuItem[] {
+function labelItems(editor: Editor, ref: ObjectRef, at: Point, label?: number): MenuItem[] {
+  const obj = (editor.labelled(ref) ?? editor.map.get(ref.kind, ref.id)!) as { labelMode?: LabelMode };
   const mode = (text: string, m: LabelMode | undefined): MenuItem => ({
-    label: text, checked: obj.labelMode === m, action: () => editor.setLabelMode(obj, m),
+    label: text, checked: obj.labelMode === m, action: () => editor.setLabelMode(ref, m),
   });
   const items = [mode("Automatic", undefined), mode("Always shown", "shown"), mode("Hidden", "hidden")];
   if (ref.kind === "street" || ref.kind === "fringe") {
-    const way = editor.map.get(ref.kind, ref.id)! as Street | Fringe;
+    const way = obj as Street | Fringe;
     items.push({
       label: "Add a label here", disabled: obj.labelMode === "hidden",
       action: () => {

@@ -334,16 +334,28 @@ export function cropMap(map: CityMap, [x1, y1, x2, y2]: Box): void {
   for (const ref of doomed) map.delete(ref);
   for (const ref of movableRefs(map, () => true)) shiftObject(map, ref, -x1, -y1);
   for (const sea of map.seas) shiftObject(map, { kind: "sea", id: sea.id }, -x1, -y1);
-  // The title and scale bar keep about their share of the canvas width.
-  const ratio = (x2 - x1) / map.width;
-  if (map.title) map.title.fontSize *= ratio;
-  if (map.scaleBar) {
-    map.scaleBar.length = Math.max(SCALE_BAR_STEP, Math.round((map.scaleBar.length * ratio) / SCALE_BAR_STEP) * SCALE_BAR_STEP);
-  }
+  Object.assign(map, partFrame(map, x2 - x1));
   map.width = x2 - x1;
   map.height = y2 - y1;
   for (const sea of map.seas) fitSea(sea, map.width, map.height);
   if (map.openSea) fitSea(map.openSea, map.width, map.height);
+}
+
+/**
+ * Copies of the map's border, title and scale bar for a part of its canvas
+ * `width` wide (map px), placed by its edges as they are by the map's: the
+ * title and scale bar keep about their share of the canvas width, the
+ * title's font size scaled exactly, the scale bar's length to the nearest
+ * whole number of SCALE_BAR_STEP meters, one at least. The border is as wide.
+ */
+export function partFrame(map: CityMap, width: number): Pick<Page, "border" | "title" | "scaleBar"> {
+  const ratio = width / map.width;
+  const title = map.title && { ...map.title, fontSize: map.title.fontSize * ratio };
+  const scaleBar = map.scaleBar && {
+    ...map.scaleBar,
+    length: Math.max(SCALE_BAR_STEP, Math.round((map.scaleBar.length * ratio) / SCALE_BAR_STEP) * SCALE_BAR_STEP),
+  };
+  return { border: map.border && { ...map.border }, title, scaleBar };
 }
 
 /**

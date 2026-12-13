@@ -13,8 +13,8 @@ import {
 } from "./geometry";
 import { blockBuildings, blockFrame, blockMoveAllowed, suburbanPlots } from "./blocks";
 import {
-  controlPoints, cropMap, fitGrid, fitStation, freeLabelPos, labelPosAt, labelsApart, mapPoints,
-  MIN_STREET_LENGTH, movableRefs, shiftObject, stationPoint, stationRailways, tooShort,
+  controlPoints, fitGrid, fitStation, freeLabelPos, labelPosAt, labelsApart, mapPoints,
+  MIN_STREET_LENGTH, movableRefs, pageMap, partFrame, shiftObject, stationPoint, stationRailways, tooShort,
 } from "./edits";
 import { fringeCourse, isBay, nearestShoreEnd, shorePoint, type ShoreRun, shoreRuns } from "./shores";
 import { gridFrame } from "./grids";
@@ -27,7 +27,7 @@ import {
   type FringeType, type IslandType, isAutoName, ISLAND_NAME_KINDS,
   type Grid, type GridType, innerIndexes, isBoxShape, type Island, isIsland, isWater,
   LANDMARK_LABEL_OFFSET, LANDMARK_LABEL_RANGE, type LandmarkKind, type Layers,
-  type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, pairKey,
+  type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, type Page, pairKey,
   type Park, type Road, type Sea, type Shore, type ShoreEnd,
   setUpperStreet, type ShapeKind, type Square, type SquareType, type Station, type Street,
   type IconlessKind, isIconless, upperIn, type LabelMode,
@@ -50,6 +50,25 @@ export type Tool =
   | "district"
   | "building" | "castle" | "square" | "waterway" | "basin" | "sea" | "island" | "fringe" | "grid"
   | "station" | "block" | "distance" | "length" | "area" | "population";
+
+/** The measuring tools: offered in Layout as in Draw, since they change nothing. */
+const MEASURE_TOOLS: Tool[] = ["distance", "length", "area", "population"];
+
+/**
+ * The editor's modes. Draw: the map's shapes and names, and the settings
+ * of the whole map. Layout: the active page's labels (modes, positions,
+ * added and removed), border, title and scale bar, and its box; nothing
+ * drawn. See docs/PLAN-ATLAS.md.
+ */
+export type Mode = "draw" | "layout";
+
+/** A page is no smaller than this either way, map px. */
+export const MIN_PAGE_SIZE = 50;
+
+export const SMALL_PAGE_MESSAGE = "The box is too small for a page.";
+
+/** The label values an object may have (see Street.labels, Park.labelDx, LabelMode). */
+type Labelled = { labelMode?: LabelMode; labels?: number[]; labelDx?: number; labelDy?: number };
 
 /**
  * A measurement shown over the map, in the editor only, until Esc, the next
@@ -322,18 +341,13 @@ export class Editor {
   private currentSelection: Selection = null;
   /**
    * The box last dragged over empty canvas (map px, within the canvas), shown
-   * until the selection or the map changes: the area File > New from selection takes.
+   * until the selection or the map changes: the area Pages > New page from selection takes.
    */
   selectionBox: Box | null = null;
   /** Scale of the view: screen px per map px. Shapes scale; labels and icons do not. */
   zoom = 1;
-  /** View > Hide/show > Coordinate grid: shown over the map, in the editor only. */
+  /** View > Hide/show > Coordinate grid: shown over the map, in the editor only (in Draw). */
   coordinateGrid = false;
-  /**
-   * View > Hide/show > Icons: while off, landmarks with an icon are left out of the view,
-   * with their labels, and buildings show no icon (their labels stay). Still saved.
-   */
-  icons = true;
   /** Spacing of the coordinate grid, map px. */
   coordinateSpacing = 50;
   /**
@@ -361,6 +375,11 @@ export class Editor {
   askTitle: (title: Title) => Promise<Title | null> = async () => null;
   /** Asks the scale bar's settings, starting from these; null if cancelled. Set by the application. */
   askScaleBar: (scaleBar: ScaleBar) => Promise<ScaleBar | null> = async () => null;
+  /**
+   * Exports the page (null: the whole-canvas page) as a map file of its own
+   * (Export page… in the page's menu). Set by the application.
+   */
+  exportPage: (page: Page | null) => void = () => {};
   /** Asks what the population tool needs; null if cancelled. Set by the application. */
   askPopulation: () => Promise<PopulationInputs | null> = async () => null;
   /**
@@ -383,6 +402,15 @@ export class Editor {
 
   private readonly host: HTMLElement;
   private currentTool: Tool = "street";
+  private currentMode: Mode = "draw";
+  /** The id of the active page (see page); null: the whole-canvas page. */
+  private pageId: number | null = null;
+  /**
+   * In Layout on a partial page: its picture as drawn (see edits.pageMap), at
+   * the page's own canvas. Its objects' label values are what the page shows,
+   * and are changed there, then kept as the page's (see keepLabels).
+   */
+  private pageCopy: CityMap | null = null;
   private svg!: SVGSVGElement;
   /** Dashed line through the points placed, to the mouse. */
   private preview: SVGPolylineElement | null = null;
@@ -397,7 +425,7 @@ export class Editor {
   /** The map has changed during the current drag since it was drawn (see changed). */
   private stale = false;
   /** During a drag, the dragged objects drawn as they are now (see showDragged). */
-  private dragPreview: SVGGElement | null = null;
+  private dragPreview: SVGGElement | SVGSVGElement | null = null;
   /** The editor's marks over the map (see redrawMarks). */
   private marks: SVGGElement | null = null;
   /** Alt is held at the latest click or mouse move: no snapping to the coordinate grid. */
@@ -431,6 +459,7 @@ export class Editor {
   constructor(host: HTMLElement) {
     this.host = host;
     host.dataset.tool = this.currentTool;
+    host.dataset.mode = this.currentMode;
     host.addEventListener("click", (e) => this.onClick(e));
     host.addEventListener("dblclick", () => {
       if (!this.spaceHeld) this.finishDrawing(); // a double click to pan
@@ -459,7 +488,9 @@ export class Editor {
     return this.currentTool;
   }
 
+  /** A drawing tool is refused in Layout: there, only Select and the measuring tools. */
   set tool(tool: Tool) {
+    if (this.currentMode === "layout" && tool !== "select" && !MEASURE_TOOLS.includes(tool)) return;
     this.currentTool = tool;
     this.host.dataset.tool = tool;
     this.pending = [];
@@ -468,10 +499,14 @@ export class Editor {
     this.redraw();
   }
 
-  /** Edit `map` from now on (File > New, Open), shown at the normal size from its top left corner. */
+  /**
+   * Edit `map` from now on (File > New, Open), shown at the normal size from
+   * its top left corner; in Layout, its whole-canvas page.
+   */
   setMap(map: CityMap): void {
     this.endNameEdit?.(false);
     this.map = map;
+    this.pageId = null;
     this.dirty = false;
     this.pending = [];
     this.selection = null;
@@ -484,7 +519,228 @@ export class Editor {
     this.host.scrollTop = 0;
   }
 
-  /** Draw the map anew, with the editor's marks over it (see redrawMarks): after it changed, or the view did. */
+  // ---------- modes and pages ----------
+
+  get mode(): Mode {
+    return this.currentMode;
+  }
+
+  /**
+   * Work in Draw or Layout (see Mode), with the Select tool, nothing
+   * selected. The active page stays, for the next time in Layout.
+   */
+  setMode(mode: Mode): void {
+    if (mode === this.currentMode) return;
+    this.endNameEdit?.(true);
+    this.currentMode = mode;
+    this.host.dataset.mode = mode;
+    this.tool = "select";
+  }
+
+  /** The active page: shown, and changed, in Layout; null for the whole-canvas page (the map's own). */
+  get page(): Page | null {
+    return this.map.pages.find((p) => p.id === this.pageId) ?? null;
+  }
+
+  /** The active partial page, in Layout; null in Draw, and on the whole-canvas page. */
+  private get layoutPage(): Page | null {
+    return this.currentMode === "layout" ? this.page : null;
+  }
+
+  /** The partial pages in the order of the Pages menu: by name, numbers by their value. */
+  get pages(): Page[] {
+    return this.map.pages.slice().sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  }
+
+  /** Make the page of the id active, or (null) the whole-canvas page; nothing selected. */
+  setPage(id: number | null): void {
+    this.pageId = this.map.pages.some((p) => p.id === id) ? id : null;
+    this.selection = null;
+    this.redraw();
+  }
+
+  /** PgUp, PgDown: make the previous (-1) or next (1) page active, the whole-canvas page first. */
+  stepPage(step: number): void {
+    const order = [null, ...this.pages.map((p) => p.id)];
+    const i = order.indexOf(this.page?.id ?? null);
+    const next = order[Math.min(order.length - 1, Math.max(0, i + step))];
+    if (next !== this.page?.id) this.setPage(next);
+  }
+
+  /** The active page's part of the canvas, map px: the whole canvas for the whole-canvas page. */
+  get pageBox(): Box {
+    return this.page?.box ?? [0, 0, this.map.width, this.map.height];
+  }
+
+  /**
+   * Pages > New page from selection (Alt+S, or the selection box's menu), in
+   * Layout: a page of the selection box (see selectionBox), rounded outwards
+   * to whole px, with the map's border, title and scale bar, scaled to its
+   * width (see edits.partFrame), and no label values of its own, named
+   * "Page n" by its id; it is made active. One undo step. A box smaller than
+   * MIN_PAGE_SIZE either way is refused, with a message.
+   */
+  newPage(): void {
+    const box = this.selectionBox;
+    if (this.currentMode !== "layout" || !box) return;
+    const [x1, y1, x2, y2] = [Math.floor(box[0]), Math.floor(box[1]), Math.ceil(box[2]), Math.ceil(box[3])];
+    if (x2 - x1 < MIN_PAGE_SIZE || y2 - y1 < MIN_PAGE_SIZE) {
+      this.tell(SMALL_PAGE_MESSAGE);
+      return;
+    }
+    this.saveUndo();
+    const id = this.map.pages.reduce((max, p) => Math.max(max, p.id), 0) + 1;
+    this.map.pages.push({ id, name: `Page ${id}`, box: [x1, y1, x2, y2], ...partFrame(this.map, x2 - x1), labels: [] });
+    this.pageId = id;
+    this.selection = null;
+    this.changed();
+  }
+
+  /** Delete page (the page's right-click menu), in Layout: the active partial page goes; the whole-canvas page is active. One undo step. */
+  deletePage(): void {
+    const page = this.layoutPage;
+    if (!page) return;
+    this.saveUndo();
+    this.map.pages = this.map.pages.filter((p) => p !== page);
+    this.pageId = null;
+    this.selection = null;
+    this.changed();
+  }
+
+  /**
+   * A click in Layout, not on a label: the smallest partial page containing
+   * map point p is made active; outside every one, the whole-canvas page.
+   */
+  private activatePageAt([x, y]: Point): void {
+    const area = (p: Page) => (p.box[2] - p.box[0]) * (p.box[3] - p.box[1]);
+    const page = this.map.pages
+      .filter(({ box }) => x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3])
+      .reduce<Page | null>((best, p) => (best && area(best) <= area(p) ? best : p), null);
+    if ((page?.id ?? null) !== (this.page?.id ?? null)) this.setPage(page?.id ?? null);
+  }
+
+  /**
+   * Dragging a corner of the active partial page (`index`: top left, top
+   * right, bottom right, bottom left) resizes it, the opposite corner fixed,
+   * within the canvas, no smaller than MIN_PAGE_SIZE either way; with
+   * `keepRatio` (Ctrl), keeping its proportions. Its label values stay. Only
+   * the marks are drawn anew on the way; the page, once the drag ends.
+   */
+  private resizePage(index: number, keepRatio: boolean): Drag["move"] {
+    const [x1, y1, x2, y2] = this.page!.box;
+    const corners: Point[] = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
+    const [ox, oy] = corners[(index + 2) % 4];
+    // Directions from the fixed corner to the dragged one.
+    const sx = index === 1 || index === 2 ? 1 : -1;
+    const sy = index >= 2 ? 1 : -1;
+    const [w0, h0] = [x2 - x1, y2 - y1];
+    const maxW = sx > 0 ? this.map.width - ox : ox;
+    const maxH = sy > 0 ? this.map.height - oy : oy;
+    let want = corners[index]; // where the mouse has taken the corner
+    return (from, to) => {
+      const page = this.page;
+      if (!page) return false;
+      want = [want[0] + to[0] - from[0], want[1] + to[1] - from[1]];
+      let w = Math.min(maxW, Math.max(MIN_PAGE_SIZE, sx * (want[0] - ox)));
+      let h = Math.min(maxH, Math.max(MIN_PAGE_SIZE, sy * (want[1] - oy)));
+      if (keepRatio) {
+        const least = Math.max(MIN_PAGE_SIZE / w0, MIN_PAGE_SIZE / h0);
+        const s = Math.min(maxW / w0, maxH / h0, Math.max(least, w / w0, h / h0));
+        [w, h] = [w0 * s, h0 * s];
+      }
+      const [cx, cy] = [ox + sx * w, oy + sy * h];
+      page.box = [Math.min(ox, cx), Math.min(oy, cy), Math.max(ox, cx), Math.max(oy, cy)];
+      this.dirty = true;
+      this.stale = true; // drawn anew when the drag ends
+      this.redrawMarks();
+      return true;
+    };
+  }
+
+  /**
+   * In Layout, the active page's corners, to resize it by, and the other
+   * pages' outlines, dashed; the active partial page's outline, solid.
+   */
+  private addPageMarks(): void {
+    if (this.currentMode !== "layout") return;
+    const active = this.page;
+    for (const p of this.map.pages) {
+      const [x1, y1, x2, y2] = p.box;
+      this.marks!.append(svgEl(document, "rect", {
+        class: p === active ? "page-frame active" : "page-frame", x: x1, y: y1, width: x2 - x1, height: y2 - y1,
+      }));
+    }
+    if (!active) return;
+    const [x1, y1, x2, y2] = active.box;
+    ([[x1, y1], [x2, y1], [x2, y2], [x1, y2]] as Point[]).forEach(([x, y], i) => this.marks!.append(
+      svgEl(document, "circle", { class: "page-handle", "data-corner": i, cx: x, cy: y, r: HANDLE_RADIUS / this.zoom })));
+  }
+
+  /**
+   * In Layout on a partial page: its picture (see edits.pageMap) drawn over
+   * the master at its box, the canvas outside it dimmed. Its objects carry
+   * the master's ids, so a click on one finds the master's object. The
+   * master's labels are taken away: labels are the page's, and the master's
+   * would show again outside it.
+   */
+  private addPagePicture(page: Page): void {
+    const [x1, y1, x2, y2] = page.box;
+    this.svg.querySelector(":scope > g.labels")?.remove();
+    const copy = pageMap(this.map, page);
+    this.pageCopy = copy;
+    const picture = withShapeCache(() => renderMap(document, this.viewMap(undefined, copy), this.zoom, undefined, "page-"));
+    picture.setAttribute("x", String(x1));
+    picture.setAttribute("y", String(y1));
+    picture.classList.add("page-picture");
+    const { width, height } = this.map;
+    this.svg.append(picture, svgEl(document, "path", {
+      class: "page-dim", "fill-rule": "evenodd", d: `M0 0H${width}V${height}H0ZM${x1} ${y1}H${x2}V${y2}H${x1}Z`,
+    }));
+  }
+
+  // ---------- labels per page ----------
+
+  /**
+   * Where the label values of objects are changed, in Layout: on the
+   * whole-canvas page, the map itself; on a partial page, its picture (see
+   * pageCopy), its points shifted by the page's corner from the map's.
+   */
+  private labelScope(): { map: CityMap; shift: Point; runs?: ShoreRun[] } {
+    const page = this.layoutPage;
+    if (!page || !this.pageCopy) return { map: this.map, shift: [0, 0], runs: this.runs };
+    return { map: this.pageCopy, shift: [page.box[0], page.box[1]] };
+  }
+
+  /**
+   * The object as its labels are on the active page: the map's, or on a
+   * partial page in Layout, its picture's; undefined if not on it.
+   */
+  labelled(ref: ObjectRef): MapObjects[ObjectKind] | undefined {
+    return this.labelScope().map.get(ref.kind, ref.id);
+  }
+
+  /**
+   * On a partial page, keep the object's label values changed in its
+   * picture (see labelScope) as the page's own: its positions along it, its
+   * offset, or its mode (automatic kept as null). On the whole-canvas page
+   * they were changed in the map itself.
+   */
+  private keepLabels(ref: ObjectRef, what: "labels" | "offset" | "labelMode"): void {
+    const page = this.layoutPage;
+    const obj = this.pageCopy?.get(ref.kind, ref.id) as Labelled | undefined;
+    if (!page || !obj) return;
+    let o = page.labels.find((l) => sameRef(l.ref, ref));
+    if (!o) page.labels.push(o = { ref: { kind: ref.kind, id: ref.id } });
+    if (what === "labels") o.labels = [...obj.labels!];
+    else if (what === "offset") [o.labelDx, o.labelDy] = [obj.labelDx!, obj.labelDy!];
+    else o.labelMode = obj.labelMode ?? null;
+  }
+
+  /**
+   * Draw the map anew, with the editor's marks over it (see redrawMarks):
+   * after it changed, or the view did. In Layout on a partial page, the page
+   * over it (see addPagePicture).
+   */
   redraw(): void {
     this.stale = false;
     this.dragPreview = null;
@@ -496,6 +752,9 @@ export class Editor {
       return l;
     });
     this.addJunctionAreas(layout);
+    const page = this.layoutPage;
+    this.pageCopy = null;
+    if (page) this.addPagePicture(page);
     this.applyZoom();
     this.marks = null;
     this.host.replaceChildren(this.svg);
@@ -517,6 +776,7 @@ export class Editor {
     this.addHandles();
     this.addSnapVertices();
     this.addCoordinateGrid();
+    this.addPageMarks();
     this.addSelectionBox();
     this.addMeasurement();
     this.preview = null;
@@ -620,10 +880,13 @@ export class Editor {
    * out. A landmark's label keeps its distance from the icon on screen. Its
    * objects are the map's, not copies (but landmarks): it is only drawn, never changed.
    * Given `only`, it has only those objects, and the fringes along their water
-   * (see showDragged): no open sea, border, title or scale bar.
+   * (see showDragged): no open sea, border, title or scale bar. Of the
+   * `source` given (a page's picture: see addPagePicture), as of the map;
+   * the map's own has no border, title or scale bar under a partial page.
    */
-  private viewMap(only?: ObjectRef[]): CityMap {
-    const { map, zoom } = this;
+  private viewMap(only?: ObjectRef[], source = this.map): CityMap {
+    const { zoom } = this;
+    const map = source;
     const kept = (kind: ObjectKind) => (o: { id: number }) =>
       !only || only.some((r) => r.kind === kind && r.id === o.id);
     // Zooming out, a shape is hidden once it shrinks below MIN_SHOWN_SIZE; one that small
@@ -637,16 +900,17 @@ export class Editor {
     };
     const view = new CityMap(map.width, map.height);
     view.style = { ...map.style, fontSize: map.style.fontSize / zoom };
+    view.districtsShown = map.districtsShown;
+    view.iconsShown = map.iconsShown;
     view.streets = map.streets.filter(kept("street")).filter((s) => shown(s.width));
-    view.landmarks = map.landmarks.filter(kept("landmark")).filter((l) => this.icons || isIconless(l.kind))
+    view.landmarks = map.landmarks.filter(kept("landmark"))
       .map((l) => ({ ...l, labelDx: l.labelDx / zoom, labelDy: l.labelDy / zoom }));
     for (const kind of AREA_KINDS) view.setItems(kind, map.items(kind).filter(kept(kind)).filter(areaShown));
-    view.buildings = view.buildings.map((b) => this.icons || !b.icon ? b : { ...b, icon: null });
     const waters = new Set(view.shores().map((w) => w.id));
     view.fringes = map.fringes.filter((f) => shown(f.width)
       && [f.from.water, f.to.water, ...f.via.map(([w]) => w)].every((w) => waters.has(w)));
     view.grids = map.grids.filter(kept("grid"));
-    if (!only) {
+    if (!only && (source !== this.map || !this.layoutPage)) {
       view.openSea = map.openSea;
       view.border = map.border;
       view.title = map.title; // its font size zooms with the map
@@ -782,12 +1046,14 @@ export class Editor {
    * Editor-only shapes to click junctions by, one per area of a pair of its
    * ways; right over the ways, under buildings, stations, landmarks and
    * labels, so these stay clickable on a junction. A junction of only fixed
-   * pairs (see fixedJunction) has no choice of layers: not clickable.
+   * pairs (see fixedJunction) has no choice of layers: not clickable; nor
+   * any in Layout, where junctions are not changed.
    */
   private addJunctionAreas(layout: MapLayout): void {
     this.junctions = layout.junctions;
     this.runs = layout.fringes.runs;
     this.wet = layout.wet;
+    if (this.currentMode === "layout") return;
     const areas = this.junctions
       .filter((j) => j.pairs.some(([a, b]) => !fixedJunction(a, b)))
       .flatMap((j) => j.areas.map((area) => svgEl(document, "polygon", {
@@ -823,10 +1089,10 @@ export class Editor {
     return `${ref.kind === "district" ? "polygon.district" : ""}[data-${ref.kind}="${ref.id}"]`;
   }
 
-  /** Editor-only circles at the control points of a selected object other than a landmark. */
+  /** Editor-only circles at the control points of a selected object other than a landmark; in Draw only. */
   private addHandles(): void {
     const sel = this.selection;
-    if (!sel || sel.kind === "label" || sel.kind === "junction" || sel.kind === "multi"
+    if (this.currentMode === "layout" || !sel || sel.kind === "label" || sel.kind === "junction" || sel.kind === "multi"
       || sel.kind === "group" || sel.kind === "landmark") {
       return;
     }
@@ -1385,14 +1651,21 @@ export class Editor {
     }
   }
 
-  /** View > Hide/show > Icons (see icons). A landmark it hides is no longer selected. */
-  setIcons(shown: boolean): void {
-    this.icons = shown;
+  /**
+   * View > Hide/show > Districts or Icons, in Draw: shown or hidden on the
+   * whole map (see CityMap.districtsShown), every page and the file alike.
+   * One undo step. A district or landmark it hides is no longer selected.
+   */
+  setShown(what: "districts" | "icons", shown: boolean): void {
+    const key = what === "districts" ? "districtsShown" : "iconsShown";
+    if (this.currentMode !== "draw" || this.map[key] === shown) return;
+    this.saveUndo();
+    this.map[key] = shown;
     const sel = this.selection;
-    const hidden = (kind: string, id: number) => !shown && kind === "landmark"
-      && !isIconless(this.map.landmarks.find((l) => l.id === id)?.kind ?? "Area");
+    const hidden = (kind: string, id: number) => !shown && (what === "districts" ? kind === "district"
+      : kind === "landmark" && !isIconless(this.map.landmarks.find((l) => l.id === id)?.kind ?? "Area"));
     if (sel && "id" in sel && hidden(sel.kind === "label" ? sel.of : sel.kind, sel.id)) this.selection = null;
-    this.redraw();
+    this.changed();
   }
 
   // ---------- coordinate grid ----------
@@ -1406,11 +1679,11 @@ export class Editor {
 
   /**
    * View > Hide/show > Coordinate grid: thin grey lines every coordinateSpacing map px,
-   * over the whole map, in the editor only.
+   * over the whole map, in the editor only; in Draw only.
    */
   private addCoordinateGrid(): void {
     const step = this.coordinateSpacing;
-    if (!this.coordinateGrid || !(step > 0)) return;
+    if (!this.coordinateGrid || !(step > 0) || this.currentMode === "layout") return;
     const { width, height } = this.map;
     const lines: string[] = [];
     for (let x = step; x < width; x += step) lines.push(`M${x} 0V${height}`);
@@ -1421,11 +1694,11 @@ export class Editor {
   /**
    * The node of the shown coordinate grid nearest to p (canvas edges
    * included), if within GRID_SNAP screen px of it; otherwise p. Alt held
-   * turns this off.
+   * turns this off; in Layout, where it is not drawn, it is off.
    */
   gridSnap(p: Point): Point {
     const step = this.coordinateSpacing;
-    if (!this.coordinateGrid || !(step > 0) || this.noGridSnap) return p;
+    if (!this.coordinateGrid || !(step > 0) || this.noGridSnap || this.currentMode === "layout") return p;
     const node = (v: number, max: number) => Math.min(Math.max(Math.round(v / step) * step, 0), max);
     const q: Point = [node(p[0], this.map.width), node(p[1], this.map.height)];
     return Math.hypot(q[0] - p[0], q[1] - p[1]) * this.zoom <= GRID_SNAP ? q : p;
@@ -1585,7 +1858,7 @@ export class Editor {
   nudge(dx: number, dy: number, repeat: boolean): boolean {
     const hovered = this.hovered;
     const sel = this.selection;
-    if (this.currentTool !== "select" || !hovered || !sel || !("id" in sel) || sel.kind === "label"
+    if (this.currentMode !== "draw" || this.currentTool !== "select" || !hovered || !sel || !("id" in sel) || sel.kind === "label"
       || !sameRef(sel, hovered.ref)) {
       return false;
     }
@@ -1759,6 +2032,8 @@ export class Editor {
    * a control point to rotate. Ctrl+drag of a way's end or centre keeps it in
    * line (see moveAlong), of a box corner keeps the box square (see moveSquare),
    * of a free-form polygon's point resizes it around its centre (see moveScaled).
+   * A label is selected with its object, not dragged: labels are placed in
+   * Layout (see layoutMouseDown).
    * With any tool, the middle button, or the left one while Space is held, pans (see startPan).
    */
   private onMouseDown(e: MouseEvent): void {
@@ -1767,6 +2042,10 @@ export class Editor {
       return;
     }
     if (this.currentTool !== "select") return;
+    if (this.currentMode === "layout") {
+      this.layoutMouseDown(e);
+      return;
+    }
     const handle = this.handleAt(e.target);
     if (e.button === 2) {
       if (handle) {
@@ -1806,12 +2085,8 @@ export class Editor {
       // A landmark with no icon is only its label: dragged, it moves whole, as by its icon.
       this.startDrag(e, this.snappedMove(obj, 0), () => this.select(obj));
     } else if (obj && label) {
-      // A click on a label selects its object (a district is clicked by its label only); a drag moves it.
-      const index = Number(label.getAttribute("data-label") ?? 0); // of a street's labels
-      this.startDrag(e, (_, to) => {
-        this.moveLabel(obj, ...to, index);
-        return true;
-      }, () => this.select(obj));
+      // A click on a label selects its object (a district is clicked by its label only).
+      this.select(obj);
     } else if (junction) {
       this.select({ kind: "junction", ids: junction.ways.map((w) => w.id) });
     } else if (obj) {
@@ -1823,6 +2098,42 @@ export class Editor {
     }
   }
 
+  /**
+   * Select mode in Layout: the left button drags a label of the active page
+   * to move it (a click selects its object; a label with no icon, which is
+   * its landmark, is only selected), drags a corner of the active partial
+   * page to resize it (Ctrl: keeping its proportions; see resizePage), and
+   * elsewhere drags a box over the canvas (see selectionBox) or, by a click,
+   * makes the page under the mouse active (see activatePageAt).
+   */
+  private layoutMouseDown(e: MouseEvent): void {
+    if (e.button !== 0) return;
+    const target = e.target instanceof Element ? e.target : null;
+    const corner = target?.closest("circle.page-handle");
+    if (corner) {
+      this.select(null);
+      this.startDrag(e, this.resizePage(Number(corner.getAttribute("data-corner")), e.ctrlKey));
+      return;
+    }
+    const label = target?.closest("text.label");
+    const obj = label ? this.objectAt(target) : undefined;
+    if (label && obj && !this.isIconless(obj)) {
+      const index = Number(label.getAttribute("data-label") ?? 0); // of a street's labels
+      this.startDrag(e, (_, to) => {
+        this.moveLabel(obj, ...to, index);
+        return true;
+      }, () => this.select(obj));
+    } else if (obj) {
+      this.select(obj);
+    } else {
+      const at = this.toMapPoint(e.clientX, e.clientY);
+      this.select(null);
+      this.startBoxSelection(e, () => {
+        if (at) this.activatePageAt(at);
+      });
+    }
+  }
+
   private startDrag(e: MouseEvent, move: Drag["move"], click?: () => void, end?: () => void): void {
     e.preventDefault(); // no text selection or focus change while dragging
     this.endNameEdit?.(true); // the open name editor keeps focus, so close it here
@@ -1830,8 +2141,11 @@ export class Editor {
     this.clashed = null;
   }
 
-  /** A drag over empty canvas draws a box; the objects inside it are selected as a group. */
-  private startBoxSelection(e: MouseEvent): void {
+  /**
+   * A drag over empty canvas draws a box; the objects inside it are selected
+   * as a group (see selectInBox). Released without dragging, `click` runs.
+   */
+  private startBoxSelection(e: MouseEvent, click?: () => void): void {
     const box = svgEl(document, "rect", { class: "box-selection" });
     let corners: [Point, Point] | null = null;
     this.startDrag(e, (from, to) => {
@@ -1842,7 +2156,7 @@ export class Editor {
       }
       if (!box.isConnected) this.svg.append(box);
       return true;
-    }, undefined, () => {
+    }, click, () => {
       box.remove();
       if (corners) this.selectInBox(...corners);
     });
@@ -1885,7 +2199,8 @@ export class Editor {
     if (!drag) return;
     this.drag = null;
     let refused: string | null = null;
-    if (drag.last && !drag.end) {
+    // In Layout, no shape moves: nothing to test.
+    if (drag.last && !drag.end && this.currentMode === "draw") {
       const dragged = this.draggedRefs();
       const refs = dragged.filter((r): r is ObjectRef & { kind: Shaped } => isShaped(r.kind));
       const clash = this.clashTest(refs)(refs.map((r) => this.shapedRef(r)));
@@ -2208,7 +2523,8 @@ export class Editor {
   }
 
   /**
-   * Move the object's label to (x, y): a street's or fringe's label `index`
+   * Move the object's label to map point (x, y), in Layout, on the active
+   * page (see labelScope): a street's or fringe's label `index`
    * to the nearest point of it (either half of a ring's label: they are
    * alike, the other follows on the opposite side), not onto another of its
    * labels (see labelsApart), a landmark label no farther than
@@ -2217,27 +2533,32 @@ export class Editor {
    * the undo state once, at its start.
    */
   moveLabel(ref: ObjectRef, x: number, y: number, index = 0): void {
-    if (ref.kind === "grid") return; // nameless
+    if (this.currentMode !== "layout" || ref.kind === "grid") return; // a grid is nameless
+    const { map, shift: [sx, sy], runs } = this.labelScope();
+    const p: Point = [x - sx, y - sy];
+    if (!map.get(ref.kind, ref.id)) return;
     if (ref.kind === "street" || ref.kind === "fringe") {
-      const way = this.map.get(ref.kind, ref.id)!;
+      const way = map.get(ref.kind, ref.id)!;
       const labels = way.labels.slice();
-      labels[index] = labelPosAt(this.map, way, [x, y], this.runs);
-      if (labelsApart(this.map, way, labels, this.runs)) way.labels = labels;
+      labels[index] = labelPosAt(map, way, p, runs);
+      if (labelsApart(map, way, labels, runs)) way.labels = labels;
+      this.keepLabels(ref, "labels");
       this.selection = { kind: "label", of: ref.kind, id: ref.id, index };
       this.changed();
       return;
     } else if (ref.kind === "landmark") {
-      const l = this.map.get("landmark", ref.id)!;
-      const [dx, dy] = [(x - l.x) * this.zoom, (y - l.y) * this.zoom];
+      const l = map.get("landmark", ref.id)!;
+      const [dx, dy] = [(p[0] - l.x) * this.zoom, (p[1] - l.y) * this.zoom];
       const scale = Math.min(1, LANDMARK_LABEL_RANGE / (Math.hypot(dx, dy) || 1));
       l.labelDx = dx * scale;
       l.labelDy = dy * scale;
     } else {
-      const area = this.map.get(ref.kind, ref.id)!;
+      const area = map.get(ref.kind, ref.id)!;
       const [cx, cy] = areaCenter(area);
-      area.labelDx = x - cx;
-      area.labelDy = y - cy;
+      area.labelDx = p[0] - cx;
+      area.labelDy = p[1] - cy;
     }
+    this.keepLabels(ref, "offset");
     this.selection = { kind: "label", of: ref.kind, id: ref.id };
     this.changed();
   }
@@ -2248,9 +2569,10 @@ export class Editor {
    * street's labels, or a ring's 2, the one double-clicked), or at `at` if it
    * has none on screen (nameless, hidden or left out). An empty name makes
    * the object nameless; a landmark with no icon, which is only its label,
-   * is deleted.
+   * is deleted. In Draw only.
    */
   editName(ref: ObjectRef, at: Point = [0, 0]): void {
+    if (this.currentMode !== "draw") return;
     this.endNameEdit?.(true);
     const obj = this.map.get(ref.kind, ref.id);
     if (!obj || !("name" in obj) || !this.hasName(ref)) return;
@@ -2293,10 +2615,19 @@ export class Editor {
     input.select();
   }
 
+  /**
+   * The right-click menus: of a junction, an object, or several picked by
+   * Ctrl+click, in Draw; in Layout, an object's (its Label submenu only: see
+   * menus.objectMenu) and those of the active page's border, title and scale bar.
+   */
   private onContextMenu(e: MouseEvent): void {
     e.preventDefault();
     if (this.handleAt(e.target)) return; // the right button rotates by a control point
     this.pending = [];
+    if (this.currentMode === "layout") {
+      this.layoutMenu(e);
+      return;
+    }
     const junction = this.junctionAt(e.target);
     const obj = this.objectAt(e.target);
     const pick = this.pickAt(e.target);
@@ -2312,97 +2643,155 @@ export class Editor {
       showContextMenu(e.clientX, e.clientY, junctionMenu(this, j));
     } else if (obj) {
       this.select(obj);
-      const label = e.target instanceof Element ? e.target.closest("text.label[data-label]") : null;
-      showContextMenu(e.clientX, e.clientY, objectMenu(this, obj, [e.clientX, e.clientY],
-        label ? Number(label.getAttribute("data-label")) : undefined));
+      showContextMenu(e.clientX, e.clientY, objectMenu(this, obj, [e.clientX, e.clientY]));
     } else {
       this.select(null);
-      const frame = e.target instanceof Element
-        ? e.target.closest("[data-border], [data-title], [data-scale-bar]") : null;
-      if (frame?.hasAttribute("data-border")) {
-        showContextMenu(e.clientX, e.clientY, [
-          { label: "Border width…", action: () => void this.editBorder() },
-          { label: "Delete border", action: () => this.setFrame("border", null) },
-        ]);
-      } else if (frame?.hasAttribute("data-title")) {
-        showContextMenu(e.clientX, e.clientY, [
-          { label: "Title settings…", action: () => void this.editTitle() },
-          { label: "Delete title", action: () => this.setFrame("title", null) },
-        ]);
-      } else if (frame) {
-        showContextMenu(e.clientX, e.clientY, [
-          { label: "Scale bar settings…", action: () => void this.editScaleBar() },
-          { label: "Delete scale bar", action: () => this.setFrame("scaleBar", null) },
-        ]);
-      }
     }
   }
 
   /**
-   * Map > Border, or its menu: ask the border's width (see askBorder),
-   * starting from the border's or the default, and set it; the map gets a
-   * border if it had none.
+   * The right-click menus in Layout (see onContextMenu). In the selection
+   * box: New page from selection. On the active page's border, title or
+   * scale bar: their own menus. On a label: its label items only (see
+   * menus.objectMenu). Elsewhere in the active page: the label items of
+   * the object there, if any (one whose label is hidden has none to click), then the
+   * page's Border…, Title… and Scale bar…, adding or changing them, Delete
+   * page (a partial page) and Export page… (see exportPage).
+   */
+  private layoutMenu(e: MouseEvent): void {
+    const at = this.toMapPoint(e.clientX, e.clientY);
+    const inside = (box: Box) => at !== null && at[0] >= box[0] && at[0] <= box[2] && at[1] >= box[1] && at[1] <= box[3];
+    if (this.selectionBox && inside(this.selectionBox)) {
+      showContextMenu(e.clientX, e.clientY, [
+        { label: "New page from selection", shortcut: "Alt+S", action: () => this.newPage() },
+      ]);
+      return;
+    }
+    const frame = e.target instanceof Element
+      ? e.target.closest("[data-border], [data-title], [data-scale-bar]") : null;
+    const obj = frame ? undefined : this.objectAt(e.target);
+    this.select(obj ?? null);
+    if (!frame) {
+      const onLabel = e.target instanceof Element ? e.target.closest("text.label") : null;
+      const label = onLabel?.getAttribute("data-label");
+      const items = obj ? objectMenu(this, obj, [e.clientX, e.clientY], label ? Number(label) : undefined) : [];
+      // A label has its own menu only; elsewhere, the page's items follow.
+      if (!(obj && onLabel) && inside(this.pageBox)) {
+        items.push(
+          { label: "Border…", action: () => void this.editBorder() },
+          { label: "Title…", action: () => void this.editTitle() },
+          { label: "Scale bar…", action: () => void this.editScaleBar() },
+          ...(this.page ? [{ label: "Delete page", action: () => this.deletePage() }] : []),
+          { label: "Export page…", action: () => this.exportPage(this.page) },
+        );
+      }
+      if (items.length > 0) showContextMenu(e.clientX, e.clientY, items);
+    } else if (frame.hasAttribute("data-border")) {
+      showContextMenu(e.clientX, e.clientY, [
+        { label: "Border width…", action: () => void this.editBorder() },
+        { label: "Delete border", action: () => this.setFrame("border", null) },
+      ]);
+    } else if (frame?.hasAttribute("data-title")) {
+      showContextMenu(e.clientX, e.clientY, [
+        { label: "Title settings…", action: () => void this.editTitle() },
+        { label: "Delete title", action: () => this.setFrame("title", null) },
+      ]);
+    } else if (frame) {
+      showContextMenu(e.clientX, e.clientY, [
+        { label: "Scale bar settings…", action: () => void this.editScaleBar() },
+        { label: "Delete scale bar", action: () => this.setFrame("scaleBar", null) },
+      ]);
+    }
+  }
+
+  /**
+   * The border, title and scale bar changed: in Layout, of the active page,
+   * a partial page's own or (the whole-canvas page) the map's; null in Draw,
+   * where they are not changed.
+   */
+  private get frame(): Pick<Page, "border" | "title" | "scaleBar"> | null {
+    return this.currentMode === "layout" ? this.page ?? this.map : null;
+  }
+
+  /**
+   * Map > Border, or its menu, in Layout: ask the active page's border width
+   * (see askBorder, frame), starting from its border's or the default, and
+   * set it; the page gets a border if it had none.
    */
   async editBorder(): Promise<void> {
-    const border = await this.askBorder(this.map.border ?? { ...DEFAULT_BORDER });
+    if (!this.frame) return;
+    const border = await this.askBorder(this.frame.border ?? { ...DEFAULT_BORDER });
     if (border) this.setFrame("border", border);
   }
 
   /**
-   * Map > Title, or its menu: ask the title's settings (see askTitle),
-   * starting from the title's or the default, and set them; the map gets a
-   * title if it had none. Emptying its text deletes it. Placed where the
-   * scale bar is, it is refused, with a message.
+   * Map > Title, or its menu, in Layout: ask the active page's title settings
+   * (see askTitle, frame), starting from its title's or the default, and set
+   * them; the page gets a title if it had none. Emptying its text deletes
+   * it. Placed where the scale bar is, it is refused, with a message.
    */
   async editTitle(): Promise<void> {
-    const title = await this.askTitle(this.map.title ?? { ...DEFAULT_TITLE });
+    if (!this.frame) return;
+    const title = await this.askTitle(this.frame.title ?? { ...DEFAULT_TITLE });
+    const scaleBar = this.frame?.scaleBar;
     if (!title) return;
     if (!title.text.trim()) this.setFrame("title", null);
-    else if (this.map.scaleBar && sameSlot(title, this.map.scaleBar)) this.tell(SLOT_MESSAGES.title);
+    else if (scaleBar && sameSlot(title, scaleBar)) this.tell(SLOT_MESSAGES.title);
     else this.setFrame("title", title);
   }
 
   /**
-   * Map > Scale bar, or its menu: ask the scale bar's settings (see
-   * askScaleBar), starting from the scale bar's or the default, and set
-   * them; the map gets a scale bar if it had none. Placed where the title
-   * is, it is refused, with a message.
+   * Map > Scale bar, or its menu, in Layout: ask the active page's scale bar
+   * settings (see askScaleBar, frame), starting from its scale bar's or the
+   * default, and set them; the page gets a scale bar if it had none. Placed
+   * where the title is, it is refused, with a message.
    */
   async editScaleBar(): Promise<void> {
-    const scaleBar = await this.askScaleBar(this.map.scaleBar ?? { ...DEFAULT_SCALE_BAR });
+    if (!this.frame) return;
+    const scaleBar = await this.askScaleBar(this.frame.scaleBar ?? { ...DEFAULT_SCALE_BAR });
+    const title = this.frame?.title;
     if (!scaleBar) return;
-    if (this.map.title && sameSlot(scaleBar, this.map.title)) this.tell(SLOT_MESSAGES.scaleBar);
+    if (title && sameSlot(scaleBar, title)) this.tell(SLOT_MESSAGES.scaleBar);
     else this.setFrame("scaleBar", scaleBar);
   }
 
-  /** Give the map this border, title or scale bar, or none: one undo step. */
-  private setFrame<K extends "border" | "title" | "scaleBar">(kind: K, value: CityMap[K]): void {
+  /** Give the active page (see frame) this border, title or scale bar, or none: one undo step. */
+  private setFrame<K extends "border" | "title" | "scaleBar">(kind: K, value: Page[K]): void {
+    if (!this.frame) return;
     this.saveUndo();
-    this.map[kind] = value;
+    this.frame![kind] = value;
     this.changed();
   }
 
   /**
-   * Hide the object's labels, or show them whatever decluttering would leave
-   * out, or (undefined) show them as decluttering decides: one undo step.
+   * In Layout, on the active page (see labelScope): hide the object's labels,
+   * or show them whatever decluttering would leave out, or (undefined) show
+   * them as decluttering decides: one undo step.
    */
-  setLabelMode(obj: { labelMode?: LabelMode }, mode: LabelMode | undefined): void {
-    if (obj.labelMode === mode) return;
+  setLabelMode(ref: ObjectRef, mode: LabelMode | undefined): void {
+    const obj = this.currentMode === "layout" ? this.labelled(ref) as Labelled | undefined : undefined;
+    if (!obj || obj.labelMode === mode) return;
     this.saveUndo();
     if (mode) obj.labelMode = mode;
     else delete obj.labelMode;
+    this.keepLabels(ref, "labelMode");
     if (this.selection?.kind === "label") this.selection = { kind: this.selection.of, id: this.selection.id };
     this.changed();
   }
 
   /**
-   * Another label of the street's or fringe's name, at the point of it
-   * nearest p, or, if it would overlap one of its labels there, as near to
-   * it as it overlaps none (see freeLabelPos); refused, with a message, if
-   * there is no room for it anywhere along it.
+   * In Layout, on the active page (see labelScope): another label of the
+   * street's or fringe's name, at the point of it nearest map point p, or,
+   * if it would overlap one of its labels there, as near to it as it
+   * overlaps none (see freeLabelPos); refused, with a message, if there is
+   * no room for it anywhere along it.
    */
-  addLabel(way: Street | Fringe, p: Point): void {
-    const pos = freeLabelPos(this.map, way, labelPosAt(this.map, way, p, this.runs), this.runs);
+  addLabel(of: Street | Fringe, p: Point): void {
+    const ref: ObjectRef = { kind: this.wayKind(of), id: of.id };
+    const { map, shift: [sx, sy], runs } = this.labelScope();
+    const way = this.currentMode === "layout" ? map.get(ref.kind, ref.id) as Street | Fringe | undefined : undefined;
+    if (!way) return;
+    const pos = freeLabelPos(map, way, labelPosAt(map, way, [p[0] - sx, p[1] - sy], runs), runs);
     if (pos === undefined) {
       this.tell(LABEL_OVERLAP_MESSAGE);
       return;
@@ -2410,16 +2799,20 @@ export class Editor {
     const labels = [...way.labels, pos];
     this.saveUndo();
     way.labels = labels;
-    this.selection = { kind: "label", of: this.wayKind(way), id: way.id, index: labels.length - 1 };
+    this.keepLabels(ref, "labels");
+    this.selection = { kind: "label", of: ref.kind, id: way.id, index: labels.length - 1 };
     this.changed();
   }
 
-  /** Remove label `index` of the street or fringe, unless it is its only one. */
-  removeLabel(way: Street | Fringe, index: number): void {
-    if (way.labels.length < 2) return;
+  /** In Layout, on the active page: remove label `index` of the street or fringe, unless it is its only one. */
+  removeLabel(of: Street | Fringe, index: number): void {
+    const ref: ObjectRef = { kind: this.wayKind(of), id: of.id };
+    const way = this.currentMode === "layout" ? this.labelled(ref) as Street | Fringe | undefined : undefined;
+    if (!way || way.labels.length < 2) return;
     this.saveUndo();
     way.labels = way.labels.filter((_, i) => i !== index);
-    this.selection = { kind: this.wayKind(way), id: way.id };
+    this.keepLabels(ref, "labels");
+    this.selection = ref;
     this.changed();
   }
 
@@ -2595,19 +2988,22 @@ export class Editor {
     this.select(refs.length > 0 ? { kind: "group", refs } : null);
   }
 
-  /** Ctrl+A: select all objects as a group (see movableRefs), in select mode. */
+  /** Ctrl+A: select all objects as a group (see movableRefs), in select mode; in Draw only. */
   selectAll(): void {
+    if (this.currentMode !== "draw") return;
     if (this.currentTool !== "select") this.tool = "select";
     this.selectGroup(movableRefs(this.map, () => true));
   }
 
   /**
-   * Select as a group the objects wholly inside the box of corners a and b;
-   * the box, cut to the canvas, stays shown (see selectionBox), even with nothing in it.
+   * Select as a group the objects wholly inside the box of corners a and b
+   * (in Layout, none: they do not move there); the box, cut to the canvas,
+   * stays shown (see selectionBox), even with nothing in it.
    */
   selectInBox(a: Point, b: Point): void {
     const [x1, y1, x2, y2] = boundingBox([a, b]);
-    const refs = movableRefs(this.map, ([x, y]) => x >= x1 && x <= x2 && y >= y1 && y <= y2);
+    const refs = this.currentMode === "layout" ? []
+      : movableRefs(this.map, ([x, y]) => x >= x1 && x <= x2 && y >= y1 && y <= y2);
     this.selection = refs.length > 0 ? { kind: "group", refs } : null;
     const box: Box = [Math.max(0, x1), Math.max(0, y1), Math.min(this.map.width, x2), Math.min(this.map.height, y2)];
     this.selectionBox = box[2] > box[0] && box[3] > box[1] ? box : null;
@@ -3040,44 +3436,14 @@ export class Editor {
     this.changed();
   }
 
-  /** The part of the canvas the view shows, map px, rounded outwards to whole px. */
-  private visibleBox(): Box {
-    const { host, zoom, map } = this;
-    const at = (scroll: number) => (scroll - WORKSPACE_PADDING) / zoom;
-    return [
-      Math.max(0, Math.floor(at(host.scrollLeft))), Math.max(0, Math.floor(at(host.scrollTop))),
-      Math.min(map.width, Math.ceil(at(host.scrollLeft + host.clientWidth))),
-      Math.min(map.height, Math.ceil(at(host.scrollTop + host.clientHeight))),
-    ];
-  }
-
-  /** File > New from visible: the map cut to the part of the canvas the view shows (see cropTo). */
-  newFromVisible(): void {
-    this.cropTo(this.visibleBox());
-  }
-
-  /** File > New from selection: the map cut to the selection box (see selectionBox, cropTo); none, nothing. */
-  newFromSelection(): void {
-    const box = this.selectionBox;
-    if (box) this.cropTo([Math.floor(box[0]), Math.floor(box[1]), Math.ceil(box[2]), Math.ceil(box[3])]);
-  }
-
-  /** The map cut to the box (map px, within the canvas), as a new map, with no undo (see edits.cropMap). */
-  private cropTo([x1, y1, x2, y2]: Box): void {
-    if (x2 - x1 < 1 || y2 - y1 < 1) return;
-    const map = this.map;
-    cropMap(map, [x1, y1, x2, y2]);
-    this.setMap(map);
-  }
-
   /**
-   * Delete the selected object, or objects, or group. Names and junctions
+   * Delete the selected object, or objects, or group, in Draw. Names and junctions
    * belong to streets: not deletable. A railway of a railway network goes
    * only with the whole network.
    */
   deleteSelected(): void {
     const sel = this.selection;
-    if (!sel || sel.kind === "label" || sel.kind === "junction") return;
+    if (this.currentMode !== "draw" || !sel || sel.kind === "label" || sel.kind === "junction") return;
     const refs = (sel.kind === "multi" || sel.kind === "group" ? sel.refs : [sel])
       .filter((r) => r.kind !== "street" || !this.map.stationOf(r.id));
     if (refs.length === 0) return;
@@ -3099,16 +3465,17 @@ export class Editor {
 
   /**
    * A sea, bound to the canvas edge, is not copied, nor a fringe, bound to
-   * its shoreline: a group holds neither.
+   * its shoreline: a group holds neither. Nothing is copied in Layout.
    */
   get canCopy(): boolean {
     const refs = this.copiedRefs();
-    return this.currentTool === "select" && refs.length > 0
+    return this.currentMode === "draw" && this.currentTool === "select" && refs.length > 0
       && refs.every((r) => r.kind !== "sea" && r.kind !== "fringe");
   }
 
+  /** Nothing is pasted in Layout. */
   get canPaste(): boolean {
-    return this.currentTool === "select" && this.clipboard !== null;
+    return this.currentMode === "draw" && this.currentTool === "select" && this.clipboard !== null;
   }
 
   /** A copy of the object of the map; of a railway station, with copies of its railways. */
@@ -3254,14 +3621,22 @@ export class Editor {
    * A drag step: the dragged objects (see draggedRefs) drawn as they are now,
    * with the fringes along their water, over the map as drawn when the drag
    * began, where their shapes and labels are hidden. They are drawn alone:
-   * how they meet others shows once the drag ends.
+   * how they meet others shows once the drag ends. On a partial page in
+   * Layout, as the page draws them (see pageCopy), cut to its box.
    */
   private showDragged(): void {
     const refs = this.draggedRefs();
     if (refs.length === 0) return;
+    const page = this.layoutPage;
     // Its ids (label paths, masks, clips) apart from the map's, as drawn when the drag began.
-    const picture = renderMap(document, this.viewMap(refs), this.zoom, undefined, "drag-");
-    const preview = svgEl(document, "g", { class: "drag-preview" });
+    const picture = renderMap(document, this.viewMap(refs, page ? this.pageCopy! : this.map), this.zoom,
+      undefined, "drag-");
+    const preview = page
+      ? svgEl(document, "svg", {
+        class: "drag-preview", x: page.box[0], y: page.box[1], width: picture.getAttribute("width")!,
+        height: picture.getAttribute("height")!, viewBox: picture.getAttribute("viewBox")!,
+      })
+      : svgEl(document, "g", { class: "drag-preview" });
     preview.append(...Array.from(picture.children).filter((el) => !el.matches("rect.land")));
     this.scaleIcons(preview);
     for (const ref of refs) preview.querySelector(this.mainShapeSelector(ref))?.classList.add("selected");

@@ -47,7 +47,8 @@
  * <g class="title">, <g class="scale-bar">.
  * Every shape and label of an object carries data-<kind> with the object's
  * id; the main shape comes first. The map style is kept in data-* attributes
- * of the root <svg>.
+ * of the root <svg>, as are districts and icons hidden (data-districts-shown,
+ * data-icons-shown "false"): those are kept as data, with display="none".
  */
 
 import {
@@ -170,6 +171,8 @@ function drawMap(
     svg.setAttribute(styleAttr(key as keyof MapStyle),
       typeof value === "number" ? fmt(value) : value);
   }
+  if (!map.districtsShown) svg.setAttribute("data-districts-shown", "false");
+  if (!map.iconsShown) svg.setAttribute("data-icons-shown", "false");
   svg.append(svgEl(doc, "rect", {
     class: "land", x: 0, y: 0, width: map.width, height: map.height, fill: st.landColor,
   }));
@@ -238,10 +241,12 @@ function drawMap(
   const addAreaLabel = (kind: Parameters<typeof addPointLabel>[0], a: Park, color: string) => {
     addPointLabel(kind, a, areaLabelCenter(a), color);
   };
-  // A nameless object has no label, nor one whose label is hidden.
+  // A nameless object has no label, nor one whose label is hidden. Districts and landmarks with
+  // an icon hidden (see CityMap.districtsShown) stay as data, not shown, with no label.
+  if (!map.districtsShown) districts.setAttribute("display", "none");
   for (const d of map.districts) {
     districts.append(renderDistrict(doc, d, st));
-    if (!hasLabel(d)) continue;
+    if (!map.districtsShown || !hasLabel(d)) continue;
     const fontSize = st.fontSize * DISTRICT_FONT_SCALE;
     addPointLabel("district", d, areaLabelCenter(d), DISTRICT_COLORS[d.color].dark,
       fontSize, fontSize * DISTRICT_LETTER_SPACING);
@@ -251,8 +256,11 @@ function drawMap(
     if (hasLabel(p)) addAreaLabel("park", p, st.parkLabelColor);
   }
   for (const l of map.landmarks) {
-    landmarks.append(renderLandmark(doc, l, st));
-    if (!hasLabel(l)) continue;
+    const g = renderLandmark(doc, l, st);
+    landmarks.append(g);
+    const hidden = !map.iconsShown && !isIconless(l.kind);
+    if (hidden) g.setAttribute("display", "none");
+    if (hidden || !hasLabel(l)) continue;
     const at: Point = [l.x + l.labelDx, l.y + l.labelDy];
     if (l.kind === "Area") {
       // Its color is that of the district it lies in, the topmost if any overlap.
@@ -266,7 +274,7 @@ function drawMap(
     }
   }
   for (const b of map.buildings) {
-    buildings.append(...renderBuilding(doc, b, st));
+    buildings.append(...renderBuilding(doc, b, st, map.iconsShown));
     if (hasLabel(b)) addAreaLabel("building", b, st.labelColor);
   }
   for (const s of map.stations) {
@@ -1041,15 +1049,15 @@ function renderSquareFill(doc: Document, q: Square, st: MapStyle): SVGPolygonEle
   return svgEl(doc, "polygon", { ...attrs, fill: streetFill(q, st), stroke: "none" });
 }
 
-/** A building: its main shape, then its landmark icon, if any, in its centre. */
-function renderBuilding(doc: Document, b: Building, st: MapStyle): SVGElement[] {
+/** A building: its main shape, then its landmark icon, if any, in its centre, unless icons are hidden. */
+function renderBuilding(doc: Document, b: Building, st: MapStyle, iconShown: boolean): SVGElement[] {
   const attrs = shapedAttrs("building", b);
   if (b.icon) attrs["data-icon"] = b.icon;
   const shapes: SVGElement[] = [svgEl(doc, "polygon", {
     ...attrs, fill: st.buildingFill, stroke: st.streetStroke,
     "stroke-width": STREET_STROKE_WIDTH, "stroke-linejoin": "round",
   })];
-  if (b.icon) {
+  if (b.icon && iconShown) {
     const [cx, cy] = areaCenter(b); // as its label is placed from
     shapes.push(svgEl(doc, "path", {
       "data-building": String(b.id), d: LANDMARK_ICONS[b.icon],

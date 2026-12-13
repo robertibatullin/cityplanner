@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Layout and pages - CityPlanner Help</title>
+    <link rel="stylesheet" href="help.css" />
+  </head>
+  <body>
+    <nav><a href="index.html">Contents</a></nav>
+    <h1>Layout and pages</h1>
+
+    <h2>Draw and Layout</h2>
+    <p>The editor works in one of two modes, switched by the two buttons at the top of the tool palette, by
+      View &gt; Draw and View &gt; Layout, or by M.</p>
+    <p><b>Draw</b>: the map itself. Its streets, water, buildings and all else are drawn, moved, renamed and set
+      here, as are the settings of the whole map (Map &gt; Canvas size, Colors, Map settings; View &gt; Hide/show
+      &gt; Districts and Icons). Labels are shown, but not moved or changed.</p>
+    <p><b>Layout</b>: one page at a time, the active one. Only what belongs to the page is changed: its labels
+      (dragged, Automatic, Always shown or Hidden, added and removed along a street), its border, title and scale
+      bar (Map &gt; Border, Title, Scale bar, or their right-click menus), and its size. Nothing is drawn: the Draw
+      menu and the drawing tools are disabled. The Measure tools work in both modes.</p>
+
+    <h2>Pages</h2>
+    <p>A map has the <b>whole-canvas page</b>, which is the map itself, and any number of partial pages: parts
+      of the canvas, each with its own border, title, scale bar and labels. A page shows every shape of the map
+      in its part; only its labels may differ. The pages are saved in the map's file.</p>
+    <p>In Layout, the active partial page is drawn over the map, the canvas outside it dimmed; the other pages are
+      dashed outlines. A click on the map, not on a label, makes the page under the mouse active (the smallest,
+      if several overlap); a click outside every partial page, the whole-canvas page. PgUp and PgDown make the
+      previous or next page active.</p>
+    <p>Drag a corner of the active partial page to resize it, the opposite corner staying; with Ctrl, it keeps
+      its proportions.</p>
+    <p>Right-click a label: its own items only. Right-click elsewhere in the active page: the label items of what
+      is there (Automatic, Always shown, Hidden; for a
+      street, Add a label here and Remove this label), then the page's Border…, Title… and Scale bar…, to add or
+      change them, Delete page (not the whole-canvas page) and Export page…. Right-click the border, title or scale bar itself to change or delete it.</p>
+
+    <h2>The Pages menu</h2>
+    <p>Enabled in Layout.</p>
+    <h3>The pages</h3>
+    <p>The whole canvas first, then the partial pages by name: choose one to make it active.</p>
+    <h3>New page from selection <span class="shortcut">Alt+S</span></h3>
+    <p>Drag a box over the canvas, then choose this (or right-click in the box): a new page of that part. It takes
+      the map's border, title and scale bar, the title's font and the scale bar's length scaled to its width, and
+      its labels as the whole-canvas page has them. It is named Page 1, Page 2, …</p>
+    <h3>Export all pages…</h3>
+    <p>Saves every page, the whole canvas included, as a map file of its own, into a folder you choose.</p>
+
+    <h2>The page's right-click menu</h2>
+    <p>Right-click inside the active page; besides the label items and Border…, Title…, Scale bar…:</p>
+    <h3>Delete page</h3>
+    <p>Deletes the active partial page. The whole-canvas page cannot be deleted.</p>
+    <h3>Export page…</h3>
+    <p>Saves the active page as a map file of its own: the part of the map it shows, with its border, title,
+      scale bar and labels.</p>
+  </body>
+</html>

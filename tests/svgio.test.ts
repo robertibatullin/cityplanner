@@ -607,6 +607,29 @@ describe("SVG file format", () => {
     expect(pages.querySelector("path.border")!.getAttribute("d")).toContain("H399V299");
   });
 
+  it("round-trips districts and icons hidden, kept as data, not shown; older files show both", () => {
+    const m = new CityMap();
+    m.addDistrict([[0, 0], [300, 0], [300, 300], [0, 300]]);
+    m.addLandmark("Museum", 150, 100);
+    m.addLandmark("Label", 150, 200).name = "Old Bridge";
+    m.addBuilding("rectangle", [[400, 400], [460, 400], [460, 440], [400, 440]]).icon = "Church";
+    const shown = serializeMap(m);
+    expect(shown).not.toContain("-shown");
+    expect(parseMap(shown)).toMatchObject({ districtsShown: true, iconsShown: true });
+    m.districtsShown = false;
+    m.iconsShown = false;
+    const text = serializeMap(m);
+    const loaded = parseMap(text);
+    expect(loaded).toMatchObject({ districtsShown: false, iconsShown: false });
+    expect([loaded.districts.length, loaded.landmarks.length, loaded.buildings[0].icon]).toEqual([1, 2, "Church"]);
+    const doc = new DOMParser().parseFromString(text, "image/svg+xml");
+    expect(doc.querySelector("g.districts")!.getAttribute("display")).toBe("none");
+    expect(doc.querySelector('g.landmark[data-kind="Museum"]')!.getAttribute("display")).toBe("none");
+    expect(doc.querySelector("path[data-building]")).toBeNull();
+    // Only the text label is shown: no district label, no landmark's with an icon.
+    expect(Array.from(doc.querySelectorAll("text.label"), (t) => t.textContent)).toEqual(["Old Bridge", "Building #1"]);
+  });
+
   it("refuses a page of a malformed box or ref, and drops label values of objects not on the map", () => {
     const m = new CityMap();
     m.addStreet([[0, 200], [300, 200]]);

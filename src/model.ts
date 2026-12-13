@@ -906,6 +906,14 @@ export class CityMap {
   scaleBar: ScaleBar | null = null;
   /** Its atlas pages (see Page): copied by clone, so undo covers them. */
   pages: Page[] = [];
+  /**
+   * Districts and landmark icons shown (View > Hide/show, in Draw): of the
+   * whole map, the same on every page. Hidden ones stay in the file as data,
+   * not shown (see render.renderMap): districts with their labels; landmarks
+   * with an icon with their labels, and buildings' icons (their labels stay).
+   */
+  districtsShown = true;
+  iconsShown = true;
 
   constructor(width = DEFAULT_MAP_WIDTH, height = DEFAULT_MAP_HEIGHT, seaBackground = false) {
     this.width = width;
