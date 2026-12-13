@@ -75,6 +75,7 @@ function objectItems(editor: Editor, ref: ObjectRef): MenuItem[] {
   const special = street && (street.type === "railway" || isWater(street));
   const what = special ? (street.type === "railway" ? "railway" : "waterway") : fringe ? fringe.type
     : ref.kind === "island" ? editor.map.get("island", ref.id)!.type
+      : ref.kind === "sea" ? editor.map.get("sea", ref.id)!.type // sea, or land on a sea map
       : ref.kind === "station" ? "railway network" : editor.isIconless(ref) ? "label" : ref.kind;
   const del: MenuItem = { label: `Delete ${what}`, action: () => editor.deleteSelected() };
   // A polyline or curve, not of a railway network, can be closed; a closed one opened.
@@ -188,7 +189,7 @@ function gridMenu(editor: Editor, g: Grid): MenuItem[] {
       ? ask("Winding", g.winding, 100, (n) => ({ winding: n }))
       : ask("Randomness", g.randomness, 100, (n) => ({ randomness: n })),
     { label: "Separate", action: () => editor.separateGrid(g) },
-    { label: "Delete grid", action: () => editor.deleteSelected() },
+    { label: `Delete ${g.water ? "waterway" : "street"} grid`, action: () => editor.deleteSelected() },
   ];
 }
 

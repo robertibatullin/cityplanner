@@ -46,6 +46,17 @@ body {
   cursor: crosshair;
 }
 
+/* Panning (Space held, or a drag by the middle button): the hand over all, whatever lies under it. */
+.workspace.pan-ready,
+.workspace.pan-ready * {
+  cursor: grab !important;
+}
+
+.workspace.panning,
+.workspace.panning * {
+  cursor: grabbing !important;
+}
+
 /* A landmark is clicked anywhere in its icon's box, not only on the drawn parts. */
 .workspace g.landmark {
   pointer-events: bounding-box;

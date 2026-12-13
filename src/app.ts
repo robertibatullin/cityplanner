@@ -2,11 +2,11 @@
 
 import { type MenuItem, showContextMenu } from "./contextMenu";
 import { askValue, type FormField, showChoice, showForm, showMessage } from "./dialogs";
-import { Editor, MAX_STATION_RAILWAYS, type Tool, type WaterwayShape } from "./editor";
+import { Editor, MAX_STATION_RAILWAYS, type Tool } from "./editor";
 import { canChooseSaveTarget, chooseSaveTarget, downloadFile, openFile, writeFile } from "./files";
 import {
   type AnyShape, BASIN_SHAPES, BLOCK_PATTERNS, BUILDING_SHAPES, CASTLE_SHAPES, CASTLE_TOWERS, type CastleTowers, CityMap,
-  type FringeType, type GridType, ICONLESS_KINDS, type IconlessKind, isIconless, LANDMARK_KINDS, SHAPE_KINDS, SHAPE_NAMES,
+  FRINGE_TYPES, GRID_TYPES, ICONLESS_KINDS, type IconlessKind, isIconless, LANDMARK_KINDS, SHAPE_KINDS, SHAPE_NAMES,
   MIN_STREET_METERS, minStreetWidth, type ScaleBar, type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
 } from "./model";
 import { type MapStyle, PT_PER_PX, toMeters, toPixels, toPoints } from "./style";
@@ -26,15 +26,135 @@ function openHelp(): void {
   window.open(HELP_PAGE, "cityplanner-help");
 }
 
+/** Settings of the editor that a tool's variant sets with the tool (see variant). */
+type ToolSettings = Partial<Pick<Editor,
+  "shapeKind" | "castleTowers" | "gridType" | "gridWater" | "fringeType" | "waterwayShape" | "landmarkKind"
+  | "blockPattern">>;
+
 /**
- * Tools chosen by a plain key press (KeyboardEvent.code). L opens a menu of
- * landmark kinds, T of text kinds (landmarks with no icon), B of Draw > Building, Q of square shapes, W a menu of
- * waterway types, F a menu of shoreline fringe types, G a menu of street grid types.
+ * A choice of a drawing tool: a variant of a tool family (see
+ * TOOL_FAMILIES), or with `variants`, choices of its own (a castle's
+ * shapes), which it is active if any of them is.
  */
-const TOOL_KEYS: Record<string, Tool> = {
-  Space: "select", KeyS: "street", KeyP: "polyline", KeyC: "curve", KeyR: "railway", KeyK: "park",
-  KeyD: "district",
+interface ToolChoice {
+  label: string;
+  /**
+   * Its plain key, a letter: one of no variants is chosen by it, one with
+   * variants opens a menu of them at the mouse.
+   */
+  key?: string;
+  /** The editor's tool is this choice (one of no variants). */
+  active?: (ed: Editor) => boolean;
+  /** Make it the editor's tool (one of no variants). */
+  choose?: (ed: Editor) => void;
+  variants?: ToolChoice[];
+}
+
+/** A tool and its variants (none: the tool alone), in the Draw menu's order. */
+interface ToolFamily extends ToolChoice {
+  /** The Draw menu's submenu it is in; none: the Draw menu itself. */
+  group?: string;
+  /** Its variants are listed in its group's submenu itself, not in a submenu of their own. */
+  inline?: boolean;
+}
+
+/** The tool `tool` with the settings: a choice of no variants. */
+function variant(label: string, tool: Tool, settings: ToolSettings = {}, key?: string): ToolChoice {
+  const entries = Object.entries(settings) as [keyof ToolSettings, unknown][];
+  return {
+    label, key,
+    active: (ed) => ed.tool === tool && entries.every(([name, value]) => ed[name] === value),
+    choose: (ed) => {
+      Object.assign(ed, settings);
+      ed.tool = tool;
+    },
+  };
+}
+
+/** The choice is active: the editor's tool is it, or one of its variants. */
+function isActive(ed: Editor, choice: ToolChoice): boolean {
+  return choice.variants ? choice.variants.some((v) => isActive(ed, v)) : choice.active!(ed);
+}
+
+/** Names of the label tool's choices. */
+const LABEL_NAMES: Record<IconlessKind, string> = { Area: "Area name", Label: "Label" };
+
+/** Names of what stands at a castle's corners, in the castle tool's choices. */
+const TOWER_NAMES: Record<CastleTowers, string> = {
+  plain: "Plain corners", bastion: "Bastions", round: "Round towers",
 };
+
+const gridVariants = (water: boolean) =>
+  GRID_TYPES.map((type) => variant(capitalized(type), "grid", { gridType: type, gridWater: water }));
+const shapeVariants = (tool: Tool, shapes: readonly AnyShape[]) =>
+  shapes.map((shape) => variant(SHAPE_NAMES[shape], tool, { shapeKind: shape }));
+
+/**
+ * The drawing tools, by family, in workflow order (by label only in long
+ * lists of equals: landmark kinds): the Draw menu is built from them (see
+ * drawItems), and the plain keys (see keyChoice).
+ */
+const TOOL_FAMILIES: ToolFamily[] = [
+  {
+    label: "Street", group: "Streets", inline: true,
+    variants: [variant("Straight", "street", {}, "S"), variant("Polyline", "polyline", {}, "P"),
+      variant("Curved", "curve", {}, "C"), variant("Ring", "ring")],
+  },
+  { label: "Street grid", key: "G", group: "Streets", variants: gridVariants(false) },
+  { label: "Square", key: "Q", group: "Streets", variants: shapeVariants("square", SHAPE_KINDS) },
+  {
+    label: "Railway", group: "Railways", inline: true,
+    variants: [variant("Single railway", "railway", {}, "R"), variant("Railway network", "station")],
+  },
+  {
+    label: "Waterway", key: "W", group: "Water",
+    variants: [variant("Straight", "waterway", { waterwayShape: "street" }),
+      variant("Polyline", "waterway", { waterwayShape: "polyline" }),
+      variant("Curved", "waterway", { waterwayShape: "curve" }), variant("Ring", "waterway", { waterwayShape: "ring" })],
+  },
+  { label: "Waterway grid", group: "Water", variants: gridVariants(true) },
+  { label: "Basin/bay", group: "Water", variants: shapeVariants("basin", BASIN_SHAPES) },
+  { ...variant("Seashore", "sea"), group: "Water" },
+  {
+    label: "Shoreline fringe", key: "F", group: "Water",
+    variants: FRINGE_TYPES.map((type) => variant(capitalized(type), "fringe", { fringeType: type })),
+  },
+  { label: "Island/peninsula/hill", group: "Water", variants: shapeVariants("island", BASIN_SHAPES) },
+  {
+    // The building shapes and castles: one selector, opened by B.
+    label: "Building", key: "B", group: "Buildings",
+    variants: [
+      ...shapeVariants("building", BUILDING_SHAPES),
+      {
+        label: "Castle",
+        variants: CASTLE_SHAPES.map((shape) => ({
+          label: SHAPE_NAMES[shape],
+          variants: CASTLE_TOWERS.map((towers) =>
+            variant(TOWER_NAMES[towers], "castle", { shapeKind: shape, castleTowers: towers })),
+        })),
+      },
+    ],
+  },
+  {
+    label: "City block", group: "Buildings",
+    variants: BLOCK_PATTERNS.map((pattern) => variant(capitalized(pattern), "block", { blockPattern: pattern })),
+  },
+  { ...variant("District", "district", {}, "D"), group: "Areas" },
+  { ...variant("Park", "park", {}, "K"), group: "Areas" },
+  {
+    label: "Text", key: "T",
+    variants: ICONLESS_KINDS.map((kind) => variant(LABEL_NAMES[kind], "landmark", { landmarkKind: kind })),
+  },
+  {
+    label: "Landmark", key: "L",
+    variants: [...LANDMARK_KINDS].sort().map((kind) => variant(kind, "landmark", { landmarkKind: kind })),
+  },
+];
+
+/** The tool choice of the plain key (a letter), if any: a family, or a variant listed in its group. */
+function keyChoice(key: string): ToolChoice | undefined {
+  return TOOL_FAMILIES.flatMap((f) => (f.inline ? f.variants! : [f])).find((c) => c.key === key);
+}
 
 /** Measuring tools chosen by Alt and a key (KeyboardEvent.code), as in the Measure menu. */
 const MEASURE_KEYS: Record<string, Tool> = { KeyR: "distance", KeyL: "length", KeyA: "area", KeyP: "population" };
@@ -52,16 +172,8 @@ const SEA = "Sea";
 const ONE_SIDE = "From one side";
 const BOTH_SIDES = "From both sides";
 
-/** Names of the label tool's choices. */
-const LABEL_NAMES: Record<IconlessKind, string> = { Area: "Area name", Label: "Label" };
-
-/** Names of what stands at a castle's corners, in the castle tool's choices. */
-const TOWER_NAMES: Record<CastleTowers, string> = {
-  plain: "Plain corners", bastion: "Bastions", round: "Round towers",
-};
-
 /**
- * Map colors set in Edit > Colors, in dialog order: by group, groups and
+ * Map colors set in Map > Colors, in dialog order: by group, groups and
  * colors in each alphabetically.
  */
 const COLOR_FIELDS: [keyof MapStyle, string, string][] = [
@@ -124,7 +236,7 @@ export class App {
   /** The open menu of the menu bar, if any. */
   private barMenu: HTMLElement | null = null;
   private readonly workspace = byId("workspace");
-  /** Latest mouse position in the window, where the L key opens its menu. */
+  /** Latest mouse position in the window, where a key opens a menu of a family's variants (see keyChoice). */
   private mouse = { x: 0, y: 0 };
 
   constructor() {
@@ -199,7 +311,7 @@ export class App {
     };
 
     const menubar = byId("menubar");
-    for (const name of ["File", "Edit", "Draw", "View", "Measure", "Help"]) {
+    for (const name of ["File", "Edit", "View", "Draw", "Map", "Measure", "Help"]) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = name;
@@ -211,6 +323,11 @@ export class App {
       menubar.append(button);
     }
     document.addEventListener("keydown", (e) => this.onKeyDown(e));
+    // Space held pans (see Editor.holdSpace); leaving the window, it is no longer known to be held.
+    document.addEventListener("keyup", (e) => {
+      if (e.code === "Space") this.editor.holdSpace(false);
+    });
+    window.addEventListener("blur", () => this.editor.holdSpace(false));
     document.addEventListener("mousemove", (e) => {
       this.mouse = { x: e.clientX, y: e.clientY };
     });
@@ -244,15 +361,23 @@ export class App {
     }
     if (name === "Edit") {
       return [
-        { label: "Select", shortcut: "Space", ...tool("select") },
+        { label: "Select", shortcut: "V", ...tool("select") },
         { label: "Select all", shortcut: "Ctrl+A", action: () => ed.selectAll() },
         { label: "Undo", shortcut: "Ctrl+Z", disabled: !ed.canUndo, action: () => ed.undo() },
         { label: "Redo", shortcut: "Ctrl+Y", disabled: !ed.canRedo, action: () => ed.redo() },
         { label: "Copy", shortcut: "Ctrl+C", disabled: !ed.canCopy, action: () => ed.copy() },
         { label: "Paste", shortcut: "Ctrl+V", disabled: !ed.canPaste, action: () => ed.paste() },
+        { label: "Preferences…", action: () => void this.askPreferences() },
+      ];
+    }
+    if (name === "Map") {
+      return [
         { label: "Canvas size…", action: () => void this.askCanvasSize() },
         { label: "Colors…", action: () => void this.askColors() },
-        { label: "Settings…", action: () => void this.askSettings() },
+        { label: "Map settings…", action: () => void this.askMapSettings() },
+        { label: "Border…", action: () => void ed.editBorder() },
+        { label: "Title…", action: () => void ed.editTitle() },
+        { label: "Scale bar…", action: () => void ed.editScaleBar() },
       ];
     }
     if (name === "View") {
@@ -300,209 +425,37 @@ export class App {
         { label: "About this app", action: () => showMessage(ABOUT) },
       ];
     }
-    // Tools in groups, each a submenu checked if one of its items is; all sorted by label.
-    const group = (label: string, items: MenuItem[], shortcut?: string): MenuItem => {
-      const submenu = byLabel(items);
-      return { label, shortcut, checked: submenu.some((item) => item.checked), submenu };
-    };
-    return byLabel([
-      group("Map elements", [
-        { label: "Border…", action: () => void ed.editBorder() },
-        { label: "Scale bar…", action: () => void ed.editScaleBar() },
-        { label: "Title…", action: () => void ed.editTitle() },
-      ]),
-      group("Building", this.buildingItems(), "B"),
-      group("Area", [
-        { label: "District", shortcut: "D", ...tool("district") },
-        { label: "Park", shortcut: "K", ...tool("park") },
-        {
-          label: "Island/peninsula/hill", checked: ed.tool === "island",
-          submenu: this.shapeItems("island"),
-        },
-        {
-          label: "Square", shortcut: "Q", checked: ed.tool === "square",
-          submenu: this.shapeItems("square"),
-        },
-      ]),
-      {
-        label: "Text", shortcut: "T", checked: ed.tool === "landmark" && isIconless(ed.landmarkKind),
-        submenu: this.labelItems(),
-      },
-      {
-        label: "Landmark", shortcut: "L", checked: ed.tool === "landmark" && !isIconless(ed.landmarkKind),
-        submenu: this.landmarkItems(),
-      },
-      group("Railways", [
-        { label: "Single railway", shortcut: "R", ...tool("railway") },
-        { label: "Railway network", ...tool("station") },
-      ]),
-      group("Streets", [
-        {
-          label: "Street",
-          checked: ed.tool === "street" || ed.tool === "polyline" || ed.tool === "curve"
-            || ed.tool === "ring",
-          submenu: byLabel([
-            { label: "Straight", shortcut: "S", ...tool("street") },
-            { label: "Polyline", shortcut: "P", ...tool("polyline") },
-            { label: "Curved", shortcut: "C", ...tool("curve") },
-            { label: "Ring", ...tool("ring") },
-          ]),
-        },
-        {
-          label: "Street grid", shortcut: "G", checked: ed.tool === "grid" && !ed.gridWater,
-          submenu: this.gridItems(false),
-        },
-      ]),
-      group("Water", [
-        {
-          label: "Basin/bay", checked: ed.tool === "basin",
-          submenu: this.shapeItems("basin"),
-        },
-        { label: "Seashore", ...tool("sea") },
-        {
-          label: "Shoreline fringe", shortcut: "F", checked: ed.tool === "fringe",
-          submenu: this.fringeItems(),
-        },
-        {
-          label: "Waterway", shortcut: "W", checked: ed.tool === "waterway",
-          submenu: this.waterwayItems(),
-        },
-        {
-          label: "Waterway grid", checked: ed.tool === "grid" && ed.gridWater,
-          submenu: this.gridItems(true),
-        },
-      ]),
-    ]);
-  }
-
-  /** Choices of Draw > Building, also opened by B: castles, the building shapes, city blocks. */
-  private buildingItems(): MenuItem[] {
-    const ed = this.editor;
-    return byLabel([
-      ...this.shapeItems("building"),
-      { label: "Castle", checked: ed.tool === "castle", submenu: this.castleItems() },
-      { label: "City block", checked: ed.tool === "block", submenu: this.blockItems() },
-    ]);
-  }
-
-  /** Choices of the fringe tool: quay, beach or thicket. */
-  private fringeItems(): MenuItem[] {
-    const ed = this.editor;
-    const item = (label: string, type: FringeType): MenuItem => ({
-      label,
-      checked: ed.tool === "fringe" && ed.fringeType === type,
-      action: () => {
-        ed.fringeType = type;
-        ed.tool = "fringe";
-      },
-    });
-    return byLabel([item("Quay", "quay"), item("Beach", "beach"), item("Thicket", "thicket")]);
-  }
-
-  /** Choices of the street grid tool, or waterway grid tool if `water`: one per grid type. */
-  private gridItems(water: boolean): MenuItem[] {
-    const ed = this.editor;
-    const item = (label: string, type: GridType): MenuItem => ({
-      label,
-      checked: ed.tool === "grid" && ed.gridWater === water && ed.gridType === type,
-      action: () => {
-        ed.gridType = type;
-        ed.gridWater = water;
-        ed.tool = "grid";
-      },
-    });
-    return byLabel([item("Rectangular", "rectangular"), item("Radial", "radial"),
-      item("Irregular", "irregular"), item("Braided", "braided")]);
-  }
-
-  /** Choices of the building, square, basin or island tool: one per shape. */
-  private shapeItems(t: "building" | "square" | "basin" | "island"): MenuItem[] {
-    const ed = this.editor;
-    const shapes: readonly AnyShape[] = t === "basin" || t === "island" ? BASIN_SHAPES
-      : t === "building" ? BUILDING_SHAPES : SHAPE_KINDS;
-    return byLabel(shapes.map((shape) => ({
-      label: SHAPE_NAMES[shape],
-      checked: ed.tool === t && ed.shapeKind === shape,
-      action: () => {
-        ed.shapeKind = shape;
-        ed.tool = t;
-      },
-    })));
+    return this.drawItems();
   }
 
   /**
-   * Choices of the castle tool: a rectangle or polygon, each with a submenu
-   * of corners: plain, bastions or round towers.
+   * The Draw menu: the tool families (see TOOL_FAMILIES) in their groups'
+   * submenus, in their order; a group, a family and a choice of variants are
+   * checked if one of their items is.
    */
-  private castleItems(): MenuItem[] {
-    const ed = this.editor;
-    return byLabel(CASTLE_SHAPES.map((shape): MenuItem => ({
-      label: SHAPE_NAMES[shape],
-      checked: ed.tool === "castle" && ed.shapeKind === shape,
-      submenu: CASTLE_TOWERS.map((towers): MenuItem => ({
-        label: TOWER_NAMES[towers],
-        checked: ed.tool === "castle" && ed.shapeKind === shape && ed.castleTowers === towers,
-        action: () => {
-          ed.shapeKind = shape;
-          ed.castleTowers = towers;
-          ed.tool = "castle";
-        },
-      })),
-    })));
+  private drawItems(): MenuItem[] {
+    const items: MenuItem[] = [];
+    for (const family of TOOL_FAMILIES) {
+      const entries = family.inline ? family.variants!.map((v) => this.choiceItem(v)) : [this.choiceItem(family)];
+      if (!family.group) {
+        items.push(...entries);
+        continue;
+      }
+      let group = items.find((item) => item.label === family.group);
+      if (!group) items.push(group = { label: family.group, submenu: [] });
+      group.submenu!.push(...entries);
+      group.checked ||= entries.some((item) => item.checked);
+    }
+    return items;
   }
 
-  /** Choices of the city block tool: one per pattern. */
-  private blockItems(): MenuItem[] {
+  /** The menu item of a tool choice: a submenu of its variants, if it has any. */
+  private choiceItem(choice: ToolChoice): MenuItem {
     const ed = this.editor;
-    return BLOCK_PATTERNS.map((pattern) => ({
-      label: capitalized(pattern),
-      checked: ed.tool === "block" && ed.blockPattern === pattern,
-      action: () => {
-        ed.blockPattern = pattern;
-        ed.tool = "block";
-      },
-    }));
-  }
-
-  /** Choices of the waterway tool: the shapes of streets. */
-  private waterwayItems(): MenuItem[] {
-    const ed = this.editor;
-    const item = (label: string, shape: WaterwayShape): MenuItem => ({
-      label,
-      checked: ed.tool === "waterway" && ed.waterwayShape === shape,
-      action: () => {
-        ed.waterwayShape = shape;
-        ed.tool = "waterway";
-      },
-    });
-    return byLabel([item("Straight", "street"), item("Polyline", "polyline"), item("Curved", "curve"),
-      item("Ring", "ring")]);
-  }
-
-  /** Choices of the landmark tool: one per kind. */
-  private landmarkItems(): MenuItem[] {
-    const ed = this.editor;
-    return byLabel(LANDMARK_KINDS.map((kind) => ({
-      label: kind,
-      checked: ed.tool === "landmark" && ed.landmarkKind === kind,
-      action: () => {
-        ed.landmarkKind = kind;
-        ed.tool = "landmark";
-      },
-    })));
-  }
-
-  /** Choices of the label tool: landmarks with no icon (see ICONLESS_KINDS). */
-  private labelItems(): MenuItem[] {
-    const ed = this.editor;
-    return ICONLESS_KINDS.map((kind) => ({
-      label: LABEL_NAMES[kind],
-      checked: ed.tool === "landmark" && ed.landmarkKind === kind,
-      action: () => {
-        ed.landmarkKind = kind;
-        ed.tool = "landmark";
-      },
-    }));
+    return {
+      label: choice.label, shortcut: choice.key, checked: isActive(ed, choice),
+      ...(choice.variants ? { submenu: choice.variants.map((v) => this.choiceItem(v)) } : { action: () => choice.choose!(ed) }),
+    };
   }
 
   private refresh(): void {
@@ -545,8 +498,8 @@ export class App {
       case "ring":
         return drawing ? `Ring ${way}: click opposite corner` + cancel : `Ring ${way}: click a corner`;
       case "station":
-        return drawing ? "Railway station: click opposite corner" + cancel
-          : "Railway station: click a corner";
+        return drawing ? "Railway network: click the station's opposite corner" + cancel
+          : "Railway network: click a corner of the station";
       case "block": {
         const what = `City block (${ed.blockPattern})`;
         return drawing ? `${what}: click opposite corner` + cancel : `${what}: click a corner`;
@@ -554,7 +507,7 @@ export class App {
       case "polyline":
       case "curve":
       case "railway": {
-        const what = tool === "railway" ? "Railway"
+        const what = tool === "railway" ? "Single railway"
           : `${tool === "polyline" ? "Polyline" : "Curved"} ${way}`;
         return drawing ? `${what}: click points` + finish : `${what}: click start`;
       }
@@ -602,13 +555,16 @@ export class App {
     // Keys typed into a text box (the name editor) are its own.
     const typing = e.target instanceof HTMLInputElement;
     const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
-    if (e.key === "Escape") {
-      this.editor.cancel();
-    } else if (e.key === "F1") {
+    if (e.key === "F1") {
       e.preventDefault(); // not the browser's own help
       openHelp();
     } else if (typing) {
-      return;
+      return; // Esc too: it closes the name editor only
+    } else if (e.key === "Escape") {
+      this.editor.cancel();
+    } else if (e.code === "Space") {
+      e.preventDefault(); // Space would scroll the page or press a focused button
+      if (!e.repeat) this.editor.holdSpace(true);
     } else if (e.key === "Delete") {
       this.editor.deleteSelected();
     } else if (e.key === "Enter") {
@@ -618,23 +574,13 @@ export class App {
       if (this.editor.nudge(...ARROW_KEYS[e.key], e.repeat)) e.preventDefault();
     } else if (plain && (e.key === "+" || e.key === "=" || e.key === "-")) {
       this.editor.zoomBy(e.key === "-" ? -1 : 1); // "=" is "+" without Shift
-    } else if (plain && !e.shiftKey && e.code in TOOL_KEYS) {
-      e.preventDefault(); // Space would scroll the page or press a focused button
-      this.editor.tool = TOOL_KEYS[e.code];
-    } else if (plain && !e.shiftKey && e.code === "KeyL") {
-      showContextMenu(this.mouse.x, this.mouse.y, this.landmarkItems());
-    } else if (plain && !e.shiftKey && e.code === "KeyT") {
-      showContextMenu(this.mouse.x, this.mouse.y, this.labelItems());
-    } else if (plain && !e.shiftKey && e.code === "KeyW") {
-      showContextMenu(this.mouse.x, this.mouse.y, this.waterwayItems());
-    } else if (plain && !e.shiftKey && e.code === "KeyF") {
-      showContextMenu(this.mouse.x, this.mouse.y, this.fringeItems());
-    } else if (plain && !e.shiftKey && e.code === "KeyG") {
-      showContextMenu(this.mouse.x, this.mouse.y, this.gridItems(false));
-    } else if (plain && !e.shiftKey && e.code === "KeyB") {
-      showContextMenu(this.mouse.x, this.mouse.y, this.buildingItems());
-    } else if (plain && !e.shiftKey && e.code === "KeyQ") {
-      showContextMenu(this.mouse.x, this.mouse.y, this.shapeItems("square"));
+    } else if (plain && !e.shiftKey && e.code === "KeyV") {
+      this.editor.tool = "select";
+    } else if (plain && !e.shiftKey && e.code.startsWith("Key") && keyChoice(e.code.slice(3))) {
+      // A tool, or a menu of a family's variants at the mouse.
+      const choice = keyChoice(e.code.slice(3))!;
+      if (choice.variants) showContextMenu(this.mouse.x, this.mouse.y, this.choiceItem(choice).submenu!);
+      else choice.choose!(this.editor);
     } else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code in MEASURE_KEYS) {
       e.preventDefault(); // not the browser's own Alt shortcuts, where it lets the page have them
       this.editor.tool = MEASURE_KEYS[e.code];
@@ -667,7 +613,7 @@ export class App {
     }
   }
 
-  // ---------- Edit menu dialogs ----------
+  // ---------- Edit and Map menu dialogs ----------
 
   private async askCanvasSize(): Promise<void> {
     const { width, height, style: st } = this.editor.map;
@@ -689,42 +635,26 @@ export class App {
   }
 
   /**
-   * Settings of the map, kept in it: its scale, label font size (pt),
-   * default street width (m) and the opacity of all districts' fills (%);
-   * and of the editor: the coordinate grid's spacing (m; shown or not as
-   * before) and whether right-drags rotate in 15° steps. A new scale changes
-   * no drawing: a size in meters, if left as shown, stays as large; if
-   * changed, it is taken in meters on the new scale.
+   * Map > Map settings, kept in the map: its scale, label font size (pt),
+   * default street width (m) and the opacity of all districts' fills (%). A
+   * new scale changes no drawing: the street width, if left as shown, stays
+   * as wide; if changed, it is taken in meters on the new scale.
    */
-  private async askSettings(): Promise<void> {
+  private async askMapSettings(): Promise<void> {
     const ed = this.editor;
     const style = ed.map.style;
     const width = String(toMeters(style.streetWidth, style));
-    const spacing = String(toMeters(ed.coordinateSpacing, style));
-    const values = await showForm("Settings", [
-      { label: "Meters per pixel", type: "number", value: style.metersPerPixel, min: 0.001, max: 1000, group: "Map" },
-      { label: "Font size (pt)", type: "number", value: toPoints(style.fontSize), min: 3, max: 54, group: "Map" },
-      {
-        label: "Default street width (m)", type: "number", value: width, ...metersRange(1, 1000, style),
-        group: "Map",
-      },
+    const values = await showForm("Map settings", [
+      { label: "Meters per pixel", type: "number", value: style.metersPerPixel, min: 0.001, max: 1000 },
+      { label: "Font size (pt)", type: "number", value: toPoints(style.fontSize), min: 3, max: 54 },
+      { label: "Default street width (m)", type: "number", value: width, ...metersRange(1, 1000, style) },
       {
         label: "District opacity (%)", type: "number", value: Math.round(style.districtOpacity * 100),
-        min: 0, max: 100, group: "Map",
-      },
-      {
-        label: "Coordinate grid spacing (m)", type: "number", value: spacing, ...metersRange(5, 1000, style),
-        group: "Editor",
-      },
-      {
-        label: "Rotate in 15° steps", type: "checkbox", value: ed.rotateSteps, group: "Editor",
+        min: 0, max: 100,
       },
     ]);
     if (!values) return;
     const scaled = { ...style, metersPerPixel: Number(values[0]) };
-    ed.rotateSteps = values[5] === "true";
-    ed.setCoordinateGrid(ed.coordinateGrid,
-      values[4] === spacing ? ed.coordinateSpacing : toPixels(Number(values[4]), scaled));
     const streetWidth = values[2] === width ? style.streetWidth : toPixels(Number(values[2]), scaled);
     const least = minStreetWidth(scaled);
     ed.setStyle({
@@ -736,6 +666,24 @@ export class App {
     if (streetWidth < least) {
       await showMessage(`No street is narrower than ${MIN_STREET_METERS} m: the default width is raised to it.`);
     }
+  }
+
+  /**
+   * Edit > Preferences, of the editor, not kept in the map: the coordinate
+   * grid's spacing (m; shown or not as before) and whether right-drags
+   * rotate in 15° steps.
+   */
+  private async askPreferences(): Promise<void> {
+    const ed = this.editor;
+    const style = ed.map.style;
+    const spacing = String(toMeters(ed.coordinateSpacing, style));
+    const values = await showForm("Preferences", [
+      { label: "Coordinate grid spacing (m)", type: "number", value: spacing, ...metersRange(5, 1000, style) },
+      { label: "Rotate in 15° steps", type: "checkbox", value: ed.rotateSteps },
+    ]);
+    if (!values) return;
+    ed.rotateSteps = values[1] === "true";
+    if (values[0] !== spacing) ed.setCoordinateGrid(ed.coordinateGrid, toPixels(Number(values[0]), style));
   }
 
   // ---------- files ----------

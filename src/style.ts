@@ -1,6 +1,6 @@
 /** Visual style of map objects, written into the SVG as presentation attributes. */
 
-/** Colors and sizes kept per map, in its file: set in Edit > Colors and Edit > Settings. */
+/** Colors and sizes kept per map, in its file: set in Map > Colors and Map > Map settings. */
 export interface MapStyle {
   landColor: string;
   streetFill: string;

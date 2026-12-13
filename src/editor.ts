@@ -221,12 +221,17 @@ const STATION_RAILWAY_LENGTH = 80;
 export const MAX_STATION_RAILWAYS = 10;
 /** A point this close (screen px) to a node of the shown coordinate grid is moved onto it. */
 const GRID_SNAP = 8;
-/** Rotate in 15° steps (Edit > Settings): the step, radians. */
+/** Rotate in 15° steps (Edit > Preferences): the step, radians. */
 const ROTATE_STEP = Math.PI / 12;
 /** Most the view zooms in: times the normal size. */
 export const MAX_ZOOM = 10;
 /** Each zoom in or out step scales the view by this. */
 export const ZOOM_STEP = 1.25;
+/**
+ * Wheel travel of one zoom step, in px of WheelEvent.deltaY: a notch of a
+ * mouse wheel (100 px in Chrome and Edge; 3 lines in Firefox, see wheelPixels).
+ */
+const WHEEL_STEP = 100;
 /** Shapes smaller than this on screen (px) are hidden, with their labels and icons. */
 export const MIN_SHOWN_SIZE = 5;
 /** Padding of the workspace around the canvas, screen px (see ui.css). */
@@ -255,6 +260,20 @@ function ringAdjacent(ring: Point[], p: Point, q: Point): boolean {
   const n = ring.length;
   return ring.some((v, i) => samePoint(v, p)
     && (samePoint(ring[(i + 1) % n], q) || samePoint(ring[(i + n - 1) % n], q)));
+}
+
+/** WheelEvent.deltaY in px: lines (Firefox) and pages converted, a notch of 3 lines being WHEEL_STEP. */
+function wheelPixels(e: WheelEvent): number {
+  return e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? WHEEL_STEP / 3
+    : e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? WHEEL_STEP * 3 : 1);
+}
+
+/** Panning the view by dragging (see startPan): where the mouse was pressed, and the scroll then. */
+interface Pan {
+  x: number;
+  y: number;
+  left: number;
+  top: number;
 }
 
 interface Drag {
@@ -317,7 +336,7 @@ export class Editor {
   /** Spacing of the coordinate grid, map px. */
   coordinateSpacing = 50;
   /**
-   * Rotate in 15° steps (Edit > Settings): a right-drag turns an object by whole steps
+   * Rotate in 15° steps (Edit > Preferences): a right-drag turns an object by whole steps
    * of ROTATE_STEP from where it was when the drag began.
    */
   rotateSteps = false;
@@ -361,6 +380,11 @@ export class Editor {
   /** The curve so far, when drawing a curved street or railway. */
   private previewCurve: SVGPolylineElement | null = null;
   private drag: Drag | null = null;
+  private pan: Pan | null = null;
+  /** Space is held: the left button pans the view (see holdSpace). */
+  private spaceHeld = false;
+  /** Wheel travel not yet turned into whole zoom steps (see onWheel). */
+  private wheelTravel = 0;
   /** The map has changed during the current drag since it was drawn (see changed). */
   private stale = false;
   /** During a drag, the dragged objects drawn as they are now (see showDragged). */
@@ -397,8 +421,11 @@ export class Editor {
     this.host = host;
     host.dataset.tool = this.currentTool;
     host.addEventListener("click", (e) => this.onClick(e));
-    host.addEventListener("dblclick", () => this.finishDrawing());
+    host.addEventListener("dblclick", () => {
+      if (!this.spaceHeld) this.finishDrawing(); // a double click to pan
+    });
     host.addEventListener("mousedown", (e) => this.onMouseDown(e));
+    host.addEventListener("wheel", (e) => this.onWheel(e), { passive: false });
     host.addEventListener("mousemove", (e) => this.onMouseMove(e));
     host.addEventListener("mouseleave", () => { this.hovered = null; });
     host.addEventListener("contextmenu", (e) => this.onContextMenu(e));
@@ -507,25 +534,63 @@ export class Editor {
   }
 
   /**
-   * Zoom in or out by `steps` steps of ZOOM_STEP, keeping the middle of the
-   * view in place: in up to MAX_ZOOM, out down to the full canvas or the
-   * normal size, whichever is smaller.
+   * Zoom in or out by `steps` steps of ZOOM_STEP, keeping in place the map
+   * point at the window point `at` (the mouse), or else the middle of the
+   * view: in up to MAX_ZOOM, out down to the full canvas or the normal size,
+   * whichever is smaller.
    */
-  zoomBy(steps: number): void {
-    this.setZoom(this.zoom * ZOOM_STEP ** steps);
+  zoomBy(steps: number, at?: Point): void {
+    this.setZoom(this.zoom * ZOOM_STEP ** steps, at);
   }
 
-  private setZoom(zoom: number): void {
+  private setZoom(zoom: number, at?: Point): void {
     const z = Math.min(MAX_ZOOM, Math.max(Math.min(this.fitZoom, 1), zoom));
     if (Math.abs(z - this.zoom) < 1e-9) return;
     const host = this.host;
-    const middle = (scroll: number, size: number) =>
-      (scroll + size / 2 - WORKSPACE_PADDING) / this.zoom;
-    const [mx, my] = [middle(host.scrollLeft, host.clientWidth), middle(host.scrollTop, host.clientHeight)];
+    // The point kept in place, in px from the workspace's top left corner, and on the map.
+    const rect = host.getBoundingClientRect();
+    const ax = at ? at[0] - rect.left - host.clientLeft : host.clientWidth / 2;
+    const ay = at ? at[1] - rect.top - host.clientTop : host.clientHeight / 2;
+    const mx = (host.scrollLeft + ax - WORKSPACE_PADDING) / this.zoom;
+    const my = (host.scrollTop + ay - WORKSPACE_PADDING) / this.zoom;
     this.zoom = z;
     this.redraw();
-    host.scrollLeft = mx * z + WORKSPACE_PADDING - host.clientWidth / 2;
-    host.scrollTop = my * z + WORKSPACE_PADDING - host.clientHeight / 2;
+    host.scrollLeft = mx * z + WORKSPACE_PADDING - ax;
+    host.scrollTop = my * z + WORKSPACE_PADDING - ay;
+  }
+
+  /**
+   * The mouse wheel zooms around the mouse (see zoomBy), a step per notch,
+   * a touchpad's small travels added up to whole steps. Shift+wheel is left to
+   * the browser, which scrolls sideways.
+   */
+  private onWheel(e: WheelEvent): void {
+    if (e.shiftKey) return;
+    e.preventDefault(); // not scrolling, nor the browser's own zoom (Ctrl+wheel, a pinch)
+    this.wheelTravel -= wheelPixels(e);
+    const steps = Math.trunc(this.wheelTravel / WHEEL_STEP);
+    if (steps === 0) return;
+    this.wheelTravel -= steps * WHEEL_STEP;
+    this.zoomBy(steps, [e.clientX, e.clientY]);
+  }
+
+  /**
+   * Space is pressed (`held`) or released: while it is held, the left button
+   * pans the view, whatever the tool (see startPan).
+   */
+  holdSpace(held: boolean): void {
+    this.spaceHeld = held;
+    this.host.classList.toggle("pan-ready", held);
+  }
+
+  /**
+   * The middle button, or the left one while Space is held, drags the view:
+   * any tool, a drawing in progress keeping its points.
+   */
+  private startPan(e: MouseEvent): void {
+    e.preventDefault(); // not the browser's autoscroll (middle button), nor text selection
+    this.pan = { x: e.clientX, y: e.clientY, left: this.host.scrollLeft, top: this.host.scrollTop };
+    this.host.classList.add("panning");
   }
 
   /**
@@ -761,9 +826,12 @@ export class Editor {
     this.redrawMarks();
   }
 
-  /** Esc: stop drawing, clear the selection and the measurement. */
+  /** Esc: stop drawing, clear the selection and the measurement; with none of them, back to the Select tool. */
   cancel(): void {
-    if (this.pending.length === 0 && !this.selection && !this.measurement) return;
+    if (this.pending.length === 0 && !this.selection && !this.measurement) {
+      if (this.currentTool !== "select") this.tool = "select";
+      return;
+    }
     this.pending = [];
     this.selection = null;
     this.measurement = null;
@@ -1579,7 +1647,8 @@ export class Editor {
   }
 
   private onClick(e: MouseEvent): void {
-    if (e.button !== 0 || this.currentTool === "select") return;
+    // With Space held, the left button pans (see startPan).
+    if (e.button !== 0 || this.currentTool === "select" || this.spaceHeld) return;
     this.noGridSnap = e.altKey;
     const raw = this.toMapPoint(e.clientX, e.clientY);
     if (!raw) return;
@@ -1671,8 +1740,13 @@ export class Editor {
    * a control point to rotate. Ctrl+drag of a way's end or centre keeps it in
    * line (see moveAlong), of a box corner keeps the box square (see moveSquare),
    * of a free-form polygon's point resizes it around its centre (see moveScaled).
+   * With any tool, the middle button, or the left one while Space is held, pans (see startPan).
    */
   private onMouseDown(e: MouseEvent): void {
+    if (e.button === 1 || (e.button === 0 && this.spaceHeld)) {
+      this.startPan(e);
+      return;
+    }
     if (this.currentTool !== "select") return;
     const handle = this.handleAt(e.target);
     if (e.button === 2) {
@@ -1753,6 +1827,12 @@ export class Editor {
   }
 
   private onDragMove(e: MouseEvent): void {
+    const pan = this.pan;
+    if (pan) {
+      this.host.scrollLeft = pan.left - (e.clientX - pan.x);
+      this.host.scrollTop = pan.top - (e.clientY - pan.y);
+      return;
+    }
     const drag = this.drag;
     if (!drag) return;
     this.noGridSnap = e.altKey;
@@ -1774,6 +1854,11 @@ export class Editor {
    * where the drag began, with a message.
    */
   private onDragEnd(): void {
+    if (this.pan) {
+      this.pan = null;
+      this.host.classList.remove("panning");
+      return;
+    }
     const drag = this.drag;
     if (!drag) return;
     this.drag = null;
@@ -1988,7 +2073,7 @@ export class Editor {
 
   /**
    * A right-drag of control point `index`: rotates the object as
-   * rotateControlPoint, or with Rotate in 15° steps (Edit > Settings) by steps: a
+   * rotateControlPoint, or with Rotate in 15° steps (Edit > Preferences) by steps: a
    * straight street or a shape drawn by its box comes to compass directions,
    * whole steps from upright (see compassAngle); another turns by whole
    * steps of the angle turned since the drag began.
@@ -2230,7 +2315,7 @@ export class Editor {
   }
 
   /**
-   * Draw > Border, or its menu: ask the border's width (see askBorder),
+   * Map > Border, or its menu: ask the border's width (see askBorder),
    * starting from the border's or the default, and set it; the map gets a
    * border if it had none.
    */
@@ -2240,7 +2325,7 @@ export class Editor {
   }
 
   /**
-   * Draw > Title, or its menu: ask the title's settings (see askTitle),
+   * Map > Title, or its menu: ask the title's settings (see askTitle),
    * starting from the title's or the default, and set them; the map gets a
    * title if it had none. Emptying its text deletes it. Placed where the
    * scale bar is, it is refused, with a message.
@@ -2254,7 +2339,7 @@ export class Editor {
   }
 
   /**
-   * Draw > Scale bar, or its menu: ask the scale bar's settings (see
+   * Map > Scale bar, or its menu: ask the scale bar's settings (see
    * askScaleBar), starting from the scale bar's or the default, and set
    * them; the map gets a scale bar if it had none. Placed where the title
    * is, it is refused, with a message.

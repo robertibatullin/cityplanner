@@ -50,8 +50,8 @@ New menu bar: File, Edit, View, Draw, Map, Measure, Help.
 - The tool families (Street, Street grid, Square, Railway, Waterway, …: each
   a tool and its variants) are listed once and the Draw menu, the keys
   (step 3) and the palette (step 7) are built from that list, replacing the
-  separate `…Items()` builders of `app.ts`. **Decision for Robert:** this is
-  a new list in `app.ts`; CLAUDE.md asks before adding lookup tables.
+  separate `…Items()` builders of `app.ts`. Approved by Robert on
+  2026-12-13: `TOOL_FAMILIES` in `app.ts`. Done, with step 1.
 
 ## Step 3. One rule for tool keys
 
@@ -63,7 +63,12 @@ pressing it again while that family is active steps to its next variant.**
 The status line names the variant; the menu shows the letter on the family
 item. Chooser menus at the mouse go.
 
-Proposed keys (to confirm): V select · S street (Straight → Polyline →
+**Dropped** (Robert, 2026-12-13, after trying it): the keys stay as they
+were, letters choosing a tool (S, P, C, R, D, K) or opening a chooser at
+the mouse (G, Q, W, F, B, T, L); V selects. Castle moved into Draw >
+Buildings > Building, so B's chooser offers it. The proposal was:
+
+Keys: V select · S street (Straight → Polyline →
 Curved → Ring) · G street grid (types) · Q square (shapes) · R railway
 (single → network) · W waterway (shapes) · F shoreline fringe (Quay → Beach
 → Thicket) · I island (shapes) · E seashore · A basin (shapes) · B building

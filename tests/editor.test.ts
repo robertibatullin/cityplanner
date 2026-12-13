@@ -230,6 +230,78 @@ describe("Zoom", () => {
     editor.zoomBy(2);
     expect(serializeMap(editor.map)).toContain('width="1200"');
   });
+
+  /** The workspace scrolled to (left, top): its scroll kept as set (jsdom keeps none). */
+  function scrollHost(left: number, top: number): void {
+    const scroll: Record<string, number> = { scrollLeft: left, scrollTop: top };
+    for (const name of Object.keys(scroll)) {
+      Object.defineProperty(host, name, {
+        configurable: true, get: () => scroll[name], set: (v: number) => { scroll[name] = v; },
+      });
+    }
+  }
+  const wheel = (deltaY: number, x: number, y: number, shiftKey = false) => {
+    const e = new WheelEvent("wheel", { deltaY, clientX: x, clientY: y, shiftKey, bubbles: true, cancelable: true });
+    host.querySelector("svg")!.dispatchEvent(e);
+    return e;
+  };
+
+  it("zooms by the wheel around the mouse: the map point under it stays put", () => {
+    sizeHost(400, 300);
+    scrollHost(0, 0);
+    // The mouse at (116, 66) in the workspace: map point (100, 50), past the 16 px padding.
+    expect(wheel(-100, 116, 66).defaultPrevented).toBe(true);
+    expect(editor.zoom).toBeCloseTo(1.25);
+    expect((host.scrollLeft + 116 - 16) / editor.zoom).toBeCloseTo(100);
+    expect((host.scrollTop + 66 - 16) / editor.zoom).toBeCloseTo(50);
+    wheel(100, 116, 66);
+    expect(editor.zoom).toBeCloseTo(1);
+    expect(host.scrollLeft).toBeCloseTo(0);
+  });
+
+  it("adds up small wheel travels to whole steps; leaves Shift+wheel to the browser", () => {
+    wheel(-40, 0, 0);
+    expect(editor.zoom).toBe(1);
+    wheel(-60, 0, 0);
+    expect(editor.zoom).toBeCloseTo(1.25);
+    expect(wheel(-100, 0, 0, true).defaultPrevented).toBe(false);
+    expect(editor.zoom).toBeCloseTo(1.25);
+  });
+
+  it("pans by the middle button, or the left while Space is held, a drawing keeping its points", () => {
+    scrollHost(50, 50);
+    editor.streetClick(10, 10);
+    const svg = host.querySelector("svg")!;
+    const press = (button: number) =>
+      svg.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button, clientX: 100, clientY: 100 }));
+    const moveAndRelease = () => {
+      document.dispatchEvent(new MouseEvent("mousemove", { clientX: 60, clientY: 70 }));
+      document.dispatchEvent(new MouseEvent("mouseup", {}));
+    };
+    press(1);
+    moveAndRelease();
+    expect([host.scrollLeft, host.scrollTop]).toEqual([90, 80]);
+    editor.holdSpace(true);
+    press(0);
+    moveAndRelease();
+    host.querySelector("svg")!.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, clientX: 60, clientY: 70 }));
+    editor.holdSpace(false);
+    expect([host.scrollLeft, host.scrollTop]).toEqual([130, 110]);
+    expect(editor.tool).toBe("street");
+    expect(editor.pending).toEqual([[10, 10]]);
+    expect(editor.map.streets).toEqual([]);
+  });
+});
+
+describe("Esc", () => {
+  it("cancels the drawing first, then returns to the Select tool", () => {
+    editor.streetClick(10, 10);
+    editor.cancel();
+    expect(editor.pending).toEqual([]);
+    expect(editor.tool).toBe("street");
+    editor.cancel();
+    expect(editor.tool).toBe("select");
+  });
 });
 
 describe("Merging", () => {
@@ -2224,7 +2296,7 @@ describe("Street grid", () => {
     rightClick(streetEl(1));
     const labels = menuButtons().map((b) => b.textContent);
     expect(labels).toEqual(["Number of horizontal streets…", "Number of vertical streets…",
-      "Street width…", "Pedestrian", "Randomness…", "Separate", "Delete grid"]);
+      "Street width…", "Pedestrian", "Randomness…", "Separate", "Delete street grid"]);
     menuButtons()[0].click();
     await settle();
     expect(editor.map.grids[0].counts).toEqual([3, 1]);
@@ -2592,7 +2664,7 @@ describe("Water", () => {
     editor.tool = "select";
     rightClick(host.querySelector(`[data-street="${g.streets[0]}"]`)!);
     expect(menuButtons().map((b) => b.textContent)).toEqual(["Number of streets…", "Number of turns…",
-      "Max street width…", "Pedestrian", "Winding…", "Separate", "Delete grid"]);
+      "Max street width…", "Pedestrian", "Winding…", "Separate", "Delete street grid"]);
   });
 
   it("draws a waterway grid of unnamed waterways, with no pedestrian toggle", () => {
@@ -2947,7 +3019,6 @@ describe("Sea background", () => {
     expect(editor.map.islands).toHaveLength(1);
     // Land all on the island just drawn.
     editor.tool = "sea";
-    editor.cancel();
     editor.seaClick(0, 150);
     editor.seaClick(150, 200);
     editor.seaClick(0, 250);
