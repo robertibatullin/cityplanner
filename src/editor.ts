@@ -2,19 +2,19 @@
 
 import { type MenuItem, showContextMenu } from "./contextMenu";
 import {
-  alignInnerCorners, areaCenter, bastionOutline, blockAnchor, blockBuildings, blockFrame, blockMoveAllowed, suburbanPlots,
-  boundingBox, boxesOverlap, castleParts, closedCurvePoints, convexPieces, curvePoints,
-  edgeCorners, edgeDistance, fitSea, fringeCourse, fringeLabelLine, fringeShores,
-  gridAnchor, gridFrame, gridStreets, isBay,
-  type Junction, junctionKey, minWidth, nearestEdgePoint, pathLength, type Point, pointInPolygon,
-  polygonCenter,
-  pointOnPath, polylineOutside, projectOnPath, projectOnStreet, resizeBox, roadOutline, roadPieces, roadSides,
-  blockOutline, type Box,
-  rotatePoint, seaOutline, signedArea, squareCorner, stationEnds, nearestShoreEnd, shoreRuns,
-  lawnOutline, shapeBox, shapeFits, shapeOutline, sharedAreas, type ShoreRun, shorePoint,
-  streetCenter, joinLines, splitLine, turnRadius, labelFontSize, streetPath, withShapeCache,
+  alignInnerCorners, areaCenter, bastionOutline, boundingBox, type Box, boxesOverlap, castleParts, closedCurvePoints,
+  convexPieces, curvePoints, edgeCorners, edgeDistance, fitSea, joinLines, type Junction, junctionKey, lawnOutline,
+  minWidth, nearestEdgePoint, pathLength, type Point, pointInPolygon, pointOnPath, polygonCenter, polylineOutside,
+  projectOnPath, projectOnStreet, resizeBox, roadOutline, roadPieces, roadSides, rotatePoint, seaOutline, shapeBox,
+  shapeFits, shapeOutline, sharedAreas, signedArea, splitLine, squareCorner, stationEnds, streetCenter, streetPath,
+  turnRadius, withShapeCache,
 } from "./geometry";
-import { labelLength } from "./labels";
+import { blockAnchor, blockBuildings, blockFrame, blockMoveAllowed, blockOutline, suburbanPlots } from "./blocks";
+import {
+  fringeCourse, fringeLabelLine, fringeShores, isBay, nearestShoreEnd, shorePoint, type ShoreRun, shoreRuns,
+} from "./shores";
+import { gridAnchor, gridFrame, gridStreets } from "./grids";
+import { labelFontSize, labelLength } from "./labels";
 import {
   type AnyShape, type Basin, type BasinShape, type Block, type BlockPattern, MAX_BLOCK_COUNT,
   type Border, type Building, type BuildingShape, type Castle,

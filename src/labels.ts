@@ -1,4 +1,8 @@
 /**
+ * Labels: where a street's label lies, along it or bent along a line (see
+ * labelPlacement, curvedLabelPlacement, pathLabelPlacement), and how long
+ * its text is (see labelLength).
+ *
  * Label visibility in the editor: zoomed out, labels keep their size on
  * screen while the map shrinks, so they would pile up. Each label is given
  * the boxes its text covers and a priority; the more important are shown
@@ -10,9 +14,10 @@
  */
 
 import {
-  type Box, boundingBox, boxesOverlap, convexIntersection, type CurvedLabelPlacement, pathLength,
-  type Point, rotatePoint, subPath,
+  boundingBox, type Box, boxesOverlap, convexIntersection, LABEL_PADDING, pathDistances, pathLength,
+  type Point, rotatePoint, streetPath, subPath,
 } from "./geometry";
+import { type Street } from "./model";
 import { FONT_FAMILY } from "./style";
 
 /**
@@ -130,4 +135,105 @@ export function declutterLabels(labels: LabelArea[]): boolean[] {
     placed.push(...pieces);
   }
   return shown;
+}
+
+// ---------- label placement ----------
+
+/**
+ * Direction of a straight street normalised to [-90, 90) so text is never
+ * upside down. Vertical streets get -90: text reads bottom-to-top.
+ */
+export function labelAngle(s: Street): number {
+  const [[x1, y1], [x2, y2]] = s.points;
+  let angle = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
+  if (angle >= 90) angle -= 180;
+  else if (angle < -90) angle += 180;
+  return angle;
+}
+
+/**
+ * Font size of a label inside a street, waterway or fringe of the width: the
+ * map's, or smaller, to fit with LABEL_PADDING above and below.
+ */
+export function labelFontSize(width: number, fontSize: number): number {
+  return Math.min(fontSize, width / (1 + 2 * LABEL_PADDING));
+}
+
+export interface LabelPlacement {
+  /** Centre of the text. */
+  x: number;
+  y: number;
+  angle: number;
+  fontSize: number;
+}
+
+/**
+ * Label at `pos` (one of s.labels) along a straight street, inside it, in
+ * the font size that fits (labelFontSize).
+ */
+export function labelPlacement(s: Street, fontSize: number, pos: number): LabelPlacement {
+  const [[x1, y1], [x2, y2]] = s.points;
+  return {
+    x: x1 + pos * (x2 - x1),
+    y: y1 + pos * (y2 - y1),
+    angle: labelAngle(s),
+    fontSize: labelFontSize(s.width, fontSize),
+  };
+}
+
+export interface CurvedLabelPlacement {
+  /** Line the text runs along, left to right. */
+  path: Point[];
+  /** Position of the text centre along the path: 0 = start, 1 = end. */
+  pos: number;
+  fontSize: number;
+}
+
+/**
+ * Label at `pos` (one of s.labels) along a curved street, bent along it,
+ * inside it, in the font size that fits.
+ */
+export function curvedLabelPlacement(s: Street, fontSize: number, pos: number): CurvedLabelPlacement {
+  if (!s.ring) return pathLabelPlacement(streetPath(s), { width: s.width, labelPos: pos }, fontSize);
+  // A ring's label runs along the half of it centred on the label, so as not to be upside down.
+  const path = streetPath(s);
+  const [a, b] = [pos - 0.25, pos + 0.25];
+  const half = a < 0 ? [...subPath(path, a + 1, 1), ...subPath(path, 0, b).slice(1)]
+    : b > 1 ? [...subPath(path, a, 1), ...subPath(path, 0, b - 1).slice(1)]
+      : subPath(path, a, b);
+  return pathLabelPlacement(half, { width: s.width, labelPos: 0.5 }, fontSize);
+}
+
+/**
+ * Label at b.labelPos along a band of b.width around the centre line `path`,
+ * bent along it, inside the band, in the font size that fits. The text runs
+ * the way the line goes at the label's centre that is not upside down:
+ * rightwards, or up if the line is vertical there.
+ */
+export function pathLabelPlacement(
+  path: Point[], b: { width: number; labelPos: number }, fontSize: number,
+): CurvedLabelPlacement {
+  let pos = b.labelPos;
+  if (leftwardsAt(path, pos)) {
+    path = path.slice().reverse();
+    pos = 1 - pos;
+  }
+  return { path, pos, fontSize: labelFontSize(b.width, fontSize) };
+}
+
+/** The polyline goes leftwards at position t (0 = start, 1 = end, by length), or down if vertical. */
+function leftwardsAt(path: Point[], t: number): boolean {
+  const along = pathDistances(path);
+  const s = t * along[along.length - 1];
+  // The segment at t (of the two meeting there, the one after it; at the end, the last),
+  // but none of no length.
+  let i = -1;
+  for (let k = 1; k < path.length; k++) {
+    if (along[k] <= along[k - 1]) continue;
+    i = k;
+    if (along[k] > s) break;
+  }
+  if (i < 0) return false;
+  const [dx, dy] = [path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]];
+  return Math.abs(dx) > 1e-9 * Math.abs(dy) ? dx < 0 : dy > 0;
 }

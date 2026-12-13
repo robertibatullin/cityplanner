@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fringeCourse, fringeShores, shoreRuns } from "../src/geometry";
+import { fringeCourse, fringeShores, shoreRuns } from "../src/shores";
 import { BLOCK_OFFSET, CASTLE_PROTRUSION, CityMap, type FringeType, isWater, setUpperStreet, type ShoreEnd } from "../src/model";
 import { SVG_NS } from "../src/render";
 import { DEFAULT_STYLE } from "../src/style";

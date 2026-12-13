@@ -50,17 +50,16 @@
  */
 
 import {
-  areaCenter, type Band, bandOutline, bandPieces, blockBuildings, blockOutline, boundingBox, boxesOverlap,
-  castleParts,
-  castleWalls, convexPieces, type CurvedLabelPlacement,
-  curvedLabelPlacement, findJunctions, fringeLabelLine, type Junction, fringeLayout, isStraight, junctionAreas,
-  lawnOutline, type LineLayer, offsetPolyline, partsByLayer, type QuayPieces, wetPairs,
-  labelPlacement, pathLabelPlacement, pathLength, type Point, pointInPolygon, polylineOutside, roadBox, roadOutline,
-  roadPieces, roadSides, seaOutline, shapeOutline, sharedAreas, sharedParts, streetOutline, streetPath,
-  suburbanPlots, withShapeCache,
+  areaCenter, bandPieces, boundingBox, boxesOverlap, castleParts, castleWalls, convexPieces, findJunctions,
+  isStraight, type Junction, junctionAreas, lawnOutline, type LineLayer, offsetPolyline, partsByLayer, pathLength,
+  type Point, pointInPolygon, polylineOutside, type QuayPieces, roadBox, roadOutline, roadPieces, roadSides,
+  seaOutline, shapeOutline, sharedAreas, sharedParts, streetOutline, streetPath, wetPairs, withShapeCache,
 } from "./geometry";
+import { type Band, bandOutline, fringeLabelLine, fringeLayout } from "./shores";
+import { blockBuildings, blockOutline, suburbanPlots } from "./blocks";
 import {
-  declutterLabels, estimatedLength, type LabelArea, labelBox, labelLength, MIN_LABEL_SIZE, pathLabelBoxes,
+  type CurvedLabelPlacement, curvedLabelPlacement, declutterLabels, estimatedLength, type LabelArea, labelBox,
+  labelLength, labelPlacement, MIN_LABEL_SIZE, pathLabelBoxes, pathLabelPlacement,
 } from "./labels";
 import {
   type AnyShape, type Basin, type Block, type Border, type Building, type Castle, type CityMap, type Title, type District, type Fringe, type Grid,

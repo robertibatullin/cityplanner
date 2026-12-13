@@ -1,6 +1,7 @@
 /** Converting maps to and from SVG file text. */
 
-import { fitSea, fringeCourse, type Point, shoreRuns } from "./geometry";
+import { fitSea, type Point } from "./geometry";
+import { fringeCourse, shoreRuns } from "./shores";
 import {
   type AnyShape, type Basin, BASIN_SHAPES, type BasinShape, type Block, BLOCK_OFFSET, BLOCK_PATTERNS,
   type Building, BUILDING_SHAPES, MAX_BLOCK_COUNT,

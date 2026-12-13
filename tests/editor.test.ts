@@ -3,7 +3,8 @@ import { closeContextMenu } from "../src/contextMenu";
 import {
   CLASH_MESSAGES, Editor, ISLAND_QUAY_MESSAGE, LABEL_OVERLAP_MESSAGE, PASTE_OFFSET, SLOT_MESSAGES, SURFACE_MESSAGES,
 } from "../src/editor";
-import { findJunctions, fringeShores, shoreRuns } from "../src/geometry";
+import { findJunctions } from "../src/geometry";
+import { fringeShores, shoreRuns } from "../src/shores";
 import {
   CityMap, DEFAULT_TITLE, isWater, LANDMARK_LABEL_RANGE, type ObjectRef, type ShoreEnd, upperStreet, wayName,
 } from "../src/model";

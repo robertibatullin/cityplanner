@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { LABEL_PADDING, type Point } from "../src/geometry";
+import { LABEL_PADDING, type Point, projectOnStreet } from "../src/geometry";
 import {
-  declutterLabels, estimatedLength, LABEL_CHAR_WIDTH, labelBox, labelLength, MIN_LABEL_SIZE, pathLabelBoxes,
+  declutterLabels, estimatedLength, LABEL_CHAR_WIDTH, labelAngle, labelBox, labelLength, labelPlacement,
+  MIN_LABEL_SIZE, pathLabelBoxes,
 } from "../src/labels";
 import { CityMap } from "../src/model";
 import { renderMap } from "../src/render";
+import { FONT, street } from "./helpers";
 
 const square = (x: number, y: number, size = 10): Point[] =>
   [[x, y], [x + size, y], [x + size, y + size], [x, y + size]];
@@ -129,5 +131,46 @@ describe("decluttered rendering", () => {
     expect(MIN_LABEL_SIZE).toBeGreaterThan(9 / (1 + 2 * LABEL_PADDING));
     expect(labelTexts(renderMap(document, m, 1))).toEqual([]);
     expect(labelTexts(renderMap(document, m, 2))).toEqual(["Lane"]);
+  });
+});
+
+describe("label", () => {
+  it.each([
+    [[0, 0, 100, 0], 0],
+    [[100, 0, 0, 0], 0], // drawn right-to-left: text still upright
+    [[0, 0, 100, 100], 45],
+    [[100, 100, 0, 0], 45],
+    [[0, 100, 100, 0], -45],
+    [[0, 0, 0, 100], -90], // vertical: reads bottom-to-top
+    [[0, 100, 0, 0], -90],
+  ])("angle of %j is %d", ([x1, y1, x2, y2], expected) => {
+    expect(labelAngle(street(x1, y1, x2, y2))).toBeCloseTo(expected);
+  });
+
+  it("goes inside a wide street, in the map's font size", () => {
+    const lp = labelPlacement(street(0, 0, 100, 0, 20), FONT, 0.5);
+    expect(lp.fontSize).toBe(FONT);
+    expect(lp.x).toBeCloseTo(50);
+    expect(lp.y).toBeCloseTo(0);
+  });
+
+  it("goes inside a narrow street, in a font scaled down to fit", () => {
+    const lp = labelPlacement(street(40, 0, 40, 100, 6), FONT, 0.5);
+    expect(lp.fontSize).toBeCloseTo(6 / (1 + 2 * LABEL_PADDING));
+    expect(lp.angle).toBeCloseTo(-90);
+    expect(lp.x).toBeCloseTo(40);
+    expect(lp.y).toBeCloseTo(50);
+  });
+
+  it("sits at its position along the street", () => {
+    const s = street(0, 0, 200, 0);
+    expect(labelPlacement(s, FONT, 0.25).x).toBeCloseTo(50);
+  });
+
+  it("projects a point onto the street, clamped to its ends", () => {
+    const s = street(100, 0, 300, 0);
+    expect(projectOnStreet(s, 150, 40)).toBeCloseTo(0.25);
+    expect(projectOnStreet(s, 0, 0)).toBe(0);
+    expect(projectOnStreet(s, 999, 0)).toBe(1);
   });
 });
