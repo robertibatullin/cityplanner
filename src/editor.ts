@@ -239,7 +239,12 @@ export const MIN_SHOWN_SIZE = 5;
 /** Padding of the workspace around the canvas, screen px (see ui.css). */
 const WORKSPACE_PADDING = 16;
 
-const OBJECT_SELECTOR = OBJECT_KINDS.map((kind) => `[data-${kind}]`).join(",");
+/** Kinds of objects drawn as areas: hidden in the view once too small on screen (see viewMap). */
+const AREA_KINDS = [
+  "park", "district", "building", "castle", "square", "basin", "sea", "island", "station", "block",
+] as const;
+
+const OBJECT_SELECTOR =OBJECT_KINDS.map((kind) => `[data-${kind}]`).join(",");
 
 function sameRef(a: ObjectRef, b: ObjectRef): boolean {
   return a.kind === b.kind && a.id === b.id;
@@ -570,21 +575,12 @@ export class Editor {
     view.streets = map.streets.filter(kept("street")).filter((s) => shown(s.width));
     view.landmarks = map.landmarks.filter(kept("landmark")).filter((l) => this.icons || isIconless(l.kind))
       .map((l) => ({ ...l, labelDx: l.labelDx / zoom, labelDy: l.labelDy / zoom }));
-    view.parks = map.parks.filter(kept("park")).filter(areaShown);
-    view.districts = map.districts.filter(kept("district")).filter(areaShown);
-    view.buildings = map.buildings.filter(kept("building")).filter(areaShown)
-      .map((b) => this.icons || !b.icon ? b : { ...b, icon: null });
-    view.castles = map.castles.filter(kept("castle")).filter(areaShown);
-    view.squares = map.squares.filter(kept("square")).filter(areaShown);
-    view.basins = map.basins.filter(kept("basin")).filter(areaShown);
-    view.seas = map.seas.filter(kept("sea")).filter(areaShown);
-    view.islands = map.islands.filter(kept("island")).filter(areaShown);
+    for (const kind of AREA_KINDS) view.setItems(kind, map.items(kind).filter(kept(kind)).filter(areaShown));
+    view.buildings = view.buildings.map((b) => this.icons || !b.icon ? b : { ...b, icon: null });
     const waters = new Set(view.shores().map((w) => w.id));
     view.fringes = map.fringes.filter((f) => shown(f.width)
       && [f.from.water, f.to.water, ...f.via.map(([w]) => w)].every((w) => waters.has(w)));
     view.grids = map.grids.filter(kept("grid"));
-    view.stations = map.stations.filter(kept("station")).filter(areaShown);
-    view.blocks = map.blocks.filter(kept("block")).filter(areaShown);
     if (!only) {
       view.openSea = map.openSea;
       view.border = map.border;
@@ -1913,7 +1909,7 @@ export class Editor {
       const s = this.map.get("station", ref.id)!;
       if (whole) {
         if (!this.mayMove(ref, s.points.map(([x, y]): Point => [x + dx, y + dy]))) return false;
-        this.moveStation(s, ([x, y]) => [x + dx, y + dy]);
+        this.shiftObject(ref, dx, dy);
       } else if (index < 4) {
         const corners = resizeBox(s.points, index, [dx, dy], MIN_STREET_LENGTH);
         if (!corners || !this.mayMove(ref, corners) || !this.fitStation(s, corners)) return false;
@@ -2105,9 +2101,6 @@ export class Editor {
       }
       g.angle += (angle * 180) / Math.PI;
       this.fitGrid(g);
-    } else if (ref.kind === "street") {
-      const s = this.map.get("street", ref.id)!;
-      s.points = s.points.map(turn);
     } else if (ref.kind === "block" && index === 4) {
       // The anchor turns the buildings: along the outline, or each round its centre.
       const b = this.map.get("block", ref.id)!;
@@ -2118,19 +2111,14 @@ export class Editor {
       if (!blockMoveAllowed(b, { ...b, ...values })) return false;
       if (this.clashes([ref], [{ kind: "block", obj: { ...b, ...values } }])) return false;
       Object.assign(b, values);
-    } else if (ref.kind === "station") {
-      const s = this.map.get("station", ref.id)!;
-      if (!this.mayMove(ref, s.points.map(turn))) return false;
-      this.moveStation(s, turn);
-      [s.labelDx, s.labelDy] = rotatePoint([s.labelDx, s.labelDy], [0, 0], angle);
     } else {
-      const area = this.map.get(ref.kind, ref.id)!;
-      const turned = area.points.map(turn);
-      if (!this.mayMove(ref, turned)) return false;
-      const old = area.points;
-      area.points = turned;
-      if (ref.kind === "district") this.moveSharedVertices(area as District, old);
-      [area.labelDx, area.labelDy] = rotatePoint([area.labelDx, area.labelDy], [0, 0], angle);
+      // A street, a station with its railways, an area: a moved area label turns with it.
+      const obj = this.map.get(ref.kind, ref.id)!;
+      const old = obj.points;
+      if (!this.mayMove(ref, old.map(turn))) return false;
+      this.mapPoints(ref, turn);
+      if (ref.kind === "district") this.moveSharedVertices(obj as District, old);
+      if ("labelDx" in obj) [obj.labelDx, obj.labelDy] = rotatePoint([obj.labelDx, obj.labelDy], [0, 0], angle);
     }
     this.changed();
     return true;
@@ -2753,11 +2741,6 @@ export class Editor {
   }
 
   /** Move or turn the whole railway network: its station and its railways. */
-  private moveStation(s: Station, f: (p: Point) => Point): void {
-    s.points = s.points.map(f);
-    for (const r of this.stationRailways(s)) r.points = r.points.map(f);
-  }
-
   // ---------- groups ----------
 
   /**
@@ -2837,17 +2820,22 @@ export class Editor {
    * a station's railways with it; not the vertices other districts share.
    */
   private shiftObject(ref: ObjectRef, dx: number, dy: number): void {
-    const shift = (points: Point[]) => points.map(([x, y]): Point => [x + dx, y + dy]);
+    this.mapPoints(ref, ([x, y]) => [x + dx, y + dy]);
+  }
+
+  /**
+   * Move each point of the object by f, as it is: a landmark's position, a
+   * grid's polygon (its streets laid out anew), a station with its railways;
+   * not the vertices other districts share. A fringe, bound to its
+   * shoreline, has none.
+   */
+  private mapPoints(ref: ObjectRef, f: (p: Point) => Point): void {
     const obj = this.map.get(ref.kind, ref.id)!;
-    if ("x" in obj) {
-      obj.x += dx;
-      obj.y += dy;
-    } else if ("points" in obj) {
-      obj.points = shift(obj.points);
-    }
+    if ("x" in obj) [obj.x, obj.y] = f([obj.x, obj.y]);
+    else if ("points" in obj) obj.points = obj.points.map(f);
     if (ref.kind === "grid") this.fitGrid(obj as Grid);
     if (ref.kind === "station") {
-      for (const r of this.stationRailways(obj as Station)) r.points = shift(r.points);
+      for (const r of this.stationRailways(obj as Station)) r.points = r.points.map(f);
     }
   }
 
@@ -3452,7 +3440,7 @@ export class Editor {
     }
     for (const ref of doomed) map.delete(ref);
     for (const ref of this.movableRefs(() => true)) this.shiftObject(ref, -x1, -y1);
-    for (const sea of map.seas) sea.points = sea.points.map(([x, y]): Point => [x - x1, y - y1]);
+    for (const sea of map.seas) this.shiftObject({ kind: "sea", id: sea.id }, -x1, -y1);
     map.width = x2 - x1;
     map.height = y2 - y1;
     for (const sea of map.seas) fitSea(sea, map.width, map.height);

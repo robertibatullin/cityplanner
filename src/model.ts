@@ -586,6 +586,9 @@ export interface MapObjects {
 }
 
 export type ObjectKind = keyof MapObjects;
+
+/** A map's lists of objects, by name: `${kind}s` (see CityMap.items). */
+type Lists = { [K in ObjectKind as `${K}s`]: MapObjects[K][] };
 export const OBJECT_KINDS: ObjectKind[] = [
   "street", "landmark", "park", "district", "building", "castle", "square", "basin", "sea", "island",
   "fringe", "grid", "station", "block",
@@ -831,37 +834,23 @@ export class CityMap {
 
   /** A deep copy, e.g. to undo changes to this one. */
   clone(): CityMap {
-    const copy = new CityMap(this.width, this.height);
-    copy.style = { ...this.style };
-    copy.streets = structuredClone(this.streets);
-    copy.landmarks = structuredClone(this.landmarks);
-    copy.parks = structuredClone(this.parks);
-    copy.districts = structuredClone(this.districts);
-    copy.buildings = structuredClone(this.buildings);
-    copy.castles = structuredClone(this.castles);
-    copy.squares = structuredClone(this.squares);
-    copy.basins = structuredClone(this.basins);
-    copy.seas = structuredClone(this.seas);
-    copy.islands = structuredClone(this.islands);
-    copy.fringes = structuredClone(this.fringes);
-    copy.grids = structuredClone(this.grids);
-    copy.stations = structuredClone(this.stations);
-    copy.blocks = structuredClone(this.blocks);
-    copy.openSea = structuredClone(this.openSea);
-    copy.border = structuredClone(this.border);
-    copy.title = structuredClone(this.title);
-    copy.scaleBar = structuredClone(this.scaleBar);
-    return copy;
+    // All its values are plain data: copied whole.
+    return Object.assign(new CityMap(this.width, this.height), structuredClone({ ...this }));
   }
 
+  /** The objects of the kind: its list, `${kind}s` (streets, landmarks, ...). */
   items<K extends ObjectKind>(kind: K): MapObjects[K][] {
-    const lists: { [P in ObjectKind]: MapObjects[P][] } = {
-      street: this.streets, landmark: this.landmarks, park: this.parks, district: this.districts,
-      building: this.buildings, castle: this.castles, square: this.squares, basin: this.basins, sea: this.seas,
-      island: this.islands, fringe: this.fringes, grid: this.grids, station: this.stations,
-      block: this.blocks,
-    };
-    return lists[kind];
+    return (this as unknown as Lists)[`${kind}s`] as MapObjects[K][];
+  }
+
+  /** Make the objects of the kind these. */
+  setItems<K extends ObjectKind>(kind: K, items: MapObjects[K][]): void {
+    (this as unknown as Record<keyof Lists, unknown>)[`${kind}s`] = items;
+  }
+
+  /** Remove the objects of the kind that pass the test. */
+  private remove<K extends ObjectKind>(kind: K, test: (o: MapObjects[K]) => boolean): void {
+    this.setItems(kind, this.items(kind).filter((o) => !test(o)));
   }
 
   get<K extends ObjectKind>(kind: K, id: number): MapObjects[K] | undefined {
@@ -1163,17 +1152,11 @@ export class CityMap {
     const { kind, id } = ref;
     if (STREET_NUMBERED.includes(kind)) this.deleteStreet(id);
     else if (kind === "grid") this.deleteGrid(id);
-    else if (kind === "station") {
-      const station = this.get("station", id);
-      this.stations = this.stations.filter((s) => s !== station);
-      station?.railways.forEach((r) => this.deleteStreet(r));
+    else {
+      // A station goes with its railways.
+      if (kind === "station") this.get("station", id)?.railways.forEach((r) => this.deleteStreet(r));
+      this.remove(kind, (o) => o.id === id);
     }
-    else if (kind === "landmark") this.landmarks = this.landmarks.filter((l) => l.id !== id);
-    else if (kind === "park") this.parks = this.parks.filter((p) => p.id !== id);
-    else if (kind === "building") this.buildings = this.buildings.filter((b) => b.id !== id);
-    else if (kind === "castle") this.castles = this.castles.filter((c) => c.id !== id);
-    else if (kind === "block") this.blocks = this.blocks.filter((b) => b.id !== id);
-    else this.districts = this.districts.filter((d) => d.id !== id);
   }
 
   /**
@@ -1183,13 +1166,8 @@ export class CityMap {
    * their ends lose that stretch.
    */
   deleteStreet(id: number): void {
-    this.streets = this.streets.filter((s) => s.id !== id);
-    this.squares = this.squares.filter((s) => s.id !== id);
-    this.basins = this.basins.filter((s) => s.id !== id);
-    this.seas = this.seas.filter((s) => s.id !== id);
-    this.islands = this.islands.filter((s) => s.id !== id);
-    this.fringes = this.fringes.filter((f) => f.id !== id && f.from.water !== id
-      && f.to.water !== id);
+    for (const kind of STREET_NUMBERED) this.remove(kind, (o) => o.id === id);
+    this.remove("fringe", (f) => f.from.water === id || f.to.water === id);
     for (const f of this.fringes) f.via = f.via.filter(([w]) => w !== id);
     for (const r of [...this.roads(), ...this.fringes]) {
       r.over = r.over.filter((other) => other !== id);
