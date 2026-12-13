@@ -963,7 +963,7 @@ describe("Park and district", () => {
 
   it("district color is chosen from its context menu", () => {
     editor.tool = "district";
-    drawSquare();
+    drawSquare([100, 100]); // its label on the canvas
     editor.finishDrawing();
     rightClick(host.querySelector("polygon.district")!);
     expect(menuButtons().map((b) => b.textContent))
@@ -976,7 +976,7 @@ describe("Park and district", () => {
 
   it("district label is larger and spaced out", () => {
     editor.tool = "district";
-    drawSquare();
+    drawSquare([100, 100]); // its label on the canvas
     editor.finishDrawing();
     const label = host.querySelector('text.label[data-district="1"]')!;
     expect(Number(label.getAttribute("font-size"))).toBeGreaterThan(editor.map.style.fontSize);
@@ -1028,7 +1028,7 @@ describe("Park and district", () => {
 
   it("is selected by a click on its label, renamed by the next; a press inside it starts a box", () => {
     editor.tool = "district";
-    drawSquare();
+    drawSquare([100, 100]); // its label on the canvas
     editor.finishDrawing();
     editor.tool = "select";
     // Nothing clickable inside it but its label: a press there falls on the canvas.
@@ -2044,11 +2044,12 @@ describe("Map style", () => {
 });
 
 describe("Curved street and railway", () => {
-  function drawArch(): void {
-    editor.curveClick(0, 100);
-    editor.curveClick(100, 0);
-    editor.curveClick(102, 1); // the second click of a double-click
-    editor.curveClick(200, 100);
+  /** An arch from (0, 100) over (100, 0) to (200, 100), shifted down by dy (labels on the canvas). */
+  function drawArch(dy = 0): void {
+    editor.curveClick(0, 100 + dy);
+    editor.curveClick(100, dy);
+    editor.curveClick(102, 1 + dy); // the second click of a double-click
+    editor.curveClick(200, 100 + dy);
   }
 
   it("are drawn by control points and finished by finishDrawing", () => {
@@ -2072,32 +2073,32 @@ describe("Curved street and railway", () => {
 
   it("a polyline street passes through all its points, its label bent along it", () => {
     editor.tool = "polyline";
-    drawArch();
+    drawArch(100);
     expect(host.querySelectorAll(".preview")).toHaveLength(1); // no curve
     editor.finishDrawing();
     expect(editor.map.streets[0]).toMatchObject({
-      controls: [], type: "auto", points: [[0, 100], [100, 0], [200, 100]],
+      controls: [], type: "auto", points: [[0, 200], [100, 100], [200, 200]],
     });
     expect(host.querySelector("text.label textPath")?.textContent).toBe("Street #1");
   });
 
   it("has its label dragged along it, drawn by its own path, not the map's as the drag began", () => {
     editor.tool = "polyline";
-    drawArch();
+    drawArch(100);
     editor.finishDrawing();
     editor.tool = "select";
     vi.spyOn(editor as unknown as { toMapPoint: (x: number, y: number) => [number, number] },
       "toMapPoint").mockImplementation((x, y) => [x, y]);
     const mouse = (type: string, x: number, y: number, target: Element) => target.dispatchEvent(
       new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }));
-    mouse("mousedown", 100, 0, host.querySelector("text.label")!);
-    mouse("mousemove", 150, 50, document.body);
+    mouse("mousedown", 100, 100, host.querySelector("text.label")!);
+    mouse("mousemove", 150, 150, document.body);
     const text = host.querySelector(".drag-preview text.label textPath")!;
     const href = text.getAttribute("href")!;
     expect(href).toMatch(/^#drag-/);
     expect(host.querySelectorAll(href)).toHaveLength(1);
     expect(host.querySelector(href)!.closest(".drag-preview")).not.toBeNull();
-    mouse("mouseup", 150, 50, document.body);
+    mouse("mouseup", 150, 150, document.body);
     expect(host.querySelector(".drag-preview")).toBeNull();
     expect(editor.map.streets[0].labels[0]).toBeCloseTo(0.75, 1);
   });
@@ -3147,15 +3148,15 @@ describe("Several labels of a street", () => {
 
   it("keeps a ring's label as a pair, apart from its other labels", () => {
     vi.spyOn(editor, "tell").mockImplementation(() => {});
-    const ring = editor.map.addRing([[0, 300], [400, 300], [400, 700], [0, 700]]);
+    const ring = editor.map.addRing([[100, 300], [500, 300], [500, 700], [100, 700]]);
     ring.name = "Ring";
     ring.labels = [0.25];
-    editor.addLabel(ring, [200, 300]); // the top: 0.75, where the pair's other half is: put next to it
+    editor.addLabel(ring, [300, 300]); // the top: 0.75, where the pair's other half is: put next to it
     expect(ring.labels).toHaveLength(2);
     const d = Math.abs(ring.labels[1] - 0.75);
     expect(d).toBeGreaterThan(0);
     expect(d).toBeLessThan(0.05);
-    editor.addLabel(ring, [400, 500]); // the right side: 0
+    editor.addLabel(ring, [500, 500]); // the right side: 0
     expect(ring.labels).toHaveLength(3);
     expect(ring.labels[2]).toBeCloseTo(0);
     expect(host.querySelectorAll(`text.label[data-street="${ring.id}"]`)).toHaveLength(6);

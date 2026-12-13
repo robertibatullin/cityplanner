@@ -160,7 +160,9 @@ export function mapLayout(map: CityMap): MapLayout {
  * zoom, as the editor shows it at that
  * zoom: labels are left out that would overlap more important ones, or that
  * are longer than their streets, or whose text fitted into a street is
- * smaller than MIN_LABEL_SIZE on screen (see labels.ts). The ids of its
+ * smaller than MIN_LABEL_SIZE on screen (see labels.ts). At any zoom or
+ * none, a label sticking out of the canvas is left out, unless shown from its
+ * object's menu (labelMode "shown"): zooming in, it may fit. The ids of its
  * definitions (label paths, masks, clips, filters) begin with `idPrefix`, so
  * that two pictures in one page do not share them.
  */
@@ -426,8 +428,13 @@ function drawMap(
       addLabel(f, [text], LABEL_RANKS.street, boxes ?? [], f.width * pathLength(line));
     });
   }
-  const shown = zoom !== undefined ? declutterLabels(labelled.map((l) => l.area))
-    : labelled.map(() => true);
+  // A label sticking out of the canvas is left out, in the editor at its zoom, unless forced.
+  const e = 1e-6; // touching the edge is inside
+  const inCanvas = (area: LabelArea) => area.boxes.flat()
+    .every(([x, y]) => x >= -e && x <= map.width + e && y >= -e && y <= map.height + e);
+  const shown = zoom !== undefined
+    ? declutterLabels(labelled.map(({ area }) => (inCanvas(area) ? area : { ...area, boxes: [] })))
+    : labelled.map(({ area }) => !!area.forced || inCanvas(area));
   const labels = svgEl(doc, "g", { class: "labels" });
   labelled.forEach((l, i) => {
     if (shown[i]) labels.append(...l.texts);

@@ -409,7 +409,7 @@ describe("SVG file format", () => {
 
   it("writes a standalone SVG picture", () => {
     const m = new CityMap();
-    m.addStreet([[0, 0], [100, 0]]);
+    m.addStreet([[100, 100], [200, 100]]); // its label on the canvas
     const text = serializeMap(m);
     expect(text.startsWith("<?xml")).toBe(true);
 
@@ -482,10 +482,11 @@ describe("SVG file format", () => {
   it("draws parks, water and islands, streets, buildings, landmarks, districts, then labels, "
     + "street labels last", () => {
       const m = new CityMap();
-      m.addStreet([[0, 0], [100, 0]]);
-      m.addLandmark("Church", 50, 50);
-      m.addPark([[0, 0], [10, 0], [10, 10]]);
-      m.addDistrict([[0, 0], [10, 0], [10, 10]]);
+      // All labels on the canvas.
+      m.addStreet([[100, 100], [200, 100]]);
+      m.addLandmark("Church", 100, 150);
+      m.addPark([[100, 200], [110, 200], [110, 210]]);
+      m.addDistrict([[100, 250], [110, 250], [110, 260]]);
       m.addBuilding("rectangle", [[200, 200], [240, 200], [240, 230], [200, 230]]);
       m.addSquare("ellipse", [[300, 300], [360, 300], [360, 340], [300, 340]]);
       const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
@@ -567,7 +568,7 @@ describe("SVG file format", () => {
     expect(layers.slice(-3)).toEqual(["border", "title", "scale-bar"]);
     const lines = Array.from(doc.querySelectorAll("g.title text"));
     expect(lines.map((t) => t.textContent)).toEqual(["Old Town & Port", "1850"]);
-    expect(lines.map((t) => Number(t.getAttribute("font-size")))).toEqual([40, 20]); // the subtitle smaller
+    expect(lines.map((t) => Number(t.getAttribute("font-size")))).toEqual([40, 30]); // the subtitle smaller
     expect(Number(lines[1].getAttribute("y"))).toBeGreaterThan(Number(lines[0].getAttribute("y")));
     expect(doc.querySelector("g.title rect")).toBeNull(); // not enclosed
   });

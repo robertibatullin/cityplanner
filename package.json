@@ -1,8 +1,10 @@
 {
   "name": "cityplanner",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "description": "WYSIWYG editor for urban maps stored as SVG",
+  "author": "Robert Ibatullin",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",

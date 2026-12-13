@@ -5,6 +5,7 @@ import {
 import { areaCenter, type Point, pointInPolygon } from "../src/geometry";
 import { labelSpot } from "../src/labels";
 import { CityMap, DEFAULT_SCALE_BAR, DEFAULT_TITLE } from "../src/model";
+import { renderMap } from "../src/render";
 
 describe("map edits", () => {
   it("move a station with its railways, and a grid's streets with its polygon", () => {
@@ -65,7 +66,8 @@ describe("map edits", () => {
     expect(bar.length).toBe(100); // never shorter
   });
 
-  it("crop a map: a cut area's label lies inside its part; a label with no room inside is hidden", () => {
+  it("crop a map: a cut area's label lies inside its part; a label with no room inside is left out "
+    + "where drawn, not hidden, and shows when zooming in lets it fit", () => {
     const map = new CityMap();
     // A district whose part inside is a U round the central one: its centroid lies in the central one.
     const u = map.addDistrict([[0, 0], [100, 0], [100, 300], [500, 300], [500, 0], [600, 0], [600, 500], [0, 500]]);
@@ -74,20 +76,30 @@ describe("map edits", () => {
     // Streets cut by the top edge: one reaching well inside, one barely.
     const long = map.addStreet([[300, -100], [300, 350]]);
     long.name = "Long";
-    const short = map.addStreet([[400, -100], [400, 5]]);
+    const short = map.addStreet([[400, -100], [400, 30]]);
     short.name = "Short street";
     // A landmark whose label sticks out at the top, and an area name there.
     const museum = map.addLandmark("Museum", 450, 4);
     museum.labelDy = -10;
-    map.addLandmark("Area", 300, 2).name = "Old town";
+    const area = map.addLandmark("Area", 300, 2);
+    area.name = "Old town";
     cropMap(map, [0, 0, 600, 400]);
 
     const [cx, cy] = areaCenter(u);
     expect(pointInPolygon([cx + u.labelDx, cy + u.labelDy], u.points)).toBe(true);
-    expect(long.labelMode).toBeUndefined();
-    expect(short.labelMode).toBe("hidden");
-    expect(museum.labelMode).toBe("hidden");
-    expect(map.landmarks.map((l) => l.kind)).toEqual(["Museum"]);
+    for (const o of [long, short, museum, area]) expect(o.labelMode).toBeUndefined();
+    expect(map.landmarks.map((l) => l.kind)).toEqual(["Museum", "Area"]);
+    const labelled = (svg: SVGSVGElement, kind: string, id: number) =>
+      svg.querySelector(`text.label[data-${kind}="${id}"]`) !== null;
+    // In the file: left out where they stick out of the canvas.
+    const file = renderMap(document, map);
+    expect(labelled(file, "street", long.id)).toBe(true);
+    expect(labelled(file, "street", short.id)).toBe(false);
+    expect(labelled(file, "landmark", museum.id)).toBe(false);
+    expect(labelled(file, "landmark", area.id)).toBe(false);
+    // Zoomed in 4 times, as the editor draws it (see Editor.viewMap): the street's label fits.
+    map.style = { ...map.style, fontSize: map.style.fontSize / 4 };
+    expect(labelled(renderMap(document, map, 4), "street", short.id)).toBe(true);
   });
 
   it("find the place with most room for a label inside a polygon and a box", () => {

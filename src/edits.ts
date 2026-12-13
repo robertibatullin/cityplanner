@@ -13,12 +13,12 @@ import {
 import { gridAnchor, gridStreets } from "./grids";
 import { labelBox, labelFontSize, labelLength, labelSpot } from "./labels";
 import {
-  type Block, type Building, type Castle, type CityMap, type Fringe, type Grid, hasLabel, isIconless, minStreetWidth,
+  type Block, type Building, type Castle, type CityMap, type Fringe, type Grid, hasLabel, minStreetWidth,
   mustBePedestrian, OBJECT_KINDS, type ObjectKind, type ObjectRef, type Park, type Sea, type Shore, type Station,
   type Street,
 } from "./model";
 import { fringeLabelLine, fringeShores, shorePoint, type ShoreRun, shoreRuns } from "./shores";
-import { AREA_FONT_SCALE, AREA_LETTER_SPACING, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING } from "./style";
+import { DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING } from "./style";
 
 /** A cropped map's scale bar is a whole number of these long (meters; see cropMap). */
 export const SCALE_BAR_STEP = 100;
@@ -242,8 +242,9 @@ export function freeLabelPos(map: CityMap, way: Street | Fringe, pos: number, ru
  * most room (see labels.labelSpot), a street's or fringe's (one label) to the
  * middle of its longest run inside. What lies wholly inside keeps its labels
  * where they were, but an area's label sticking out of the box is placed as
- * a cut one's. A label with no room inside is hidden; a landmark with no
- * icon, only its label, is deleted. Everything is then shifted by the box's
+ * a cut one's. No label is hidden: one with no room on the new canvas is left
+ * out when drawn (see render.renderMap), so it shows when zooming in lets it
+ * fit. A landmark outside is deleted. Everything is then shifted by the box's
  * corner. The title and scale bar are scaled with the canvas width: the
  * title's font size exactly, the scale bar's length to the nearest whole
  * number of SCALE_BAR_STEP meters.
@@ -255,18 +256,21 @@ export function cropMap(map: CityMap, [x1, y1, x2, y2]: Box): void {
   const fits = (box: Point[]) => box.every(within);
   /** Of a shape by its convex pieces: null if wholly inside, else its parts inside (none if outside). */
   const cut = (pieces: Point[][]) => pieces.flat().every(within) ? null : sharedAreas(pieces, [frame]);
-  /** An area's label goes where it has most room inside the box, left out if there is none. */
+  /**
+   * An area's label goes where it has most room inside the box; with no room
+   * for it there, to the point of its part inside farthest from the edges.
+   */
   const areaLabel = (kind: ObjectKind, a: Park | Sea, outline: Point[], whole: boolean) => {
     if (!hasLabel(a)) return;
     const fontSize = map.style.fontSize * (kind === "district" ? DISTRICT_FONT_SCALE : 1);
     const length = labelLength(a.name, fontSize, kind === "district" ? fontSize * DISTRICT_LETTER_SPACING : 0);
     const [cx, cy] = areaCenter(a);
     if (whole && fits(labelBox([cx + a.labelDx, cy + a.labelDy], length, fontSize))) return;
-    const spot = labelSpot(outline, [x1, y1, x2, y2], length, fontSize);
-    if (spot === null) a.labelMode = "hidden";
-    else [a.labelDx, a.labelDy] = [spot[0] - cx, spot[1] - cy];
+    const box: Box = [x1, y1, x2, y2];
+    const spot = labelSpot(outline, box, length, fontSize) ?? labelSpot(outline, box, 0, fontSize);
+    if (spot !== null) [a.labelDx, a.labelDy] = [spot[0] - cx, spot[1] - cy];
   };
-  /** A street's or fringe's label goes to the middle of its longest run inside, left out if it does not fit there. */
+  /** A street's or fringe's label goes to the middle of its longest run inside (reduced to one label). */
   const lineLabel = (way: Street | Fringe, line: Point[]) => {
     if (!hasLabel(way)) return;
     const fontSize = labelFontSize(way.width, map.style.fontSize);
@@ -274,8 +278,7 @@ export function cropMap(map: CityMap, [x1, y1, x2, y2]: Box): void {
     const inner: Point[] = [[x1 + m, y1 + m], [x2 - m, y1 + m], [x2 - m, y2 - m], [x1 + m, y2 - m]];
     const longest = polylineOutside(line, [inner], true)
       .reduce<Point[] | null>((a, b) => (a && pathLength(a) >= pathLength(b) ? a : b), null);
-    if (longest === null || pathLength(longest) < labelLength(way.name, fontSize)) way.labelMode = "hidden";
-    else way.labels = [labelPosAt(map, way, pointOnPath(longest, 0.5), runs)];
+    if (longest !== null) way.labels = [labelPosAt(map, way, pointOnPath(longest, 0.5), runs)];
   };
   /** The street or area is (partly) inside, its label placed if cut, or if an area's is outside the box. */
   const kept = (kind: ObjectKind, o: Street | Park | Sea, pieces: Point[][], outline: Point[]): boolean => {
@@ -317,13 +320,9 @@ export function cropMap(map: CityMap, [x1, y1, x2, y2]: Box): void {
       if (!kept(kind, a, pieces, shape)) doomed.push({ kind, id: a.id });
     }
   }
-  // A landmark's label is left out if it does not fit inside; one with no icon, only its label, is deleted.
+  // A landmark outside is deleted; its label, where it was (see render: left out where it sticks out).
   for (const l of map.landmarks) {
-    const fontSize = map.style.fontSize * (l.kind === "Area" ? AREA_FONT_SCALE : 1);
-    const length = labelLength(l.name, fontSize, l.kind === "Area" ? fontSize * AREA_LETTER_SPACING : 0);
-    const fitting = !hasLabel(l) || fits(labelBox([l.x + l.labelDx, l.y + l.labelDy], length, fontSize));
-    if (!within([l.x, l.y]) || (!fitting && isIconless(l.kind))) doomed.push({ kind: "landmark", id: l.id });
-    else if (!fitting) l.labelMode = "hidden";
+    if (!within([l.x, l.y])) doomed.push({ kind: "landmark", id: l.id });
   }
   for (const f of map.fringes) {
     const line = fringeLabelPath(map, f, runs);

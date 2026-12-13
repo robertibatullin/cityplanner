@@ -1,0 +1,43 @@
+/* Style of the help pages. */
+
+body {
+  max-width: 50em;
+  margin: 2em auto;
+  padding: 0 1em;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  color: #222;
+}
+
+nav {
+  margin-bottom: 1.5em;
+  font-size: 0.9em;
+}
+
+h1 {
+  font-size: 1.6em;
+}
+
+h2 {
+  margin-top: 1.5em;
+  border-bottom: 1px solid #ccc;
+  font-size: 1.3em;
+}
+
+h3 {
+  font-size: 1.1em;
+}
+
+h4 {
+  font-size: 1em;
+}
+
+.shortcut {
+  font-weight: normal;
+  color: #666;
+}
+
+.stub {
+  color: #999;
+  font-style: italic;
+}

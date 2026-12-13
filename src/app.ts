@@ -11,8 +11,20 @@ import {
 } from "./model";
 import { type MapStyle, PT_PER_PX, toMeters, toPixels, toPoints } from "./style";
 import { parseMap, serializeMap } from "./svgio";
+import { version } from "../package.json";
 
 const APP_NAME = "CityPlanner";
+
+/** The help's contents page, opened by Help > Help and F1, relative to the app's page. */
+const HELP_PAGE = "help/index.html";
+
+/** The message of Help > About this app; the version is package.json's. */
+const ABOUT = `${APP_NAME}\nVersion ${version}\nBy Robert Ibatullin and Claude\nMIT License`;
+
+/** The help, in a window of its own, the same one each time. */
+function openHelp(): void {
+  window.open(HELP_PAGE, "cityplanner-help");
+}
 
 /**
  * Tools chosen by a plain key press (KeyboardEvent.code). L opens a menu of
@@ -187,7 +199,7 @@ export class App {
     };
 
     const menubar = byId("menubar");
-    for (const name of ["File", "Edit", "Draw", "View", "Measure"]) {
+    for (const name of ["File", "Edit", "Draw", "View", "Measure", "Help"]) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = name;
@@ -280,6 +292,12 @@ export class App {
         { label: "Polyline length", shortcut: "Alt+L", ...tool("length") },
         { label: "Area", shortcut: "Alt+A", ...tool("area") },
         { label: "Population", shortcut: "Alt+P", ...tool("population") },
+      ];
+    }
+    if (name === "Help") {
+      return [
+        { label: "Help", shortcut: "F1", action: () => openHelp() },
+        { label: "About this app", action: () => showMessage(ABOUT) },
       ];
     }
     // Tools in groups, each a submenu checked if one of its items is; all sorted by label.
@@ -586,6 +604,9 @@ export class App {
     const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
     if (e.key === "Escape") {
       this.editor.cancel();
+    } else if (e.key === "F1") {
+      e.preventDefault(); // not the browser's own help
+      openHelp();
     } else if (typing) {
       return;
     } else if (e.key === "Delete") {
