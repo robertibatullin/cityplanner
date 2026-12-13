@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  alignInnerCorners, bastionOutline, boundingBox, boxFromDiagonal, castleParts, castleWalls, closedCurvePoints,
+  alignInnerCorners, bastionOutline, boundingBox, boxFromDiagonal, castleParts, castleWalls, closedCurvePoints, closeLine,
   convexPieces, curvePoints, edgeCorners, findJunctions, fitSea, joinLines, junctionAreas, LABEL_PADDING, lawnOutline,
-  minWidth, nearestEdgePoint, offsetPolyline, pathLength, type Point, pointInPolygon, polygonCenter, polylineOutside,
+  minWidth, narrowestPart, nearestEdgePoint, offsetPolyline, pathLength, type Point, pointInPolygon, polygonCenter, polylineOutside,
   projectOnStreet, resizeBox, roadBox, roadPieces, roadSides, rotatePoint, seaOutline, segmentOutside, shapeBox,
   shapeFits, shapeOutline, splitLine, squareCorner, stationEnds, streetLine, streetOutline, streetPath, streetPieces,
   streetSides, withShapeCache,
@@ -200,6 +200,26 @@ describe("curve", () => {
     expect(joined.controls).toEqual([3]);
   });
 
+  it("closed: its end joined back to its start as joined lines are, the start repeated", () => {
+    // A U open at the top: (0,0) down, across, up to (100,0); the gap closed straight
+    // (the tangents, both upward, do not meet ahead).
+    const u = closeLine({ points: [[0, 0], [0, 100], [100, 100], [100, 0]], controls: [] }, 10, 30);
+    expect(u).toEqual({ points: [[0, 0], [0, 100], [100, 100], [100, 0], [0, 0]], controls: [] });
+    // Ending up-left, its tangent meeting the start's, run back, at (-200,0): turned round by an arc.
+    const hook = closeLine({ points: [[0, 0], [100, 0], [100, 100], [-50, 50]], controls: [] }, 10, 30);
+    expect(hook.points[0]).toEqual([0, 0]);
+    expect(hook.points.at(-1)).toEqual([0, 0]);
+    expect(hook.controls.length).toBeGreaterThan(0);
+    expect(hook.controls.every((i) => i > 3 && i < hook.points.length - 1)).toBe(true);
+    // Smooth at the seam: it comes back to the start along the first segment's direction.
+    const [p, q] = hook.points.slice(-2);
+    expect(p[1]).toBeCloseTo(0);
+    expect(p[0]).toBeLessThan(q[0]);
+    // Ends nearer than minLength: the end is put at the start.
+    expect(closeLine({ points: [[0, 0], [0, 100], [100, 100], [5, 0]], controls: [] }, 10, 30).points)
+      .toEqual([[0, 0], [0, 100], [100, 100], [0, 0]]);
+  });
+
   it("split: into its segments and Beziers, each keeping its shape", () => {
     // Straight to (100,0), then a curve of controls (200,100), (300,0) on to (400,100).
     const pts: Point[] = [[0, 0], [100, 0], [200, 100], [300, 0], [400, 100]];
@@ -363,13 +383,13 @@ describe("shapes of buildings and squares", () => {
   });
 
   it("draw a capsule at least as wide as high, toward the second corner", () => {
-    expect(shapeBox("capsule", [100, 0], [60, 100]))
+    expect(shapeBox("capsule", [100, 0], [60, 100], 0))
       .toEqual([[0, 0], [100, 0], [100, 100], [0, 100]]);
-    expect(shapeBox("ellipse", [100, 0], [60, 100]))
+    expect(shapeBox("ellipse", [100, 0], [60, 100], 0))
       .toEqual([[60, 0], [100, 0], [100, 100], [60, 100]]);
-    expect(shapeBox("dshape", [100, 0], [60, 100]))
+    expect(shapeBox("dshape", [100, 0], [60, 100], 0))
       .toEqual([[50, 0], [100, 0], [100, 100], [50, 100]]);
-    expect(shapeBox("dshape", [0, 0], [60, 100]))
+    expect(shapeBox("dshape", [0, 0], [60, 100], 0))
       .toEqual([[0, 0], [60, 0], [60, 100], [0, 100]]);
     expect(shapeFits("dshape", [[0, 0], [40, 0], [40, 100], [0, 100]])).toBe(false);
     expect(shapeFits("dshape", [[0, 0], [50, 0], [50, 100], [0, 100]])).toBe(true);
@@ -428,9 +448,16 @@ describe("shapes of buildings and squares", () => {
   it("of buildings with inner corners: L, T and H", () => {
     const sq = boxFromDiagonal([0, 0], [90, 90]);
     // Drawn with inner corners a third of the box in from their nearest sides.
-    expectPoints(shapeBox("lshape", [0, 0], [90, 90]).slice(4), [[30, 60]]);
-    expectPoints(shapeBox("tshape", [0, 0], [90, 90]).slice(4), [[60, 30]]);
-    expectPoints(shapeBox("hshape", [0, 0], [90, 90]).slice(4), [[60, 30], [60, 60]]);
+    expectPoints(shapeBox("lshape", [0, 0], [90, 90], 0).slice(4), [[30, 60]]);
+    expectPoints(shapeBox("tshape", [0, 0], [90, 90], 0).slice(4), [[60, 30]]);
+    expectPoints(shapeBox("hshape", [0, 0], [90, 90], 0).slice(4), [[60, 30], [60, 60]]);
+    // Arms a third across, or the least width if more: 40 here.
+    for (const shape of ["lshape", "tshape", "hshape", "cross"] as const) {
+      const pts = shapeBox(shape, [0, 0], [90, 90], 40);
+      expect(narrowestPart(shape, pts)).toBeCloseTo(40);
+      expect(shapeFits(shape, pts)).toBe(true);
+    }
+    expectPoints(shapeBox("lshape", [0, 0], [90, 90], 40).slice(4), [[40, 50]]);
     expectPoints(shapeOutline("lshape", [...sq, [30, 60]]),
       [[0, 0], [30, 0], [30, 60], [90, 60], [90, 90], [0, 90]]);
     // A T is symmetrical: its inner corner, on either side, sets both.
@@ -455,6 +482,30 @@ describe("shapes of buildings and squares", () => {
     expect(shapeFits("hshape", [...sq, [60, 60], [60, 90]])).toBe(true);
     expect(shapeFits("hshape", [...sq, [60, 60], [60, 50]])).toBe(false);
     expect(shapeFits("hshape", [...sq, [90, 30], [60, 60]])).toBe(false);
+  });
+
+  it("a cross: a notch at each corner, by its top left and bottom right inner corners", () => {
+    const sq = boxFromDiagonal([0, 0], [90, 90]);
+    expectPoints(shapeBox("cross", [0, 0], [90, 90], 0).slice(4), [[30, 30], [60, 60]]);
+    // The arms need not be centred: upright between x 20 and 50, level between y 30 and 70.
+    expectPoints(shapeOutline("cross", [...sq, [20, 30], [50, 70]]), [
+      [20, 0], [50, 0], [50, 30], [90, 30], [90, 70], [50, 70],
+      [50, 90], [20, 90], [20, 70], [0, 70], [0, 30], [20, 30],
+    ]);
+    expect(shapeFits("cross", [...sq, [20, 30], [50, 70]])).toBe(true);
+    expect(shapeFits("cross", [...sq, [50, 30], [20, 70]])).toBe(false); // the first not left of the second
+    expect(shapeFits("cross", [...sq, [20, 0], [50, 70]])).toBe(false); // on the box side: no notch
+    expect(lawnOutline("cross", [...sq, [20, 30], [50, 70]], 5)).toHaveLength(12);
+  });
+
+  it("narrowest part: the box's smaller side, or the narrowest arm", () => {
+    const sq = boxFromDiagonal([0, 0], [90, 90]);
+    expect(narrowestPart("rectangle", boxFromDiagonal([0, 0], [90, 40]))).toBeCloseTo(40);
+    expect(narrowestPart("lshape", [...sq, [30, 80]])).toBeCloseTo(10); // the level leg
+    expect(narrowestPart("tshape", [...sq, [50, 30]])).toBeCloseTo(10); // the stem, 40 to 50
+    expect(narrowestPart("hshape", [...sq, [80, 30], [80, 60]])).toBeCloseTo(10); // the side wings
+    expect(narrowestPart("cross", [...sq, [20, 30], [50, 70]])).toBeCloseTo(30); // the upright arm
+    expect(narrowestPart("polygon", [[0, 0], [100, 0], [100, 8]])).toBeCloseTo(8 * 100 / Math.hypot(100, 8));
   });
 
   it("are cut into convex pieces when concave", () => {

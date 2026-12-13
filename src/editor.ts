@@ -3,8 +3,9 @@
 import { type MenuItem, showContextMenu } from "./contextMenu";
 import {
   alignInnerCorners, areaCenter, bastionOutline, boundingBox, type Box, boxesOverlap, castleParts, closedCurvePoints,
+  closeLine,
   convexPieces, curvePoints, edgeCorners, edgeDistance, fitSea, joinLines, type Junction, junctionKey,
-  minWidth, nearestEdgePoint, pathLength, type Point, pointInPolygon, pointOnPath, polygonCenter,
+  minWidth, narrowestPart, nearestEdgePoint, pathLength, type Point, pointInPolygon, pointOnPath, polygonCenter,
   projectOnPath, resizeBox, roadOutline, roadSides, rotatePoint, seaOutline, shapeBox,
   shapeFits, shapeOutline, sharedAreas, signedArea, splitLine, squareCorner, stationEnds,
   turnRadius, withShapeCache,
@@ -29,7 +30,8 @@ import {
   type Park, type Road, type Sea, type Shore, type ShoreEnd,
   setUpperStreet, type ShapeKind, type Square, type SquareType, type Station, type Street,
   type IconlessKind, isIconless, upperIn, type LabelMode,
-  type UpperOf, upperStreet,
+  type UpperOf, upperStreet, MIN_BUILDING_METERS, MIN_STREET_METERS, minBuildingWidth, minStreetWidth,
+  mustBePedestrian,
 } from "./model";
 import { type MapLayout, mapLayout, pointsAttr, renderMap, svgEl } from "./render";
 import { type MapStyle } from "./style";
@@ -39,19 +41,20 @@ import { type MapStyle } from "./style";
  * a curved street; ring: a ring street; waterway: a waterway of any of these
  * shapes (see WaterwayShape); fringe: a quay, beach or thicket; grid: a street or
  * waterway grid; station: a railway network; block: a city block; landmark:
- * a landmark, or a label with no icon (see ICONLESS_KINDS); distance, area
- * and population: measurements (see Measurement), which change nothing.
+ * a landmark, or a label with no icon (see ICONLESS_KINDS); distance, length,
+ * area and population: measurements (see Measurement), which change nothing.
  */
 export type Tool =
   | "select" | "street" | "polyline" | "curve" | "ring" | "railway" | "landmark" | "park"
   | "district"
   | "building" | "castle" | "square" | "waterway" | "basin" | "sea" | "island" | "fringe" | "grid"
-  | "station" | "block" | "distance" | "area" | "population";
+  | "station" | "block" | "distance" | "length" | "area" | "population";
 
 /**
  * A measurement shown over the map, in the editor only, until Esc, the next
- * measurement or another tool: a ruler between 2 points (the distance tool)
- * or a polygon (the area and population tools), with its caption's lines.
+ * measurement or another tool: a ruler between 2 points (the distance tool),
+ * a polyline (the length tool) or a polygon (the area and population tools),
+ * with its caption's lines.
  */
 export interface Measurement {
   points: Point[];
@@ -174,10 +177,11 @@ const PLACE_STEP = 5;
 
 /**
  * The polygons of a building or square (its outline), of a castle with its
- * towers, or of a block's buildings (convex pieces of them).
+ * towers, or of a block's buildings (convex pieces of them; those narrower
+ * than `least`, map px, left out: see blockBuildings).
  */
-function shapedParts(o: ShapedLike): Point[][] {
-  if ("pattern" in o) return blockBuildings(o).flatMap((b) => b.pieces);
+function shapedParts(o: ShapedLike, least: number): Point[][] {
+  if ("pattern" in o) return blockBuildings(o, least).flatMap((b) => b.pieces);
   return "towers" in o ? castleParts(o) : [shapeOutline(o.shape, o.points)];
 }
 
@@ -449,7 +453,6 @@ export class Editor {
       this.svg = renderMap(document, view, this.zoom, l);
       return l;
     });
-    this.addDistrictAreas(view);
     this.addJunctionAreas(layout);
     this.applyZoom();
     this.marks = null;
@@ -630,6 +633,12 @@ export class Editor {
     return tool === "ring" ? "ellipse" : tool === "station" || tool === "block" ? "rectangle" : this.shapeKind;
   }
 
+  /** The points of the box shape drawn from corner a toward b (see shapeBox): a building's arms no narrower than one may be. */
+  private drawnBox(a: Point, b: Point): Point[] {
+    const least = this.currentTool === "building" ? minBuildingWidth(this.map.style) : 0;
+    return shapeBox(this.drawnShape, a, b, least);
+  }
+
   private get drawsCurvedPolygon(): boolean {
     return this.drawsShape && this.shapeKind === "curved";
   }
@@ -644,7 +653,7 @@ export class Editor {
   private showPreview(points: Point[]): void {
     if (this.drawsBox && points.length === 2) {
       const shape = this.drawnShape;
-      const outline = shapeOutline(shape, shapeBox(shape, points[0], points[1]));
+      const outline = shapeOutline(shape, this.drawnBox(points[0], points[1]));
       this.preview?.setAttribute("points", pointsAttr([...outline, outline[0]]));
       return;
     }
@@ -683,19 +692,6 @@ export class Editor {
       clockwise,
       corners: clockwise ? corners : edgeCorners(end, start, false, width, height),
     };
-  }
-
-  /**
-   * Editor-only shapes to click districts by, right over the land: districts
-   * are drawn over the map (see-through), but a click inside one selects it
-   * only where no other object lies.
-   */
-  private addDistrictAreas(view: CityMap): void {
-    const g = svgEl(document, "g", { class: "district-areas" });
-    g.append(...view.districts.map((d) => svgEl(document, "polygon", {
-      "data-district": String(d.id), points: pointsAttr(d.points), fill: "transparent",
-    })));
-    this.svg.querySelector("rect.land")!.after(g);
   }
 
   /**
@@ -738,10 +734,7 @@ export class Editor {
     el?.classList.add("selected");
   }
 
-  /**
-   * The object's main shape comes first of its shapes (see render.ts); a
-   * district's comes after its click area (see addDistrictAreas).
-   */
+  /** The object's main shape comes first of its shapes (see render.ts); a district's is its polygon. */
   private mainShapeSelector(ref: ObjectRef): string {
     return `${ref.kind === "district" ? "polygon.district" : ""}[data-${ref.kind}="${ref.id}"]`;
   }
@@ -793,6 +786,22 @@ export class Editor {
   }
 
   /**
+   * Handle a click of the length tool: add a point to the polyline; from the
+   * second on, its length is shown, in meters on the map's scale, and stays
+   * when it is finished (Enter or double-click).
+   */
+  lengthClick(x: number, y: number): void {
+    const last = this.pending.at(-1);
+    if (last && Math.hypot(x - last[0], y - last[1]) < MIN_STREET_LENGTH) return;
+    this.pending.push([x, y]);
+    if (this.pending.length >= 2) {
+      const meters = pathLength(this.pending) * this.map.style.metersPerPixel;
+      this.measurement = { points: [...this.pending], closed: false, caption: [`${formatNumber(meters, 1)} m`] };
+    }
+    this.redrawMarks();
+  }
+
+  /**
    * Show the polygon's area, in m² on the map's scale; for the population
    * tool, after asking its inputs (see askPopulation), the population and
    * its density too. Nothing is shown if that is cancelled.
@@ -816,8 +825,7 @@ export class Editor {
     if (!m) return;
     const g = svgEl(document, "g", { class: "measure" });
     g.append(svgEl(document, m.closed ? "polygon" : "polyline", { points: pointsAttr(m.points) }));
-    const [cx, cy] = m.closed ? polygonCenter(m.points)
-      : [(m.points[0][0] + m.points[1][0]) / 2, (m.points[0][1] + m.points[1][1]) / 2];
+    const [cx, cy] = m.closed ? polygonCenter(m.points) : pointOnPath(m.points, 0.5);
     const size = MEASURE_FONT_SIZE / this.zoom;
     const text = svgEl(document, "text", {
       x: cx, y: cy - (size * 1.2 * (m.caption.length - 1)) / 2, "font-size": size, "text-anchor": "middle",
@@ -994,7 +1002,7 @@ export class Editor {
     }
     const [sx, sy] = this.pending[0];
     if (Math.abs(x - sx) < MIN_STREET_LENGTH || Math.abs(y - sy) < MIN_STREET_LENGTH) return;
-    const corners = shapeBox(this.drawnShape, [sx, sy], [x, y]);
+    const corners = this.drawnBox([sx, sy], [x, y]);
     if (this.currentTool === "station") {
       void this.addStation(corners);
       return;
@@ -1018,13 +1026,19 @@ export class Editor {
    * Add a building, castle, square, basin or island of the current shape;
    * one overlapping another of its kind is refused, except a basin or island:
    * they may overlap. A castle with bastions is made a polygon with its
-   * bastions (see geometry.bastionOutline).
+   * bastions (see geometry.bastionOutline). A building narrower anywhere than
+   * a building may be (see minBuildingWidth) is not added, with a message.
    */
   private addShape(points: Point[]): void {
     const tool = this.currentTool;
     // Only basins and islands are offered a curved polygon, only buildings an
     // L-, T- or H-shape, only castles their towers.
     const shape = this.shapeKind as BuildingShape;
+    // A building narrower anywhere than a building may be is not drawn: the click is ignored, with a message.
+    if (tool === "building" && narrowestPart(shape, points) < minBuildingWidth(this.map.style) - 1e-9) {
+      this.tell(`No building, nor an arm of one, is narrower than ${MIN_BUILDING_METERS} m.`);
+      return;
+    }
     const bastions = this.castleTowers === "bastion";
     const castle = {
       shape: bastions ? "polygon" : shape as CastleShape,
@@ -1148,7 +1162,7 @@ export class Editor {
    */
   private clashTest(except: ObjectRef[] = []): (items: ShapedItem[]) => Shaped | null {
     const measure = ({ kind, obj }: ShapedItem) => {
-      const parts = shapedParts(obj);
+      const parts = shapedParts(obj, minBuildingWidth(this.map.style));
       return { kind, box: boundingBox(parts.flat()), pieces: parts.flatMap(convexPieces) };
     };
     const others = (Object.keys(CLASH_MESSAGES) as Shaped[]).flatMap((kind) => this.map.items(kind)
@@ -1384,13 +1398,13 @@ export class Editor {
    * drag step that keeps it in line, moving the point only along the line's
    * direction there: an end along its segment, the centre along the line
    * from the first point to the last. Not snapped to the coordinate grid.
-   * Null for other points and objects.
+   * Null for other points and objects, and for a closed line, which has no ends.
    */
   private moveAlong(ref: ObjectRef, index: number): Drag["move"] | null {
     if (ref.kind !== "street") return null;
     const s = this.map.get("street", ref.id)!;
     const n = s.points.length;
-    if (s.ring || (index > 0 && index < n - 1 && index !== n)) return null;
+    if (s.ring || s.closed || (index > 0 && index < n - 1 && index !== n)) return null;
     const [a, b] = index === 0 ? [s.points[1], s.points[0]]
       : index === n - 1 ? [s.points[n - 2], s.points[n - 1]] : [s.points[0], s.points[n - 1]];
     const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -1545,6 +1559,11 @@ export class Editor {
       this.redrawMarks();
       void this.measureArea(pts);
       return;
+    } else if (tool === "length") {
+      // The length shown stays, as the polyline's.
+      this.pending = [];
+      this.redrawMarks();
+      return;
     } else {
       return;
     }
@@ -1568,6 +1587,7 @@ export class Editor {
     // A new measurement, or anything drawn, clears the one shown.
     if (this.pending.length === 0 && this.measurement) this.measurement = null;
     if (this.currentTool === "distance") this.distanceClick(...p);
+    else if (this.currentTool === "length") this.lengthClick(...p);
     else if (this.drawsLine) this.streetClick(...p);
     else if (this.currentTool === "landmark") this.placeLandmark(...p, [e.clientX, e.clientY]);
     else if (this.currentTool === "sea") this.seaClick(...p);
@@ -1689,10 +1709,13 @@ export class Editor {
       const rect = label.getBoundingClientRect();
       const at: Point = [rect.left + rect.width / 2, rect.top + rect.height / 2];
       const index = Number(label.getAttribute("data-label") ?? 0); // of a street's labels
+      // A district is clicked by its label only: the first click selects it, the next edits its name.
+      const click = obj.kind === "district" && !(sel?.kind === "district" && sel.id === obj.id)
+        ? () => this.select(obj) : () => this.editName(obj, at);
       this.startDrag(e, (_, to) => {
         this.moveLabel(obj, ...to, index);
         return true;
-      }, () => this.editName(obj, at));
+      }, click);
     } else if (junction) {
       this.select({ kind: "junction", ids: junction.ways.map((w) => w.id) });
     } else if (obj) {
@@ -1840,9 +1863,11 @@ export class Editor {
         this.changed();
         return true;
       }
-      const points = s.points.map(([x, y], i): Point =>
-        whole || i === index ? [x + dx, y + dy] : [x, y]);
-      if (!whole && tooShort(points, index)) return false;
+      // A closed line's start is its last point too: they move as one.
+      const last = s.points.length - 1;
+      const moved = (i: number) => whole || i === index || (s.closed === true && index === 0 && i === last);
+      const points = s.points.map(([x, y], i): Point => (moved(i) ? [x + dx, y + dy] : [x, y]));
+      if (!whole && (tooShort(points, index) || (s.closed && index === 0 && tooShort(points, last)))) return false;
       s.points = points;
     } else if (ref.kind === "station") {
       const s = this.map.get("station", ref.id)!;
@@ -1907,7 +1932,18 @@ export class Editor {
   }
 
   /**
-   * Unless the object is a building, castle, square, basin or island that
+   * A building of the shape at these points is not narrower anywhere than a
+   * building may be (see minBuildingWidth); or narrower than it was before, so
+   * that one made narrow (on another scale) may still be moved and widened.
+   */
+  private wideEnough(b: Building, points: Point[]): boolean {
+    const least = Math.min(minBuildingWidth(this.map.style), narrowestPart(b.shape, b.points));
+    return narrowestPart(b.shape, points) >= least - 1e-9;
+  }
+
+  /**
+   * Unless the object is a building narrower than a building may be (see
+   * wideEnough), or a building, castle, square, basin or island that
    * would not fit its shape, or a building, castle, square, railway station
    * or city block that would overlap one it may not (see clashing), at these
    * points.
@@ -1919,6 +1955,7 @@ export class Editor {
     if (!isShaped(ref.kind)) return true;
     const { kind, obj } = this.shapedRef({ kind: ref.kind, id: ref.id });
     if ("shape" in obj && !shapeFits(obj.shape, points)) return false;
+    if (ref.kind === "building" && !this.wideEnough(this.map.get("building", ref.id)!, points)) return false;
     return !this.clashes([ref], [{ kind, obj: { ...obj, points } }]);
   }
 
@@ -2319,22 +2356,40 @@ export class Editor {
   /**
    * Change the values of a castle or city block; refused, with a message, if
    * it (its buildings) would then overlap another it may not (see clashing).
+   * True if changed.
    */
-  private setShaped<K extends "castle" | "block">(kind: K, obj: MapObjects[K], values: Partial<MapObjects[K]>): void {
+  private setShaped<K extends "castle" | "block">(kind: K, obj: MapObjects[K], values: Partial<MapObjects[K]>): boolean {
     const changed = { ...obj, ...values };
-    if (JSON.stringify(changed) === JSON.stringify(obj)) return;
+    if (JSON.stringify(changed) === JSON.stringify(obj)) return false;
     if (this.clashTest([{ kind, id: obj.id }])([{ kind, obj: changed }])) {
       this.tell(CLASH_MESSAGES[kind]);
-      return;
+      return false;
     }
     this.saveUndo();
     Object.assign(obj, values);
     this.changed();
+    return true;
   }
 
   // ---------- city blocks ----------
 
-  /** Add a city block of the box corners, of the current pattern; refused if its buildings would overlap others. */
+  /** How many of the block's buildings are left out, narrower than a building may be (see blockBuildings). */
+  private narrowLeftOut(b: Block): number {
+    return blockBuildings(b, 0).length - blockBuildings(b, minBuildingWidth(this.map.style)).length;
+  }
+
+  /** Tell how many of the block's buildings are left out as too narrow, if more than `before`. */
+  private tellNarrow(b: Block, before = 0): void {
+    const n = this.narrowLeftOut(b);
+    if (n <= before) return;
+    this.tell(`${n === 1 ? "A building" : `${n} buildings`} of the block narrower than ${MIN_BUILDING_METERS} m `
+      + `${n === 1 ? "is" : "are"} left out.`);
+  }
+
+  /**
+   * Add a city block of the box corners, of the current pattern; refused if its buildings would overlap others.
+   * Told if buildings are left out as too narrow (see blockBuildings).
+   */
   private addBlock(corners: Point[]): void {
     const block = { ...new CityMap().addBlock(this.blockPattern, corners), id: 0 };
     if (this.clashTest()([{ kind: "block", obj: block }])) {
@@ -2342,14 +2397,20 @@ export class Editor {
       return;
     }
     this.saveUndo();
-    this.map.addBlock(this.blockPattern, corners).seed = block.seed;
+    const added = this.map.addBlock(this.blockPattern, corners);
+    added.seed = block.seed;
     this.pending = [];
     this.changed();
+    this.tellNarrow(added);
   }
 
-  /** Change the block's values; refused, with a message, if its buildings would then overlap others. */
+  /**
+   * Change the block's values; refused, with a message, if its buildings would then overlap others.
+   * Told if more of them are then left out as too narrow (see blockBuildings).
+   */
   setBlock(b: Block, values: Partial<Block>): void {
-    this.setShaped("block", b, values);
+    const before = this.narrowLeftOut(b);
+    if (this.setShaped("block", b, values)) this.tellNarrow(b, before);
   }
 
   /**
@@ -2364,7 +2425,7 @@ export class Editor {
       park.name = "";
       return { kind: "park", id: park.id };
     });
-    const refs = blockBuildings(b).map((bb): ObjectRef => {
+    const refs = blockBuildings(b, minBuildingWidth(this.map.style)).map((bb): ObjectRef => {
       const points = bb.hole ? [...bb.outline, bb.outline[0], bb.hole[0], ...bb.hole.slice(1).reverse(), bb.hole[0]]
         : bb.outline;
       const building = this.map.addBuilding("polygon", points);
@@ -2470,12 +2531,12 @@ export class Editor {
 
   // ---------- multiple selection and merging ----------
 
-  /** What the object can be merged with, if it can be picked by Ctrl+click: not a ring. */
+  /** What the object can be merged with, if it can be picked by Ctrl+click: not a ring nor a closed line. */
   private family(ref: ObjectRef): Family | null {
     if (ref.kind === "fringe") return this.map.get("fringe", ref.id)!.type;
     if (ref.kind !== "street") return null;
     const s = this.map.getStreet(ref.id)!;
-    if (s.ring) return null;
+    if (s.ring || s.closed) return null;
     return s.type === "railway" ? "railway" : isWater(s) ? "waterway" : "street";
   }
 
@@ -2609,7 +2670,10 @@ export class Editor {
     const shores = this.fringesAlong(isWater(s) ? [s.id] : []);
     this.saveUndo();
     const parts = [s, ...pieces.slice(1).map(() => this.map.addCopy("street", s))];
-    parts.forEach((p, i) => Object.assign(p, pieces[i], { labels: [0.5], over: s.over.slice() }));
+    parts.forEach((p, i) => {
+      Object.assign(p, pieces[i], { labels: [0.5], over: s.over.slice() });
+      delete p.closed; // the pieces of a closed line are open
+    });
     const ids = parts.map((p) => p.id);
     for (const w of [...this.map.roads(), ...this.map.fringes]) {
       if (w.over.includes(s.id)) w.over = [...new Set([...w.over, ...ids])];
@@ -2617,6 +2681,35 @@ export class Editor {
     shores.moveTo(parts);
     shores.relay();
     this.selection = { kind: "street", id: s.id };
+    this.changed();
+  }
+
+  /**
+   * Close the polyline or curve, street, waterway or railway of no network:
+   * its end joined back to its start, as if merged with itself (see
+   * geometry.closeLine). Quays and beaches along a waterway stay in place.
+   */
+  close(s: Street): void {
+    const shores = this.fringesAlong(isWater(s) ? [s.id] : []);
+    this.saveUndo();
+    Object.assign(s, closeLine(s, MIN_STREET_LENGTH, turnRadius(s)), { closed: true });
+    shores.moveTo([s]);
+    shores.relay();
+    this.changed();
+  }
+
+  /**
+   * Open the closed line: it no longer returns to its start, its last
+   * segment, from where it was joined back, taken away.
+   */
+  open(s: Street): void {
+    const shores = this.fringesAlong(isWater(s) ? [s.id] : []);
+    this.saveUndo();
+    s.points = s.points.slice(0, -1);
+    s.controls = s.controls.filter((i) => i < s.points.length - 1);
+    delete s.closed;
+    shores.moveTo([s]);
+    shores.relay();
     this.changed();
   }
 
@@ -2736,16 +2829,31 @@ export class Editor {
 
   /**
    * Set the width of a street, railway, waterway, fringe, or the streets of a
-   * grid; or of several of them at once: one undo step.
+   * grid; or of several of them at once: one undo step. A street, quay or
+   * street grid set narrower than a street or quay may be is made that wide
+   * (see minStreetWidth), with a message; railways, waterways, beaches and
+   * thickets take the width as it is. A street, or a street grid, too narrow
+   * for traffic becomes pedestrian (see mustBePedestrian), and stays so when widened.
    */
   setStreetWidth(street: { width: number } | { width: number }[], width: number): void {
+    const least = minStreetWidth(this.map.style);
+    let raised = false;
     this.saveUndo();
     for (const s of [street].flat()) {
-      s.width = width;
       const grid = this.map.grids.find((g) => g === s);
-      if (grid) fitGrid(this.map, grid);
+      const limited = grid ? !grid.water : "type" in s && (s.type === "auto" || s.type === "pedestrian" || s.type === "quay");
+      raised ||= limited && width < least;
+      s.width = limited ? Math.max(width, least) : width;
+      const narrow = mustBePedestrian(s.width, this.map.style);
+      if (grid) {
+        if (narrow && !grid.water) grid.pedestrian = true;
+        fitGrid(this.map, grid);
+      } else if ("type" in s && s.type === "auto" && narrow) {
+        s.type = "pedestrian";
+      }
     }
     this.changed();
+    if (raised) this.tell(`No street or quay is narrower than ${MIN_STREET_METERS} m: the width is raised to it.`);
   }
 
   /** Make a street or square auto or pedestrian. */

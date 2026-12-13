@@ -13,8 +13,8 @@ import {
 import { gridAnchor, gridStreets } from "./grids";
 import { labelFontSize, labelLength } from "./labels";
 import {
-  type Block, type Building, type Castle, type CityMap, type Fringe, type Grid, OBJECT_KINDS, type ObjectKind,
-  type ObjectRef, type Park, type Sea, type Shore, type Station, type Street,
+  type Block, type Building, type Castle, type CityMap, type Fringe, type Grid, minStreetWidth, mustBePedestrian,
+  OBJECT_KINDS, type ObjectKind, type ObjectRef, type Park, type Sea, type Shore, type Station, type Street,
 } from "./model";
 import { fringeLabelLine, fringeShores, shorePoint, type ShoreRun, shoreRuns } from "./shores";
 
@@ -34,7 +34,8 @@ export function tooShort(points: Point[], index: number): boolean {
 
 /**
  * Points an object is dragged by. A street has its control points (ends of
- * a straight one, box corners of a ring) and centre, a park or district its
+ * a straight one, box corners of a ring; a closed line's last point, its
+ * first, left out) and centre, a park or district its
  * vertices and centre, a building, castle, square or basin its vertices or
  * box corners and centre, a sea its shoreline's control points and centre,
  * a landmark its position. The last point moves the whole object; the
@@ -65,7 +66,7 @@ export function controlPoints(map: CityMap, ref: ObjectRef): Point[] {
   }
   if (ref.kind === "street") {
     const s = map.get("street", ref.id)!;
-    return [...s.points, streetCenter(s)];
+    return [...(s.closed ? s.points.slice(0, -1) : s.points), streetCenter(s)];
   }
   if (ref.kind === "landmark") {
     const l = map.get("landmark", ref.id)!;
@@ -99,7 +100,9 @@ export function shiftObject(map: CityMap, ref: ObjectRef, dx: number, dy: number
 /**
  * Rebuild the grid's streets (see grids.gridStreets): its streets so far
  * take the new places in order, keeping their ids and how they meet other
- * ways; new ones are added, those left over deleted.
+ * ways; new ones are added, those left over deleted. A street grid's are
+ * none narrower than a street may be (see minStreetWidth); one too narrow
+ * for traffic is pedestrian (see mustBePedestrian).
  */
 export function fitGrid(map: CityMap, g: Grid): void {
   const places = gridStreets(g, MIN_STREET_LENGTH);
@@ -107,9 +110,9 @@ export function fitGrid(map: CityMap, g: Grid): void {
   old.slice(places.length).forEach((s) => map.deleteStreet(s.id));
   g.streets = places.map((place, i) => {
     const s = old[i] ?? map.addStreet(place.points, place.controls);
-    Object.assign(s, place, {
-      name: "", type: g.water ? "water" : g.pedestrian ? "pedestrian" : "auto",
-    });
+    const width = g.water ? place.width : Math.max(place.width, minStreetWidth(map.style));
+    const pedestrian = g.pedestrian || mustBePedestrian(width, map.style);
+    Object.assign(s, place, { width, name: "", type: g.water ? "water" : pedestrian ? "pedestrian" : "auto" });
     return s.id;
   });
 }

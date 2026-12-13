@@ -158,6 +158,24 @@ export function joinLines(lines: StreetLine[], minLength: number, radius: number
   return line;
 }
 
+/**
+ * The line closed: its end joined back to its start as joinLines joins the
+ * ends of two lines, as if merged with itself (the turn rounded off, or a
+ * straight line), its start repeated as its last point. Ends closer than
+ * minLength become one point: the end is put at the start.
+ */
+export function closeLine({ points, controls }: StreetLine, minLength: number, radius: number): StreetLine {
+  const n = points.length;
+  const [p, e] = points.slice(-2);
+  const [s, q] = points;
+  if (dist(e, s) < minLength) return { points: [...points.slice(0, -1), s], controls: controls.slice() };
+  const join = turn(e, [e[0] - p[0], e[1] - p[1]], s, [s[0] - q[0], s[1] - q[1]], minLength, radius);
+  return {
+    points: [...points, ...join.points, s],
+    controls: [...controls, ...join.controls.map((k) => n + k)],
+  };
+}
+
 /** Most a turn's arc turns per Bezier it is drawn with: near a circle (radians). */
 const ARC_PIECE = Math.PI / 4;
 
@@ -265,10 +283,14 @@ export function isStraight(s: Street): boolean {
   return !s.ring && s.points.length === 2;
 }
 
-/** Centre of the street's control points: the middle of a straight street. */
+/**
+ * Centre of the street's control points: the middle of a straight street.
+ * A closed line's last point, its first, counts once.
+ */
 export function streetCenter(s: Street): Point {
-  const [sx, sy] = s.points.reduce(([ax, ay], [x, y]) => [ax + x, ay + y], [0, 0]);
-  return [sx / s.points.length, sy / s.points.length];
+  const points = s.closed ? s.points.slice(0, -1) : s.points;
+  const [sx, sy] = points.reduce(([ax, ay], [x, y]) => [ax + x, ay + y], [0, 0]);
+  return [sx / points.length, sy / points.length];
 }
 
 /** Unit normals of the segments of a polyline: (-dy, dx) / length. */
@@ -688,20 +710,26 @@ function minWidthRatio(shape: AnyShape): number {
 /**
  * The points of a box shape drawn from corner a toward corner b: its box's
  * corners, the box widened toward b if the shape needs it (see
- * minWidthRatio), then its inner corners, if any (see BUILDING_SHAPES): each
- * a third of the box in from the sides it is nearest.
+ * minWidthRatio), then its inner corners, if any (see SHAPE_KINDS,
+ * BUILDING_SHAPES), placed so that each arm (see narrowestPart) is a third
+ * of the box's width or height across it, or `least` (map px) if more: an
+ * L-shape's legs, a T-shape's stem and bar, an H-shape's side wings and bar,
+ * a cross's upright and level arms.
  */
-export function shapeBox(shape: AnyShape, a: Point, [bx, by]: Point): Point[] {
+export function shapeBox(shape: AnyShape, a: Point, [bx, by]: Point, least: number): Point[] {
   const minWidth = minWidthRatio(shape) * Math.abs(by - a[1]);
   if (Math.abs(bx - a[0]) < minWidth) {
     bx = a[0] + (bx < a[0] ? -minWidth : minWidth);
   }
   const corners = boxFromDiagonal(a, [bx, by]);
   const frame = boxFrame(corners);
-  const [x, y] = [frame.hw / 3, frame.hh / 3];
-  const inner: Point[] = shape === "lshape" ? [[-x, y]]
-    : shape === "tshape" ? [[x, -y]]
-    : shape === "hshape" ? [[x, -y], [x, y]] : [];
+  const { hw, hh } = frame;
+  // The arms across the box's width and across its height.
+  const [aw, ah] = [Math.max(least, (2 * hw) / 3), Math.max(least, (2 * hh) / 3)];
+  const inner: Point[] = shape === "lshape" ? [[-hw + aw, hh - ah]]
+    : shape === "tshape" ? [[aw / 2, -hh + ah]]
+    : shape === "hshape" ? [[hw - aw, -ah / 2], [hw - aw, ah / 2]]
+    : shape === "cross" ? [[-aw / 2, -ah / 2], [aw / 2, ah / 2]] : [];
   return [...corners, ...inner.map(([lx, ly]) => boxPoint(frame, lx, ly))];
 }
 
@@ -709,7 +737,8 @@ export function shapeBox(shape: AnyShape, a: Point, [bx, by]: Point): Point[] {
  * The box is wide enough for the shape (see minWidthRatio), and its inner
  * corners, if any, are where the shape has them (see BUILDING_SHAPES): inside
  * the box, a T- or H-shape's off its middle line, an H-shape's first above
- * its second, which may be on the top or bottom side.
+ * its second, which may be on the top or bottom side; a cross's first above
+ * and left of its second.
  */
 export function shapeFits(shape: AnyShape, points: Point[]): boolean {
   if (shape === "polygon" || shape === "curved") return true;
@@ -719,6 +748,10 @@ export function shapeFits(shape: AnyShape, points: Point[]): boolean {
   const inner = points.slice(4).map((p) => boxLocal(frame, p));
   const eps = 1e-9;
   if (inner.some(([x]) => Math.abs(x) >= hw - eps)) return false;
+  if (shape === "cross") {
+    const [[left, top], [right, bottom]] = inner;
+    return left < right && top < bottom && inner.every(([, y]) => Math.abs(y) < hh - eps);
+  }
   if (shape === "lshape") return inner.every(([, y]) => Math.abs(y) < hh - eps);
   if (inner.some(([x]) => Math.abs(x) <= eps)) return false;
   if (shape === "tshape") return inner.every(([, y]) => Math.abs(y) < hh - eps);
@@ -727,6 +760,25 @@ export function shapeFits(shape: AnyShape, points: Point[]): boolean {
     return top >= -hh - eps && top < bottom && bottom <= hh + eps;
   }
   return true;
+}
+
+/**
+ * Width of the shape's narrowest part: the smaller side of its box, or
+ * the narrowest of its arms (see SHAPE_KINDS, BUILDING_SHAPES): an
+ * L-shape's two, a T-shape's bar and stem, an H-shape's side wings and bar,
+ * a cross's upright and level arms. A polygon's: its smallest width (see minWidth).
+ */
+export function narrowestPart(shape: AnyShape, points: Point[]): number {
+  if (shape === "polygon" || shape === "curved") return minWidth(points);
+  const frame = boxFrame(points);
+  const { hw, hh } = frame;
+  const inner = points.slice(4).map((p) => boxLocal(frame, p));
+  const parts = [2 * hw, 2 * hh];
+  if (shape === "lshape") parts.push(inner[0][0] + hw, hh - inner[0][1]);
+  if (shape === "tshape") parts.push(inner[0][1] + hh, 2 * Math.abs(inner[0][0]));
+  if (shape === "hshape") parts.push(hw - Math.abs(inner[0][0]), inner[1][1] - inner[0][1]);
+  if (shape === "cross") parts.push(inner[1][0] - inner[0][0], inner[1][1] - inner[0][1]);
+  return Math.min(...parts);
 }
 
 /**
@@ -823,6 +875,12 @@ export function shapeOutline(shape: AnyShape, points: Point[]): Point[] {
       [-hw, -hh], [-a, -hh], [-a, top], [a, top], [a, -hh], [hw, -hh],
       [hw, hh], [a, hh], [a, bottom], [-a, bottom], [-a, hh], [-hw, hh],
     ];
+  } else if (shape === "cross") {
+    const [[left, top], [right, bottom]] = inner;
+    local = [
+      [left, -hh], [right, -hh], [right, top], [hw, top], [hw, bottom], [right, bottom],
+      [right, hh], [left, hh], [left, bottom], [-hw, bottom], [-hw, top], [left, top],
+    ];
   } else if (shape === "ellipse") {
     local = Array.from({ length: 4 * QUARTER_SEGMENTS }, (_, k): Point => {
       const a = (k * Math.PI) / (2 * QUARTER_SEGMENTS);
@@ -847,12 +905,12 @@ export function shapeOutline(shape: AnyShape, points: Point[]): Point[] {
 /**
  * The outline of a square's lawn: its shape shrunk by `inset` on each side (a
  * box shape keeps its centre and direction, a polygon's sides move in
- * parallel, an octagon's too). Null if the shape is too small for it: a side
+ * parallel, an octagon's and a cross's too). Null if the shape is too small for it: a side
  * of the box no longer than 2 × inset, or a side of the polygon vanishing or
  * turning over.
  */
 export function lawnOutline(shape: BasinShape, points: Point[], inset: number): Point[] | null {
-  if (shape === "octagon") return lawnOutline("polygon", shapeOutline(shape, points), inset);
+  if (shape === "octagon" || shape === "cross") return lawnOutline("polygon", shapeOutline(shape, points), inset);
   if (isBoxShape(shape)) {
     const { c, u, hw, hh } = boxFrame(points);
     if (hw <= inset || hh <= inset) return null;

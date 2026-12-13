@@ -3,7 +3,7 @@ import { closeContextMenu } from "../src/contextMenu";
 import {
   CLASH_MESSAGES, Editor, ISLAND_QUAY_MESSAGE, LABEL_OVERLAP_MESSAGE, PASTE_OFFSET, SLOT_MESSAGES, SURFACE_MESSAGES,
 } from "../src/editor";
-import { findJunctions } from "../src/geometry";
+import { findJunctions, narrowestPart } from "../src/geometry";
 import { askLayers } from "../src/menus";
 import { fringeShores, shoreRuns } from "../src/shores";
 import {
@@ -401,6 +401,30 @@ describe("Merging", () => {
     // The new piece is #4: the quays are #2 and #3. The upper bank's quay runs right to left.
     expect(editor.map.fringes.map((f) => [f.from.water, f.to.water])).toEqual([[4, 1], [1, 1]]);
     expect(where()).toEqual(before);
+  });
+
+  it("closes a polyline, its seam moved as one point, not merged; opens it again", () => {
+    editor.tool = "polyline";
+    for (const [x, y] of [[0, 0], [0, 100], [100, 100], [100, 0]]) editor.curveClick(x, y);
+    editor.finishDrawing();
+    const s = editor.map.streets[0];
+    editor.close(s);
+    expect(s.closed).toBe(true);
+    expect(s.points).toEqual([[0, 0], [0, 100], [100, 100], [100, 0], [0, 0]]);
+    // Its handles: the points but the repeated start, and the centre of those.
+    expect(editor.controlPoints({ kind: "street", id: s.id })).toEqual([[0, 0], [0, 100], [100, 100], [100, 0], [50, 50]]);
+    editor.moveControlPoint({ kind: "street", id: s.id }, 0, [0, 0], [10, -10]);
+    expect(s.points[0]).toEqual([10, -10]);
+    expect(s.points.at(-1)).toEqual([10, -10]);
+    expect(parseMap(serializeMap(editor.map)).streets[0].closed).toBe(true);
+    // No ends to merge at.
+    vi.spyOn(editor, "tell").mockImplementation(() => {});
+    editor.streetClick(300, 0);
+    editor.streetClick(400, 0);
+    expect(editor.mergeRefusal([{ kind: "street", id: s.id }, { kind: "street", id: 2 }])).not.toBeNull();
+    editor.open(s);
+    expect(s.closed).toBeUndefined();
+    expect(s.points).toEqual([[10, -10], [0, 100], [100, 100], [100, 0]]);
   });
 });
 
@@ -1000,20 +1024,24 @@ describe("Park and district", () => {
     expect(editor.pending).toEqual([[100, 0]]);
   });
 
-  it("is selected by a click inside it where no other object lies; its label, to rename", () => {
+  it("is selected by a click on its label, renamed by the next; a press inside it starts a box", () => {
     editor.tool = "district";
     drawSquare();
     editor.finishDrawing();
     editor.tool = "select";
-    // Its click area lies right over the land, under all else.
-    const area = host.querySelector('g.district-areas polygon[data-district="1"]')!;
-    expect(host.querySelector("svg")!.children[1]).toBe(area.parentElement);
-    area.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    // Nothing clickable inside it but its label: a press there falls on the canvas.
+    expect(host.querySelector('[data-district="1"]:not(polygon.district):not(text.label)')).toBeNull();
+    const clickLabel = () => {
+      host.querySelector('text.label[data-district="1"]')!
+        .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    };
+    document.querySelectorAll("input.name-editor").forEach((el) => el.remove()); // left by others
+    clickLabel();
     expect(editor.selection).toEqual({ kind: "district", id: 1 });
     expect(host.querySelector("polygon.district")!.classList.contains("selected")).toBe(true);
-    host.querySelector('text.label[data-district="1"]')!
-      .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    expect(document.querySelector("input.name-editor")).toBeNull();
+    clickLabel();
     expect(editor.selection).toEqual({ kind: "label", of: "district", id: 1 });
     expect(document.querySelector("input.name-editor")).not.toBeNull();
   });
@@ -1573,6 +1601,53 @@ describe("Building and square", () => {
     // Resized, the inner corners keep their places in the box.
     expect(editor.moveControlPoint(ref, 2, [90, 90], [180, 90])).toBe(true);
     expect(editor.map.buildings[0].points.slice(4)).toEqual([[120, 30], [120, 90]]);
+  });
+
+  it("a building is not drawn or made narrower than 5 m", () => {
+    editor.map.style.metersPerPixel = 0.25; // 5 m: 20 px
+    const tell = vi.spyOn(editor, "tell").mockImplementation(() => {});
+    editor.tool = "building";
+    editor.boxClick(0, 0);
+    editor.boxClick(12, 60); // 3 m wide: the click is ignored, with a message
+    expect(editor.map.buildings).toEqual([]);
+    expect(editor.pending).toEqual([[0, 0]]);
+    expect(tell).toHaveBeenCalledOnce();
+    editor.boxClick(20, 60);
+    const b = editor.map.buildings[0];
+    expect(narrowestPart("rectangle", b.points)).toBeCloseTo(20);
+    // A corner drag stops at 5 m; growing is fine.
+    const ref = { kind: "building", id: b.id } as const;
+    expect(editor.moveControlPoint(ref, 2, [20, 60], [19, 60])).toBe(false);
+    expect(editor.moveControlPoint(ref, 2, [20, 60], [30, 60])).toBe(true);
+    // An L in a box 45 px square: its legs 20 px, not a third (15 px).
+    editor.shapeKind = "lshape";
+    editor.boxClick(100, 0);
+    editor.boxClick(145, 45);
+    expect(editor.map.buildings[1].points.slice(4)).toEqual([[120, 25]]);
+    editor.shapeKind = "rectangle";
+    // A cross's inner corner may not make an arm narrower than 5 m.
+    editor.shapeKind = "cross";
+    editor.boxClick(200, 0);
+    editor.boxClick(290, 90); // arms 30 px wide
+    const cross = { kind: "building", id: editor.map.buildings.at(-1)!.id } as const;
+    expect(editor.moveControlPoint(cross, 5, [260, 60], [245, 60])).toBe(false); // 15 px
+    expect(editor.moveControlPoint(cross, 5, [260, 60], [250, 60])).toBe(true); // 20 px
+  });
+
+  it("a square, basin and island can be a cross, with handles at its inner corners", () => {
+    for (const tool of ["square", "basin", "island"] as const) {
+      editor.tool = tool;
+      editor.shapeKind = "cross";
+      editor.boxClick(0, 0);
+      editor.boxClick(90, 90);
+    }
+    for (const obj of [editor.map.squares[0], editor.map.basins[0], editor.map.islands[0]]) {
+      expect(obj.shape).toBe("cross");
+      expect(obj.points.slice(4)).toEqual([[30, 30], [60, 60]]);
+    }
+    editor.tool = "select";
+    editor.select({ kind: "square", id: editor.map.squares[0].id });
+    expect(host.querySelectorAll("circle.handle")).toHaveLength(7);
   });
 
   it("a building gets a landmark icon from its context menu, its label moved below", () => {
@@ -2387,6 +2462,47 @@ describe("Pedestrian street", () => {
     expect(menuButtons().find((b) => b.classList.contains("checked"))?.textContent)
       .toBe("Pedestrian");
   });
+
+  it("is any street narrower than 3 m, its toggle frozen; no street is narrower than 1 m", () => {
+    const tell = vi.spyOn(editor, "tell").mockImplementation(() => {});
+    drawStreet();
+    const s = editor.map.streets[0];
+    expect(s.type).toBe("auto");
+    editor.setStreetWidth(s, 0.5); // metersPerPixel 1: map px are meters
+    expect(s.width).toBe(1);
+    expect(tell).toHaveBeenCalledOnce();
+    expect(s.type).toBe("pedestrian");
+    rightClick(host.querySelector("g.street polygon")!);
+    expect(menuButtons().find((b) => b.textContent === "Pedestrian")!.disabled).toBe(true);
+    closeContextMenu();
+    editor.setStreetWidth(s, 3); // wide enough again: still pedestrian, but free to change
+    expect(s.type).toBe("pedestrian");
+    rightClick(host.querySelector("g.street polygon")!);
+    expect(menuButtons().find((b) => b.textContent === "Pedestrian")!.disabled).toBe(false);
+    // Waterways take any width.
+    const w = editor.map.addWaterway([[0, 500], [200, 500]]);
+    editor.setStreetWidth(w, 0.5);
+    expect(w.width).toBe(0.5);
+    expect(tell).toHaveBeenCalledOnce();
+    // Drawn narrow: pedestrian from the start.
+    editor.map.style.streetWidth = 2;
+    editor.tool = "street";
+    editor.streetClick(0, 300);
+    editor.streetClick(200, 300);
+    expect(editor.map.streets.at(-1)!.type).toBe("pedestrian");
+  });
+
+  it("of a grid: each street too narrow, and none narrower than 1 m", () => {
+    editor.map.style.streetWidth = 2;
+    editor.tool = "grid";
+    for (const [x, y] of [[0, 0], [400, 0], [400, 400], [0, 400]]) editor.polygonClick(x, y);
+    editor.finishDrawing();
+    const g = editor.map.grids[0];
+    expect(g.pedestrian).toBe(true);
+    expect(g.streets.map((id) => editor.map.getStreet(id)!.type)).toContain("pedestrian");
+    editor.setGrid(g, { width: 0.2 });
+    expect(g.streets.every((id) => editor.map.getStreet(id)!.width === 1)).toBe(true);
+  });
 });
 
 describe("Water", () => {
@@ -2411,7 +2527,8 @@ describe("Water", () => {
       ["water", [], false, "Waterway #3", w], ["water", [], true, "Waterway #4", w],
     ]);
     rightClick(host.querySelector(`g.water [data-street="2"]`)!);
-    expect(menuButtons().map((b) => b.textContent)).toEqual(["Add label", "Hide label", "Set width…", "Delete waterway"]);
+    expect(menuButtons().map((b) => b.textContent))
+      .toEqual(["Add label", "Hide label", "Set width…", "Close", "Delete waterway"]);
   });
 
   it("offers a braided grid its numbers of streets and turns, widest width and winding", () => {
@@ -3251,6 +3368,22 @@ describe("Measurements", () => {
     expect(editor.measurement).toBeNull();
   });
 
+  it("polyline length: shown after each point, kept when finished", () => {
+    editor.map.style.metersPerPixel = 2;
+    editor.tool = "length";
+    editor.lengthClick(0, 0);
+    expect(editor.measurement).toBeNull();
+    editor.lengthClick(30, 40);
+    expect(caption()).toEqual(["100 m"]);
+    editor.lengthClick(30, 40); // a double-click's second click adds nothing
+    editor.lengthClick(30, 100);
+    expect(caption()).toEqual(["220 m"]);
+    editor.finishDrawing();
+    expect(editor.pending).toEqual([]);
+    expect(caption()).toEqual(["220 m"]);
+    expect(editor.map.streets).toEqual([]);
+  });
+
   it("area: a polygon, its area in m²", async () => {
     editor.tool = "area";
     square();
@@ -3285,6 +3418,22 @@ describe("City block", () => {
     editor.tool = "select";
   }
   const buildings = () => host.querySelectorAll('g.buildings path[data-block="1"]');
+
+  it("leaves out buildings narrower than 5 m, told once", () => {
+    const tell = vi.spyOn(editor, "tell").mockImplementation(() => {});
+    editor.map.style.metersPerPixel = 0.1; // 5 m: 50 px
+    drawBlock("perimeter"); // 8 buildings 25 deep
+    expect(tell).toHaveBeenCalledOnce();
+    expect(buildings()).toHaveLength(0);
+    editor.map.style.metersPerPixel = 1;
+    editor.setBlock(editor.map.blocks[0], { depth: 60 }); // all kept: no message
+    expect(buildings()).toHaveLength(8);
+    expect(tell).toHaveBeenCalledOnce();
+    // Separated, only those kept become buildings.
+    editor.map.style.metersPerPixel = 0.1;
+    editor.separateBlock(editor.map.blocks[0]);
+    expect(editor.map.buildings).toHaveLength(0);
+  });
 
   it("is drawn by its corners as buildings, and selected by any of them", () => {
     drawBlock("perimeter");

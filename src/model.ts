@@ -1,7 +1,7 @@
 /** Map data model. */
 
 import type { Point } from "./geometry";
-import { DEFAULT_STYLE, DISTRICT_COLORS, type MapStyle } from "./style";
+import { DEFAULT_STYLE, DISTRICT_COLORS, type MapStyle, toMeters, toPixels } from "./style";
 
 export const DEFAULT_MAP_WIDTH = 1200;
 export const DEFAULT_MAP_HEIGHT = 800;
@@ -15,6 +15,21 @@ export type StreetType = (typeof STREET_TYPES)[number];
 
 /** Width of a railway's band: its junctions with streets, and the gap a railway bridge cuts. */
 export const RAILWAY_WIDTH = 10;
+
+/** Narrowest a street or quay is, m: a width set narrower is raised to it. */
+export const MIN_STREET_METERS = 1;
+/** A street narrower than this, m, is pedestrian: its Pedestrian toggle is frozen on. */
+export const PEDESTRIAN_METERS = 3;
+
+/** The narrowest width of a street or quay, map px, on the map's scale (see MIN_STREET_METERS). */
+export function minStreetWidth(st: MapStyle): number {
+  return toPixels(MIN_STREET_METERS, st);
+}
+
+/** A street of this width (map px) is too narrow for traffic (see PEDESTRIAN_METERS). */
+export function mustBePedestrian(width: number, st: MapStyle): boolean {
+  return toMeters(width, st) < PEDESTRIAN_METERS;
+}
 
 export interface Street {
   id: number;
@@ -34,6 +49,11 @@ export interface Street {
   controls: number[];
   /** A ring street: a closed ellipse inscribed in the box of its points. */
   ring: boolean;
+  /**
+   * A closed line (Close in its menu, see geometry.closeLine): its last point
+   * is its first, moved with it as one point; it cannot be merged.
+   */
+  closed?: boolean;
   width: number;
   /**
    * Positions of the centres of its labels along the street, 0 = start, 1 =
@@ -122,9 +142,13 @@ export interface District extends Park {
  * before rotation; a D-shape, at least half as wide as high, has one cap, on
  * its right side. An octagon has its box's corners cut at 45°: as deep as
  * makes all its sides equal in a square box; in a longer box, its sides
- * along the longer box sides are longer, the others as in the square.
+ * along the longer box sides are longer, the others as in the square. A
+ * cross is its box with a notch cut out at each corner, kept by two inner
+ * corners after the box corners: those of the top left notch and of the
+ * bottom right one, before rotation (see innerCorners). Its upright arm
+ * lies between their x, its level arm between their y.
  */
-export const SHAPE_KINDS = ["rectangle", "ellipse", "capsule", "dshape", "octagon", "polygon"] as const;
+export const SHAPE_KINDS = ["rectangle", "ellipse", "capsule", "dshape", "octagon", "cross", "polygon"] as const;
 export type ShapeKind = (typeof SHAPE_KINDS)[number];
 
 /**
@@ -153,7 +177,7 @@ export type AnyShape = BasinShape | BuildingShape;
 
 export const SHAPE_NAMES: Record<AnyShape, string> = {
   rectangle: "Rectangle", ellipse: "Ellipse", capsule: "Capsule", dshape: "D-shape",
-  octagon: "Octagon", polygon: "Polygon", curved: "Curved polygon",
+  octagon: "Octagon", cross: "Cross", polygon: "Polygon", curved: "Curved polygon",
   lshape: "L-shape", tshape: "T-shape", hshape: "H-shape",
 };
 
@@ -162,9 +186,17 @@ export function isBoxShape(shape: AnyShape): boolean {
   return shape !== "polygon" && shape !== "curved";
 }
 
-/** How many inner corners a box shape keeps after its box corners (see BUILDING_SHAPES). */
+/** How many inner corners a box shape keeps after its box corners (see SHAPE_KINDS, BUILDING_SHAPES). */
 export function innerCorners(shape: AnyShape): number {
-  return shape === "hshape" ? 2 : shape === "lshape" || shape === "tshape" ? 1 : 0;
+  return shape === "hshape" || shape === "cross" ? 2 : shape === "lshape" || shape === "tshape" ? 1 : 0;
+}
+
+/** Narrowest a building's box, or an arm of its shape, is, m (see geometry.narrowestPart). */
+export const MIN_BUILDING_METERS = 5;
+
+/** The narrowest a building's box or arm is, map px, on the map's scale (see MIN_BUILDING_METERS). */
+export function minBuildingWidth(st: MapStyle): number {
+  return toPixels(MIN_BUILDING_METERS, st);
 }
 
 export interface Building extends Park {
@@ -894,7 +926,8 @@ export class CityMap {
 
   /**
    * A street through the points: at least 2; `controls` are the indexes of
-   * the inner ones that are curve controls (see Street).
+   * the inner ones that are curve controls (see Street). Pedestrian if too
+   * narrow for traffic (see mustBePedestrian).
    */
   addStreet(points: Point[], controls: number[] = [], width = this.style.streetWidth): Street {
     if (points.length < 2) throw new Error("A street needs at least 2 points");
@@ -906,7 +939,8 @@ export class CityMap {
     }
     const id = this.nextStreetId();
     const street: Street = {
-      id, name: `Street #${id}`, type: "auto", points, controls, ring: false, width,
+      id, name: `Street #${id}`, type: mustBePedestrian(width, this.style) ? "pedestrian" : "auto",
+      points, controls, ring: false, width,
       labels: [0.5], over: [],
     };
     this.streets.push(street);
@@ -1095,13 +1129,14 @@ export class CityMap {
   /**
    * A street grid, or waterway grid if `water`, of the type and polygon, of
    * the default numbers of streets (see GRID_COUNTS) as wide as a new
-   * street, with no streets yet: see Grid.
+   * street, with no streets yet: see Grid. Pedestrian if too narrow for traffic.
    */
   addGrid(type: GridType, points: Point[], water = false): Grid {
+    const width = this.style.streetWidth;
     const grid: Grid = {
       id: nextId(this.grids), type, points, dx: 0, dy: 0, angle: 0, counts: [...GRID_COUNTS[type]],
-      width: this.style.streetWidth, randomness: 0, winding: GRID_WINDING,
-      seed: Math.floor(Math.random() * 2 ** 32), pedestrian: false, water, streets: [],
+      width, randomness: 0, winding: GRID_WINDING, seed: Math.floor(Math.random() * 2 ** 32),
+      pedestrian: !water && mustBePedestrian(width, this.style), water, streets: [],
     };
     this.grids.push(grid);
     return grid;

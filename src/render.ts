@@ -66,7 +66,7 @@ import {
   hasLabel, type Island, type LabelMode, isIconless, isIsland, isSquare, type ScaleBar,
   isWater, type Landmark, type LandmarkKind, pairKey, type Park, type Road, roadKind, type Sea,
   type Shore, type ShoreEnd, type Square, type SquareType, type Station, type Street, type UpperOf,
-  upperStreet,
+  upperStreet, minBuildingWidth,
 } from "./model";
 import {
   AREA_FONT_SCALE, AREA_LABEL_COLOR, AREA_LETTER_SPACING, BORDER_COLOR, BORDER_FILL, BORDER_STROKE_WIDTH, TITLE_FRAME_WIDTH,
@@ -925,6 +925,7 @@ function streetGroup(doc: Document, s: Street): SVGGElement {
   };
   if (s.controls.length > 0) attrs["data-controls"] = s.controls.join(" ");
   if (s.ring) attrs["data-ring"] = "true";
+  if (s.closed) attrs["data-closed"] = "true";
   if (s.over.length > 0) attrs["data-over"] = s.over.join(" ");
   return svgEl(doc, "g", attrs);
 }
@@ -1021,7 +1022,7 @@ function renderBlock(doc: Document, b: Block, st: MapStyle): SVGElement[] {
       stroke: st.parkLabelColor, "stroke-width": PARK_STROKE_WIDTH, "stroke-linejoin": "round",
     })]
     : [];
-  return [main, ...plots, ...blockBuildings(b).map((bb) => svgEl(doc, "path", {
+  return [main, ...plots, ...blockBuildings(b, minBuildingWidth(st)).map((bb) => svgEl(doc, "path", {
     "data-block": id, d: ring(bb.outline) + (bb.hole ? ring(bb.hole) : ""), "fill-rule": "evenodd",
     fill: st.buildingFill, stroke: st.streetStroke,
     "stroke-width": STREET_STROKE_WIDTH, "stroke-linejoin": "round",

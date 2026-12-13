@@ -574,14 +574,16 @@ describe("SVG file format", () => {
     m.addBuilding("polygon", [[0, 300], [50, 300], [20, 350]]);
     m.addBuilding("lshape", [...BOX, [120, 130]]);
     m.addBuilding("hshape", [...BOX, [130, 110], [130, 150]]);
+    m.addBuilding("cross", [...BOX, [120, 110], [140, 150]]);
     const q = m.addSquare("capsule", [[300, 100], [400, 100], [400, 140], [300, 140]]);
     q.type = "pedestrian";
     q.over = [1];
+    m.addSquare("cross", [[300, 200], [400, 200], [400, 300], [300, 300], [330, 230], [370, 270]]);
 
     const loaded = parseMap(serializeMap(m));
     expect(loaded.buildings).toEqual(m.buildings);
     expect(loaded.squares).toEqual(m.squares);
-    expect(loaded.nextStreetId()).toBe(3);
+    expect(loaded.nextStreetId()).toBe(4);
   });
 
   it("rejects malformed buildings and squares", () => {

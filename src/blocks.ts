@@ -1,7 +1,7 @@
 /** City blocks: their outlines, and the buildings laid out in them (see Block). No DOM. */
 
 import {
-  convexIntersection, cross, dist, type Point, polygonCenter, rotatePoint, seededRandom, signedArea,
+  convexIntersection, cross, dist, minWidth, type Point, polygonCenter, rotatePoint, seededRandom, signedArea,
 } from "./geometry";
 import { type Block } from "./model";
 
@@ -323,13 +323,20 @@ function inConvex([x, y]: Point, poly: Point[]): boolean {
  * edge (see blockMoveAllowed).
  *
  * Suburban: a house on each plot (see suburbanLayout).
+ *
+ * Buildings narrower than `least` (map px) are left out, the others staying
+ * where they are: a perimeter or open building narrower along its front, or
+ * less deep; a building of a row, a sparse building or a house narrower in
+ * either direction (see geometry.minWidth).
  */
-export function blockBuildings(b: Block): BlockBuilding[] {
+export function blockBuildings(b: Block, least: number): BlockBuilding[] {
   const { w, h } = blockFrame(b);
   const { outline, mains } = blockShape(w, h, b.chamfered);
   const toMap = blockPoint(b);
   const r = b.randomness / 100;
-  const local = b.pattern === "sparse" ? sparseBuildings(b)
+  // A building along the outline, with its width: the lesser of its front and its depth.
+  const sized = (bb: BlockBuilding, front: number, depth: number) => ({ ...bb, width: Math.min(front, depth) });
+  const local: (BlockBuilding & { width?: number })[] = b.pattern === "sparse" ? sparseBuildings(b)
     : b.pattern === "suburban" ? suburbanLayout(b).houses : (() => {
     const band = perimeterBand(outline);
     const depth = (Math.min(w, h) / 2) * (b.depth / 100);
@@ -350,7 +357,10 @@ export function blockBuildings(b: Block): BlockBuilding[] {
         return band.outerOf(ring, s + (random() * r * gap) / 6 + offset, margin);
       }).filter((s, i, all) => i === 0 || s > all[i - 1] + 1e-9);
       const m = moved.length;
-      return moved.map((s, i) => band.slice(s, i + 1 < m ? moved[i + 1] : moved[0] + band.total, deep()));
+      return moved.map((s, i) => {
+        const [end, d] = [i + 1 < m ? moved[i + 1] : moved[0] + band.total, deep()];
+        return sized(band.slice(s, end, d), end - s, d);
+      });
     }
     // Open: slots, each building in the middle of its own.
     const even = b.cornerBuildings ? null : evenSpacing(ring, b);
@@ -396,10 +406,11 @@ export function blockBuildings(b: Block): BlockBuilding[] {
       const [a, z] = [band.outerOf(ring, from, 0), band.outerOf(ring, to, 0, true)];
       const end = z >= a ? z : z + band.total;
       // Along one side, no deeper than keeps it rectangular.
-      return band.slice(a, end, band.straightDepth(a, end, d));
+      const depth = band.straightDepth(a, end, d);
+      return sized(band.slice(a, end, depth), end - a, depth);
     });
   })();
-  return local.map((bb) => ({
+  return local.filter((bb) => (bb.width ?? minWidth(bb.outline)) >= least - 1e-9).map((bb) => ({
     outline: bb.outline.map(toMap),
     ...(bb.hole ? { hole: bb.hole.map(toMap) } : {}),
     pieces: bb.pieces.map((p) => p.map(toMap)),

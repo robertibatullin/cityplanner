@@ -7,7 +7,7 @@ import { canChooseSaveTarget, chooseSaveTarget, downloadFile, openFile, writeFil
 import {
   type AnyShape, BASIN_SHAPES, BLOCK_PATTERNS, BUILDING_SHAPES, CASTLE_SHAPES, CASTLE_TOWERS, type CastleTowers, CityMap,
   type FringeType, type GridType, ICONLESS_KINDS, type IconlessKind, isIconless, LANDMARK_KINDS, SHAPE_KINDS, SHAPE_NAMES,
-  type ScaleBar, type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
+  MIN_STREET_METERS, minStreetWidth, type ScaleBar, type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
 } from "./model";
 import { type MapStyle, PT_PER_PX, toMeters, toPixels, toPoints } from "./style";
 import { parseMap, serializeMap } from "./svgio";
@@ -25,7 +25,7 @@ const TOOL_KEYS: Record<string, Tool> = {
 };
 
 /** Measuring tools chosen by Alt and a key (KeyboardEvent.code), as in the Measure menu. */
-const MEASURE_KEYS: Record<string, Tool> = { KeyR: "distance", KeyA: "area", KeyP: "population" };
+const MEASURE_KEYS: Record<string, Tool> = { KeyR: "distance", KeyL: "length", KeyA: "area", KeyP: "population" };
 
 /** Directions of the arrow keys, which move the control point under the mouse (KeyboardEvent.key). */
 const ARROW_KEYS: Record<string, [number, number]> = {
@@ -284,6 +284,7 @@ export class App {
     if (name === "Measure") {
       return [
         { label: "Distance", shortcut: "Alt+R", ...tool("distance") },
+        { label: "Polyline length", shortcut: "Alt+L", ...tool("length") },
         { label: "Area", shortcut: "Alt+A", ...tool("area") },
         { label: "Population", shortcut: "Alt+P", ...tool("population") },
       ];
@@ -521,6 +522,9 @@ export class App {
         return drawing ? `Straight ${way}: click end` + cancel : `Straight ${way}: click start`;
       case "distance":
         return drawing ? "Distance: click end" + cancel : "Distance: click start" + (ed.measurement ? cancel : "");
+      case "length":
+        return drawing ? "Polyline length: click points" + finish
+          : "Polyline length: click start" + (ed.measurement ? cancel : "");
       case "area":
       case "population": {
         const what = tool === "area" ? "Area" : "Population";
@@ -708,12 +712,17 @@ export class App {
     ed.rotateSteps = values[5] === YES;
     ed.setCoordinateGrid(ed.coordinateGrid,
       values[4] === spacing ? ed.coordinateSpacing : toPixels(Number(values[4]), scaled));
+    const streetWidth = values[2] === width ? style.streetWidth : toPixels(Number(values[2]), scaled);
+    const least = minStreetWidth(scaled);
     ed.setStyle({
       ...scaled,
       fontSize: Number(values[1]) / PT_PER_PX,
-      streetWidth: values[2] === width ? style.streetWidth : toPixels(Number(values[2]), scaled),
+      streetWidth: Math.max(streetWidth, least),
       districtOpacity: Number(values[3]) / 100,
     });
+    if (streetWidth < least) {
+      await showMessage(`No street is narrower than ${MIN_STREET_METERS} m: the default width is raised to it.`);
+    }
   }
 
   // ---------- files ----------

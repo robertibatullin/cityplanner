@@ -212,7 +212,8 @@ body {
 
 /*
  * Districts lie over the map: clicks pass through their fills to what lies
- * under them, down to the editor's click areas of districts, right over the land.
+ * under them, or to the empty canvas, so a box can be dragged inside a
+ * district. A district is clicked by its label (or its border line).
  */
 .workspace polygon.district {
   pointer-events: stroke;
@@ -237,7 +238,6 @@ body {
 
 /* View > Hide/show: hidden on screen only, still saved. Icons are left out by the editor (Editor.icons). */
 .workspace.hide-districts g.districts,
-.workspace.hide-districts g.district-areas,
 .workspace.hide-districts text.label[data-district],
 .workspace.hide-border [data-border],
 .workspace.hide-title [data-title],

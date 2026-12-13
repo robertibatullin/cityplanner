@@ -5,7 +5,7 @@ import { type Editor } from "./editor";
 import { type Junction, lawnOutline, type Point, splitLine } from "./geometry";
 import {
   type Block, type Castle, type Fringe, type Grid, isWater, LANDMARK_KINDS, type LandmarkKind, type Layers,
-  MAX_BLOCK_COUNT, type ObjectRef, pairKey, possibleLayers, type Square, type Street, upperIn, type UpperOf,
+  MAX_BLOCK_COUNT, mustBePedestrian, type ObjectRef, pairKey, possibleLayers, type Square, type Street, upperIn, type UpperOf,
   validLayers, wayLevels, wayName,
 } from "./model";
 import { DISTRICT_COLORS, toMeters, toPixels } from "./style";
@@ -75,8 +75,14 @@ function objectItems(editor: Editor, ref: ObjectRef): MenuItem[] {
     : ref.kind === "island" ? editor.map.get("island", ref.id)!.type
       : ref.kind === "station" ? "railway network" : editor.isIconless(ref) ? "label" : ref.kind;
   const del: MenuItem = { label: `Delete ${what}`, action: () => editor.deleteSelected() };
-  const split: MenuItem[] = street && !street.ring && splitLine(street).length > 1
-    ? [{ label: "Split", action: () => editor.split(street) }] : [];
+  // A polyline or curve, not of a railway network, can be closed; a closed one opened.
+  const closable = street && !street.ring && street.points.length >= 3 && !editor.map.stationOf(street.id);
+  const split: MenuItem[] = [
+    ...(street && !street.ring && splitLine(street).length > 1
+      ? [{ label: "Split", action: () => editor.split(street) }] : []),
+    ...(closable ? [street.closed ? { label: "Open", action: () => editor.open(street) }
+      : { label: "Close", action: () => editor.close(street) }] : []),
+  ];
   if (street?.type === "railway") return [...split, del];
   const banded = fringe ?? (street && isWater(street) ? street : null);
   if (banded) {
@@ -84,10 +90,11 @@ function objectItems(editor: Editor, ref: ObjectRef): MenuItem[] {
   }
   const road = street ?? (ref.kind === "square" ? editor.map.get("square", ref.id)! : null);
   if (road) {
-    // One toggle: a street or square is open to traffic unless pedestrian.
+    // One toggle: a street or square is open to traffic unless pedestrian; frozen on a street too narrow.
     const pedestrian = road.type === "pedestrian";
     const types: MenuItem[] = [{
       label: "Pedestrian", checked: pedestrian,
+      disabled: street !== null && pedestrian && mustBePedestrian(street.width, editor.map.style),
       action: () => editor.setStreetType(road, pedestrian ? "auto" : "pedestrian"),
     }];
     if (street) {
@@ -159,6 +166,7 @@ function gridMenu(editor: Editor, g: Grid): MenuItem[] {
         : [blockSize, count("Dead end fraction", 1, 100)];
   const pedestrian: MenuItem[] = g.water ? [] : [{
     label: "Pedestrian", checked: g.pedestrian,
+    disabled: g.pedestrian && mustBePedestrian(g.width, editor.map.style), // frozen on streets too narrow
     action: () => editor.setGridPedestrian(g, !g.pedestrian),
   }];
   const width = `${braided ? "Max " : ""}${g.water ? "waterway" : "street"} width…`;
@@ -326,7 +334,8 @@ export async function askLayers(editor: Editor, j: Junction): Promise<void> {
 
 /**
  * Ask the width of a street, railway, waterway, fringe, or the streets of a
- * grid; or of several of them at once.
+ * grid; or of several of them at once. A street or quay narrower than a
+ * street may be is made that wide (see Editor.setStreetWidth).
  */
 export async function askStreetWidth(
   editor: Editor, street: { width: number } | { width: number }[],
