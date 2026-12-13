@@ -28,12 +28,72 @@
       dashed outlines. A click on the map, not on a label, makes the page under the mouse active (the smallest,
       if several overlap); a click outside every partial page, the whole-canvas page. PgUp and PgDown make the
       previous or next page active.</p>
+    <figure>
+      <img src="img/layout.png" alt="Layout: a page of the old town, the rest of the canvas dimmed" />
+      <figcaption>Layout: a page of the old town, with its own border, title and scale bar, scaled to its
+        width.</figcaption>
+    </figure>
     <p>Drag a corner of the active partial page to resize it, the opposite corner staying; with Ctrl, it keeps
       its proportions.</p>
     <p>Right-click a label: its own items only. Right-click elsewhere in the active page: the label items of what
       is there (Automatic, Always shown, Hidden; for a
       street, Add a label here and Remove this label), then the page's Border…, Title… and Scale bar…, to add or
       change them, Delete page (not the whole-canvas page) and Export page…. Right-click the border, title or scale bar itself to change or delete it.</p>
+
+    <h2>Labels</h2>
+    <p>Each page shows the map's labels its own way: moving a label or setting its mode on one page changes it there
+      only. The whole-canvas page's labels are the map's own, as Draw shows them and the file keeps them; a new page
+      starts with its labels as the whole-canvas page has them.</p>
+    <p>Drag a label to move it on the active page; a street's label stays on its street. Right-click a label, or an
+      object of the active page, for its label items. A label of the Text tool (an area name or a label) has none:
+      it is moved and changed in Draw.</p>
+    <h3>Automatic</h3>
+    <p>The label is shown where it has room: a label that would overlap a more important one is left out (district
+      names first, then water, parks, streets, squares, buildings and landmarks; wider and longer streets first),
+      as is a street's label longer than its street. For a street with several labels, this applies to all of
+      them.</p>
+    <h3>Always shown</h3>
+    <p>The label is always shown, and others give way to it.</p>
+    <h3>Hidden</h3>
+    <p>The label is not shown, on screen or in the file.</p>
+    <h3>Add a label here</h3>
+    <p>For streets, waterways, quays and beaches: another label of the name where the menu was opened, or, with no
+      room there, at the nearest place with room. A long street may so carry its name several times. Greyed out
+      while the label is hidden.</p>
+    <h3>Remove this label</h3>
+    <p>Of a street, waterway, quay or beach with several labels, right-clicked on one of them: removes that
+      one.</p>
+    <h2>Border, title and scale bar</h2>
+    <p>Each page has at most one border, one title and one scale bar of its own. They are not selected or dragged,
+      and have no handles: they are added and set in Layout, for the active page, by Map &gt; Border…, Title… and
+      Scale bar…, or by right-clicking an empty place of the page. Right-clicked themselves in Layout, they have their
+      own menus. In Draw they cannot be changed. View &gt; Hide/show hides each on screen; hidden, it is still
+      saved.</p>
+    <h3>Border</h3>
+    <p>A white band inside the page's edges, outlined in black on both sides. Its menu: <b>Border width…</b>, the
+      band's width in meters; <b>Delete border</b>.</p>
+    <h3>Title</h3>
+    <p>The page's name, at its edges inside the border. Its menu: <b>Title settings…</b>, <b>Delete title</b>. The
+      settings:</p>
+    <ul>
+      <li><b>Text</b>: the title; emptying it deletes the title.</li>
+      <li><b>Subtitle</b>: an optional second line, centred under it in a smaller font.</li>
+      <li><b>Vertical placement</b>: Top or Bottom; <b>Horizontal placement</b>: Left, Center or Right.</li>
+      <li><b>Frame</b>: a framed box around it.</li>
+      <li><b>Font size (m)</b>: in meters on the map, so it zooms with the map, unlike labels.</li>
+      <li><b>Font color</b>.</li>
+    </ul>
+    <h3>Scale bar</h3>
+    <p>A bar of black and white parts in a framed box, marked 0 and its length. Its menu: <b>Scale bar
+      settings…</b>, <b>Delete scale bar</b>. The settings:</p>
+    <ul>
+      <li><b>Length (m)</b>: kept in meters, so the bar is redrawn longer or shorter when the map's scale (Map &gt;
+        Map settings…) changes.</li>
+      <li><b>Vertical placement</b>: Top or Bottom; <b>Horizontal placement</b>: Left, Center or Right. It may not
+        take the title's place.</li>
+    </ul>
+    <p>A new page gets copies of the whole-canvas page's border, title and scale bar, the title's font size scaled to
+      the page's width and the scale bar's length to a whole number of 100 m.</p>
 
     <h2>The Pages menu</h2>
     <p>Enabled in Layout.</p>
@@ -47,6 +107,9 @@
     <p>Saves every page, the whole canvas included, as a map file of its own, into a folder you choose.</p>
 
     <h2>The page's right-click menu</h2>
+    <figure>
+      <img src="img/page-menu.png" alt="The page's right-click menu" />
+    </figure>
     <p>Right-click inside the active page; besides the label items and Border…, Title…, Scale bar…:</p>
     <h3>Delete page</h3>
     <p>Deletes the active partial page. The whole-canvas page cannot be deleted.</p>

@@ -8,85 +8,269 @@
   <body>
     <nav><a href="index.html">Contents</a></nav>
     <h1>Draw</h1>
+    <p>The drawing tools, in Draw mode only. Choose one, then click on the map; the status line says what the tool
+      expects next. Esc cancels what is being drawn; with nothing being drawn, it returns to the Select tool.</p>
+    <p>How the tools take points:</p>
+    <ul>
+      <li><b>Two clicks</b>: a straight line's ends, or the opposite corners of a box shape (rectangle, ellipse,
+        capsule, D-shape, octagon, cross, L-, T- and H-shape, ring, railway station, city block).</li>
+      <li><b>Points</b>: a polyline's or curve's points, a polygon's vertices. Enter or a double click finishes;
+        a polygon is also finished by clicking its first vertex again.</li>
+    </ul>
+    <p>Every object gets a name when drawn ("Street #1", "Park #2", …); double-click its label to rename it.
+      Sizes are in meters on the map's scale (Map &gt; Map settings…).</p>
 
-    <h2>The tool palette</h2>
-    <p class="stub">To be written: the buttons left of the map, one per tool of this menu; choosing a tool and its
-      kinds; hiding it (View &gt; Hide/show).</p>
+    <h2 id="palette">The tool palette</h2>
+    <figure>
+      <img src="img/palette.png" alt="The tool palette with the Building tool's kinds open" />
+      <figcaption>The tool palette, the Building tool's menu of kinds open.</figcaption>
+    </figure>
+    <p>The buttons left of the map: on top the mode switch, Draw and Layout; then Select; then a button per tool
+      of the Draw menu, in its order. Hover a button for its name and key. A click chooses the tool, of the kind
+      used last (a building's shape, a grid's type, …). A small arrow in a button's corner means it has kinds:
+      click the arrow, or the button of the active tool, for a menu of them. In Layout the drawing tools are
+      disabled. View &gt; Hide/show &gt; Tool palette hides it.</p>
+    <p>The keys G, Q, W, F, B, T and L open the menu of their tool's kinds at the mouse.</p>
 
-    <h2>Streets</h2>
-    <h3>Straight <span class="shortcut">S</span></h3>
-    <p class="stub">To be written.</p>
-    <h3>Polyline <span class="shortcut">P</span></h3>
-    <p class="stub">To be written.</p>
-    <h3>Curved <span class="shortcut">C</span></h3>
-    <p class="stub">To be written.</p>
-    <h3>Ring</h3>
-    <p class="stub">To be written.</p>
+    <h2 id="streets">Streets</h2>
+    <figure>
+      <img src="img/streets.png" alt="A straight, a polyline, a curved and a ring street" />
+      <figcaption>Straight, polyline, curved and ring streets.</figcaption>
+    </figure>
+    <h3>Street</h3>
+    <p>A street is drawn in the default street width (Map &gt; Map settings…), in one of four shapes:</p>
+    <ul>
+      <li><b>Straight</b> <span class="shortcut">S</span>: click its two ends.</li>
+      <li><b>Polyline</b> <span class="shortcut">P</span>: click its points; it runs straight from one to the next,
+        with sharp corners. Enter or a double click finishes.</li>
+      <li><b>Curved</b> <span class="shortcut">C</span>: click its points; the first and last are its ends, the
+        others pull it into smooth bends. Enter or a double click finishes.</li>
+      <li><b>Ring</b>: click two opposite corners of a box; the ring is the ellipse inside it.</li>
+    </ul>
+    <p>Properties (right-click the street): Width (m), at least 1 m; Pedestrian, drawn in the pedestrian color, and
+      always so if narrower than 3 m; Boulevard, a strip of park along its middle, only if at least 20 m wide.</p>
+    <p>Where a street overlaps another street, a railway, a square, water or a quay, they meet at a junction. Streets
+      cross each other on the level by default, and pass over water by a bridge. To change how they meet, right-click
+      the junction: Arrange layers lists the possible arrangements, top to bottom, such as one street over another by
+      a bridge, or under water in a tunnel.</p>
+    <p>Its menu also has Split, Close and Open for a polyline or curve: Split cuts it into its pieces, each straight
+      segment and each bend a street of its own; Close joins its end back to its start, making a loop (3 points or
+      more); Open takes the last segment away again.</p>
+
     <h3>Street grid <span class="shortcut">G</span></h3>
+    <p>Click the vertices of a polygon; Enter, a double click or a click on the first vertex finishes it. The grid's
+      streets are laid out in it, in the default street width, and laid out anew whenever the polygon is reshaped or
+      the grid's Properties change. A click on any of its streets selects the whole grid. Besides its vertices and
+      centre, a selected grid has an anchor handle: drag it to shift the streets within the polygon, right-drag it to
+      turn them. Separate (in its menu) makes its streets streets of their own, and the grid is gone. Its streets meet
+      other ways at junctions, as streets do: right-click a junction to arrange its layers.</p>
+    <figure>
+      <img src="img/grids.png" alt="Rectangular, radial, irregular and braided street grids" />
+      <figcaption>Rectangular, radial, irregular and braided grids.</figcaption>
+    </figure>
     <h4>Rectangular</h4>
-    <p class="stub">To be written.</p>
+    <p>Straight streets in two directions. Properties: the numbers of horizontal and vertical streets, the street
+      width (m), Pedestrian (always, if narrower than 3 m), and Randomness (how much the streets stray from even
+      spacing, 0 to 100).</p>
     <h4>Radial</h4>
-    <p class="stub">To be written.</p>
+    <p>Radii from the centre and rings around it. Properties: the numbers of radii and rings, the street width (m),
+      Pedestrian (always, if narrower than 3 m), and Randomness (how much the radii and rings stray from even
+      spacing, 0 to 100).</p>
     <h4>Irregular</h4>
-    <p class="stub">To be written.</p>
+    <p>Blocks split again and again, as in an old town, the side streets narrower than the main ones. Properties: the
+      block size (m), the dead end fraction (%), the street width (m), Pedestrian (always, if narrower than 3 m),
+      and Randomness (how much the cuts shift and turn, 0 to 100).</p>
     <h4>Braided</h4>
-    <p class="stub">To be written.</p>
+    <p>Curved streets winding across the polygon, splitting and joining round islands of land. Properties: the
+      numbers of streets and of turns, the widest street's width (m), Pedestrian (always, if narrower than 3 m), and
+      Winding (0 to 100).</p>
+
     <h3>Square <span class="shortcut">Q</span></h3>
-    <p class="stub">To be written. Shapes: Rectangle, Ellipse, Capsule, D-shape, Octagon, Cross, Polygon.</p>
+    <p>An open place that streets run into. Shapes: Rectangle, Ellipse, Capsule, D-shape, Octagon or Cross (click two
+      opposite corners of its box), or Polygon (click its vertices; Enter, a double click or a click on the first
+      vertex finishes). Squares may not overlap one another. Streets meeting a square join it; water passes under
+      it. Properties: Pedestrian, and Lawn, a lawn inside it, if it has room.</p>
+    <figure>
+      <img src="img/squares.png" alt="Squares of six shapes along a street" />
+      <figcaption>Squares along a street: rectangle, ellipse, capsule, D-shape, octagon, cross.</figcaption>
+    </figure>
 
-    <h2>Railways</h2>
+    <h2 id="railways">Railways</h2>
+    <figure>
+      <img src="img/railways.png" alt="A railway network and a single railway crossing a street" />
+      <figcaption>A railway network from both sides of its station, and a single railway passing over a
+        street.</figcaption>
+    </figure>
     <h3>Single railway <span class="shortcut">R</span></h3>
-    <p class="stub">To be written.</p>
+    <p>Click its points: the first and last are its ends, the others pull it into smooth bends. Enter or a double
+      click finishes. A railway has no name and no Properties. It never crosses another way on the level: it passes
+      over or under it, by default over; to change that, right-click the junction and choose in Arrange layers. Its
+      menu has Split, Close and Open: Split cuts it into its pieces, Close joins its end back to its start (3 points
+      or more), Open takes the last segment away again.</p>
     <h3>Railway network</h3>
-    <p class="stub">To be written.</p>
+    <p>Click two opposite corners of the station; then choose railways from one side of it or both, and how many per
+      side (up to 10). Each railway starts at the station; drag its other points to lay it out. A click on a railway
+      selects the whole network: drag its centre to move it all, right-drag it to turn it, drag a corner to resize the
+      station, the railways' ends following its sides. To extend a railway of the network, Ctrl+click it and single
+      railways of its width, then right-click one of them and choose Merge: they join into one railway of the network,
+      still starting at the station. The station may not overlap buildings or other stations; its railways pass over
+      or under other ways, never crossing them on the level. Its railways are deleted only with the network.</p>
 
-    <h2>Water</h2>
+    <h2 id="water">Water</h2>
+    <figure>
+      <img src="img/water.png" alt="A waterway with a quay and a bridge, a basin with an island, a beach and a thicket" />
+      <figcaption>A waterway with a quay, crossed by a street on a bridge; a basin with an island, a beach and a
+        thicket.</figcaption>
+    </figure>
     <h3>Waterway <span class="shortcut">W</span></h3>
-    <p class="stub">To be written. Shapes: Straight, Polyline, Curved, Ring.</p>
+    <p>A river or canal, in one of four shapes:</p>
+    <ul>
+      <li><b>Straight</b>: click its two ends.</li>
+      <li><b>Polyline</b>: click its points; it runs straight from one to the next, with sharp corners. Enter or a
+        double click finishes.</li>
+      <li><b>Curved</b>: click its points; the first and last are its ends, the others pull it into smooth bends.
+        Enter or a double click finishes.</li>
+      <li><b>Ring</b>: click two opposite corners of a box; the ring is the ellipse inside it.</li>
+    </ul>
+    <p>It may not lie all on water. Where it meets other water, their shorelines merge. Streets pass over it by
+      bridges; to make one a tunnel, right-click the junction and choose in Arrange layers. Properties: Width (m).
+      Its menu also has Split, Close and Open for a polyline or curve: Split cuts it into its pieces,
+      Close joins its end back to its start (3 points or more), Open takes the last segment away again.</p>
     <h3>Waterway grid</h3>
-    <p class="stub">To be written. Types: Rectangular, Radial, Irregular, Braided.</p>
+    <p>A grid of canals. Click the vertices of a polygon; Enter, a double click or a click on the first vertex
+      finishes it. Its waterways are laid out in it, and laid out anew whenever the polygon is reshaped or the grid's
+      Properties change; they have no names. A click on any of them selects the whole grid. Besides its vertices and
+      centre, a selected grid has an anchor handle: drag it to shift the waterways within the polygon, right-drag it to
+      turn them. Separate (in its menu) makes its waterways waterways of their own. Types and their Properties:</p>
+    <ul>
+      <li><b>Rectangular</b>: straight waterways in two directions. The numbers of horizontal and vertical
+        waterways, the waterway width (m), and Randomness (how much they stray from even spacing, 0 to 100).</li>
+      <li><b>Radial</b>: radii from the centre and rings around it. The numbers of radii and rings, the waterway
+        width (m), and Randomness (0 to 100).</li>
+      <li><b>Irregular</b>: the polygon split again and again. The block size (m), the dead end fraction (%), the
+        waterway width (m), and Randomness (how much the cuts shift and turn, 0 to 100).</li>
+      <li><b>Braided</b>: curved channels winding across the polygon, splitting and joining round islands. The
+        numbers of waterways and of turns, the widest waterway's width (m), and Winding (0 to 100).</li>
+    </ul>
     <h3>Basin/bay</h3>
-    <p class="stub">To be written. Shapes: Rectangle, Ellipse, Capsule, D-shape, Octagon, Cross, Polygon, Curved polygon.</p>
+    <p>A lake, pond or harbour. Shapes: Rectangle, Ellipse, Capsule, D-shape, Octagon or Cross (click two opposite
+      corners of its box), Polygon (click its vertices) or Curved polygon (click its vertices; the outline runs
+      smoothly through them). Enter, a double click or a click on the first vertex finishes a polygon. It may not lie
+      all on water. One partly over a waterway or the sea is named a bay. Where it meets other water, their
+      shorelines merge; streets pass over it by bridges. It has no Properties.</p>
     <h3>Seashore</h3>
-    <p class="stub">To be written.</p>
+    <figure>
+      <img src="img/seashore.png" alt="A seashore with a beach" />
+      <figcaption>A sea drawn on a land map, with a beach.</figcaption>
+    </figure>
+    <p>On a land map, the sea; on a sea map, land. Click on the canvas edge to start the shoreline, click its points,
+      and click on the canvas edge again to end it; then click on the side that is to be the sea (or land). New sea
+      may not lie all on water, nor new land all on land. The shoreline's ends stay on the canvas edges. Streets pass
+      over the sea by bridges. It has no Properties, and is never copied or put in a group.</p>
     <h3>Shoreline fringe <span class="shortcut">F</span></h3>
+    <p>A band along a shoreline: click one end on a shoreline, then the other end on the same shoreline. Around a
+      basin or island it runs clockwise from the first click to the second. It follows its shoreline when the water
+      is reshaped, and is never copied or put in a group. Two of one kind along the same shoreline can be merged:
+      Ctrl+click both, right-click one and choose Merge.</p>
     <h4>Quay</h4>
-    <p class="stub">To be written.</p>
+    <p>A paved embankment on the land side of the shoreline, with side lines. Streets, railways and squares meet it at
+      junctions, crossing it by default; right-click a junction to arrange its layers. On an island, only one more
+      than two default street widths wide. Properties: Width (m), at least 1 m; Boulevard, a strip of park along its
+      middle, only if at least 20 m wide.</p>
     <h4>Beach</h4>
-    <p class="stub">To be written.</p>
+    <p>Sand on the water side of the shoreline, narrowing to nothing at its ends; it meets nothing. Properties:
+      Width (m).</p>
     <h4>Thicket</h4>
-    <p class="stub">To be written.</p>
+    <p>Greenery on the land side of the shoreline, painted green, narrowing to nothing at its ends; it meets nothing
+      and has no name. Properties: Width (m).</p>
     <h3>Island/peninsula/hill</h3>
-    <p class="stub">To be written. Shapes: Rectangle, Ellipse, Capsule, D-shape, Octagon, Cross, Polygon, Curved polygon.</p>
+    <p>Land drawn over water. Shapes: Rectangle, Ellipse, Capsule, D-shape, Octagon or Cross (click two opposite
+      corners of its box), Polygon (click its vertices) or Curved polygon (click its vertices; the outline runs
+      smoothly through them). Enter, a double click or a click on the first vertex finishes a polygon. It is an island
+      if all of it lies on water, a peninsula if some of it lies on land, a hill (drawn with a shade) if all of it lies
+      on land; moved, it takes the type of where it lies. It covers the water drawn before it; water drawn after it
+      lies on it, as a lake or canal. Streets crossing water where an island covers it meet as on land. It has no
+      Properties.</p>
 
-    <h2>Buildings</h2>
+    <h2 id="buildings">Buildings</h2>
     <h3>Building <span class="shortcut">B</span></h3>
-    <p class="stub">To be written. Shapes: Rectangle, Ellipse, Capsule, D-shape, Octagon, Cross, Polygon, L-shape, T-shape, H-shape; and Castle.</p>
+    <p>Shapes: Rectangle, Ellipse, Capsule, D-shape, Octagon, Cross, L-shape, T-shape or H-shape (click two opposite
+      corners of its box), or Polygon (click its vertices; Enter, a double click or a click on the first vertex
+      finishes). Buildings may not overlap one another, nor railway stations or city blocks' buildings, and no part of
+      one is narrower than 5 m. An L-, T-, H-shape or cross has handles at its inner corners, setting the depth of its
+      notches. Properties: Landmark icon, an icon drawn on it (Church, Factory, Government, Monument, Museum, Science,
+      Theatre, or None); View &gt; Hide/show &gt; Icons hides the icons.</p>
+    <figure>
+      <img src="img/buildings.png" alt="Buildings of nine shapes" />
+      <figcaption>Rectangle, ellipse, capsule, D-shape, octagon, cross, L-, T- and H-shape.</figcaption>
+    </figure>
     <h4>Castle</h4>
-    <p class="stub">To be written. Shapes: Rectangle, Polygon; corners: Plain corners, Bastions, Round towers.</p>
+    <p>A walled castle, Rectangle (click two opposite corners) or Polygon (click its vertices), with Plain corners,
+      Bastions or Round towers. Castles may not overlap one another; a castle covers water, parks and districts under
+      it. Bastions become part of the castle's outline when drawn, reshaped vertex by vertex. Round towers stay round;
+      Properties (of a castle of round towers only): Tower protrusion, from 0 (touching both walls inside the corner)
+      to 100 (touching the corner from outside).</p>
+    <figure>
+      <img src="img/castles.png" alt="Castles with plain corners, bastions and round towers" />
+      <figcaption>Plain corners, bastions, round towers.</figcaption>
+    </figure>
     <h3>City block</h3>
+    <p>Click two opposite corners: the block is filled with buildings of its pattern, laid out anew whenever it
+      changes. It is selected and moved as one, and may not overlap other blocks, buildings or stations. Separate (in
+      its menu) makes its buildings buildings of their own, and a suburban block's plots parks. A selected block, but a
+      suburban one, has an anchor handle besides its corners and centre: right-drag it to shift perimeter and open
+      buildings along the outline, or turn sparse ones; left-drag it to shift sparse buildings.</p>
+    <figure>
+      <img src="img/blocks.png" alt="City blocks of the four patterns" />
+      <figcaption>Perimeter, open, sparse and suburban blocks.</figcaption>
+    </figure>
     <h4>Perimeter</h4>
-    <p class="stub">To be written.</p>
+    <p>Buildings all round the block's edge, around a courtyard. Properties: Chamfered (corners cut off), Randomness,
+      the number of buildings and their depth.</p>
     <h4>Open</h4>
-    <p class="stub">To be written.</p>
+    <p>Buildings round the edge with spaces between them. Properties: Chamfered (corners cut off), Corners (corner
+      buildings bending round the corners), Randomness, the number of buildings, their depth and spacing.</p>
     <h4>Sparse</h4>
-    <p class="stub">To be written.</p>
+    <p>Buildings in rows and columns, standing free. Properties: Chamfered (corners cut off), Randomness, the numbers
+      of rows and columns, and the spacing.</p>
     <h4>Suburban</h4>
-    <p class="stub">To be written.</p>
+    <p>Green plots in two rows, a house on each. Properties: Randomness, the number of houses, the spacing, and the
+      house offset (how far a house is set back in its plot).</p>
 
-    <h2>Areas</h2>
+    <h2 id="areas">Areas</h2>
+    <figure>
+      <img src="img/areas.png" alt="Two districts sharing a border, and a park" />
+      <figcaption>Two districts sharing a border, and a park.</figcaption>
+    </figure>
     <h3>District <span class="shortcut">D</span></h3>
-    <p class="stub">To be written.</p>
+    <p>A part of the city, its polygon filled with see-through color. Click its vertices; Enter, a double click or a
+      click on the first vertex finishes it. Districts tile the map by sharing borders: while one is drawn, the
+      vertices of others that border no district yet are marked; click near one to take it exactly. A new district's
+      other vertices may not lie in another district. A shared vertex is one: moving it moves it in every district. A
+      district is selected by clicking its label; clicks elsewhere pass through it. Properties: its color. The opacity
+      of all districts is set in Map &gt; Map settings…; View &gt; Hide/show &gt; Districts hides them all.</p>
     <h3>Park <span class="shortcut">K</span></h3>
-    <p class="stub">To be written.</p>
+    <p>A polygon of greenery. Click its vertices; Enter, a double click or a click on the first vertex finishes it.
+      Ctrl+drag a vertex to resize it, keeping its shape. It has no Properties.</p>
 
-    <h2>Text <span class="shortcut">T</span></h2>
+    <h2 id="text">Text <span class="shortcut">T</span></h2>
+    <figure>
+      <img src="img/landmarks.png" alt="The seven landmarks, an area name and a label" />
+      <figcaption>Landmarks; an area name (Old Town) and a label (Stone Bridge).</figcaption>
+    </figure>
     <h3>Area name</h3>
-    <p class="stub">To be written.</p>
+    <p>The name of a part of the city with no borders. Click where it goes, type it and press Enter. It is drawn in
+      widely spaced letters, a little smaller than district names, in the color of the district it lies in, black
+      outside districts. Drag it to move it; double-click it to change it; emptying its text deletes it.</p>
     <h3>Label</h3>
-    <p class="stub">To be written.</p>
+    <p>A name of what the map does not keep as an object, such as a bridge or a tunnel. Click where it goes, type it
+      and press Enter. It is drawn in the label font. Drag it to move it; double-click it to change it; emptying its
+      text deletes it.</p>
 
-    <h2>Landmark <span class="shortcut">L</span></h2>
-    <p class="stub">To be written. Kinds: Church, Factory, Government, Monument, Museum, Science, Theatre.</p>
+    <h2 id="landmark">Landmark <span class="shortcut">L</span></h2>
+    <p>An icon with a label: Church, Factory, Government, Monument, Museum, Science or Theatre. Click where it goes;
+      drag it to move it. It is named "Church #1" and so on; double-click the label to rename it. Emptying its name
+      leaves the icon without a label. View &gt; Hide/show &gt; Icons hides the landmarks, with their labels. It has no
+      Properties.</p>
   </body>
 </html>

@@ -8,26 +8,62 @@
   <body>
     <nav><a href="index.html">Contents</a></nav>
     <h1>Map</h1>
+    <p>Canvas size, Colors and Map settings are settings of the whole map, set in Draw; Border, Title and Scale bar
+      belong to the active page, set in Layout (see <a href="pages.html">Layout and pages</a>). All are saved
+      in the map's file.</p>
 
     <h2>Canvas size…</h2>
-    <p class="stub">To be written.</p>
+    <p>The canvas's width and height, in meters. Nothing drawn is moved or scaled: what lies beyond a smaller
+      canvas is still in the map, but off the canvas. A sea's shoreline ends stay on the canvas edges.</p>
 
     <h2>Colors…</h2>
-    <p class="stub">To be written.</p>
+    <figure>
+      <img src="img/colors.png" alt="The Colors dialog" />
+    </figure>
+    <p>The map's colors: of land, buildings, landmarks and parks; of labels; of streets, their sides, pedestrian
+      streets and railways; of water, shorelines, beaches.</p>
 
     <h2>Map settings…</h2>
-    <p class="stub">To be written. Scale, font size, default street width, district opacity.</p>
-
-    <p>Canvas size, Colors and Map settings are set in Draw; Border, Title and Scale bar in Layout, for the active
-      page (see <a href="pages.html">Layout and pages</a>).</p>
+    <figure>
+      <img src="img/map-settings.png" alt="The Map settings dialog" />
+    </figure>
+    <ul>
+      <li><b>Meters per pixel</b>: the map's scale. All sizes are shown and entered in meters on this scale.
+        Changing it changes no drawing, only the numbers shown, and the scale bar, which keeps its length in
+        meters.</li>
+      <li><b>Font size (pt)</b>: the size of labels. A street's label is made smaller to fit a narrow street.</li>
+      <li><b>Default street width (m)</b>: the width of new streets. No street is narrower than 1 m; a street
+        narrower than 3 m is pedestrian.</li>
+      <li><b>District opacity (%)</b>: how strongly all districts' colors show.</li>
+    </ul>
 
     <h2>Border…</h2>
-    <p class="stub">To be written.</p>
+    <p>A white band of the width given (m) inside the edges of the active page, outlined in black. Added if the
+      page has none. Right-click the border in Layout for its menu: Border width… (the same setting) and Delete
+      border. View &gt; Hide/show &gt; Border hides it on screen; it is still saved.</p>
 
     <h2>Title…</h2>
-    <p class="stub">To be written.</p>
+    <figure>
+      <img src="img/title.png" alt="The Title dialog" />
+    </figure>
+    <p>The active page's title, added if it has none. Its settings:</p>
+    <ul>
+      <li><b>Text</b>: the title; emptying it deletes the title.</li>
+      <li><b>Subtitle</b>: an optional second line, centred under it in a smaller font.</li>
+      <li><b>Vertical placement</b>: Top or Bottom; <b>Horizontal placement</b>: Left, Center or Right; at the
+        page's edges, inside the border.</li>
+      <li><b>Frame</b>: a framed box around it.</li>
+      <li><b>Font size (m)</b>: in meters on the map, so it zooms with the map, unlike labels.</li>
+      <li><b>Font color</b>.</li>
+    </ul>
+    <p>Right-click the title in Layout for its menu: Title settings… (the same settings) and Delete title. View &gt;
+      Hide/show &gt; Title hides it on screen; it is still saved.</p>
 
     <h2>Scale bar…</h2>
-    <p class="stub">To be written.</p>
+    <p>The active page's scale bar, added if it has none: its length (m), and its place, top or bottom and left,
+      center or right, at the edges inside the border. It may not take the title's place. It is drawn in black and
+      white parts in a framed box, and redrawn longer or shorter when the map's scale changes, keeping its length in
+      meters. Right-click it in Layout for its menu: Scale bar settings… (the same settings) and Delete scale bar.
+      View &gt; Hide/show &gt; Scale bar hides it on screen; it is still saved.</p>
   </body>
 </html>

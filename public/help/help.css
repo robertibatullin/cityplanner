@@ -37,7 +37,36 @@ h4 {
   color: #666;
 }
 
-.stub {
-  color: #999;
-  font-style: italic;
+figure {
+  margin: 1em 0;
+}
+
+figure img {
+  max-width: 100%;
+  border: 1px solid #ccc;
+}
+
+figcaption {
+  font-size: 0.9em;
+  color: #666;
+}
+
+kbd {
+  padding: 0 0.3em;
+  border: 1px solid #ccc;
+  border-radius: 3px;
+  background: #f6f6f6;
+  font-family: inherit;
+  font-size: 0.9em;
+}
+
+table {
+  border-collapse: collapse;
+}
+
+td,
+th {
+  padding: 0.2em 1em 0.2em 0;
+  text-align: left;
+  vertical-align: top;
 }

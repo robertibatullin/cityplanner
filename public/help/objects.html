@@ -8,46 +8,112 @@
   <body>
     <nav><a href="index.html">Contents</a></nav>
     <h1>Editing map objects</h1>
+    <p>Objects are edited in Draw, with the Select tool (V). In Layout only labels, the border, title and scale bar
+      are changed: see <a href="pages.html">Layout and pages</a>.</p>
 
     <h2>Selecting</h2>
-    <p class="stub">To be written: click, Ctrl+click, groups, Select all.</p>
+    <p>Click an object, or its label, to select it. A click on a street of a grid selects the grid, on a railway of
+      a railway network its network, on a city block's building its block. A district is selected by clicking its
+      label only: clicks elsewhere pass through it. Esc, or a click on empty canvas, clears the selection.</p>
+    <p>Drag a box over empty canvas to select all objects wholly inside it as a <b>group</b>; Ctrl+A selects all
+      objects. Drag any of a group's objects to move them all; Ctrl+C copies the group, Delete deletes it. A group
+      has no menu. Seas and shoreline fringes are never in a group.</p>
+    <p>Ctrl+click picks streets, railways, waterways or fringes, to merge them (see <a href="#merging">Merging</a>).</p>
+
     <h2>Moving, reshaping and rotating</h2>
-    <p class="stub">To be written.</p>
+    <figure>
+      <img src="img/selected.png" alt="A selected curved street with its handles" />
+      <figcaption>A selected curved street: its points and, filled, its centre.</figcaption>
+    </figure>
+    <p>A selected object shows its <b>handles</b>, its control points. Drag a handle to move that point; drag the
+      filled centre handle to move the whole object. A landmark has no handles: drag it.</p>
+    <ul>
+      <li>A shape drawn by its box (rectangle, ellipse, …): drag a corner to resize the box, the opposite corner
+        fixed; with Ctrl, it stays square.</li>
+      <li>A polygon (a park, district, polygon shape): Ctrl+drag any vertex to resize it around its centre,
+        keeping its shape.</li>
+      <li>A line: Ctrl+drag an end or the centre to move it along the line.</li>
+      <li><b>Rotating</b>: right-drag a handle to turn the object around its centre. With Rotate in 15° steps
+        (Edit &gt; Preferences…), it turns in steps.</li>
+      <li>The <b>arrow keys</b> move the handle under the mouse by one cell of the coordinate grid, or by 1 pixel
+        when it is hidden.</li>
+    </ul>
+    <p>Squares, buildings, castles, railway stations and city blocks may not overlap others of their kind; a building,
+      station or block's building neither another of these. A drag may pass over others, but if it ends with
+      objects overlapping, everything goes back to where the drag began, with a message. Likewise water moved onto
+      water it may not lie on goes back. An island moved takes the type of where it lies (island, peninsula or
+      hill); a basin moved partly onto a waterway or the sea becomes a bay, renamed so while its name is the one
+      it got when drawn.</p>
+
     <h2>Renaming</h2>
-    <p class="stub">To be written: double-click a label, or Rename… in the object's menu.</p>
+    <p>Double-click a label to rename its object: type the name and press Enter; Esc keeps the old one. An object
+      with no label on screen is renamed by Rename… in its menu. Grids, city blocks, railways and thickets have no
+      names.</p>
+
+    <h2 id="merging">Merging</h2>
+    <p>Ctrl+click two or more streets, railways, waterways, or quays, beaches or thickets of one shoreline, all of one
+      kind and width; Ctrl+click a picked one again to take it out. Right-click one of them for:</p>
+    <ul>
+      <li><b>Set width…</b>: one width for all of them.</li>
+      <li><b>Merge</b>: they become one, joined end to end in the order picked, ends that nearly meet joined by
+        shifting a line, never turning it. A menu then offers the names of the parts for it, or another. The merged
+        way passes over all that its parts passed over. Rings and closed lines cannot be merged.</li>
+    </ul>
 
     <h2>The object's menu</h2>
-    <h3>Properties…</h3>
-    <p class="stub">To be written.</p>
+    <figure>
+      <img src="img/object-menu.png" alt="A street's menu" />
+    </figure>
+    <p>Right-click an object for its menu. In Draw, of the items below, those that apply to it:</p>
+    <h3 id="properties">Properties…</h3>
+    <figure>
+      <img src="img/properties.png" alt="A street's Properties form" />
+    </figure>
+    <p>All the object's values in one form, set as one undo step. A form refuses values that do not go together,
+      showing why. Objects with no value but their name (parks, basins, islands, stations, landmarks, castles of no
+      round towers) have no Properties, nor do railways.</p>
+    <table>
+      <tr><td>Street</td><td>Width (m); Pedestrian (always, if narrower than 3 m); Boulevard (only if 20 m wide
+        or more: a strip of park along its middle)</td></tr>
+      <tr><td>Waterway, beach, thicket</td><td>Width (m)</td></tr>
+      <tr><td>Quay</td><td>Width (m); Boulevard</td></tr>
+      <tr><td>Square</td><td>Pedestrian; Lawn</td></tr>
+      <tr><td>Building</td><td>Landmark icon</td></tr>
+      <tr><td>Castle of round towers</td><td>Tower protrusion</td></tr>
+      <tr><td>District</td><td>Color</td></tr>
+      <tr><td>Street or waterway grid</td><td>Rectangular: the numbers of horizontal and vertical streets;
+        radial: the numbers of radii and rings; irregular: the block size (m) and the dead end fraction (%);
+        braided: the numbers of streets and of turns. Then the street width (m; braided: the widest street's),
+        Pedestrian (street grids only; always, if narrower than 3 m), and Randomness, 0 to 100 (braided:
+        Winding)</td></tr>
+      <tr><td>City block</td><td>Randomness; Chamfered (corners cut off; not suburban). Perimeter: the number of
+        buildings and their depth. Open: the number of buildings, their depth and spacing, Corners (corner buildings
+        bending round the corners). Sparse: the numbers of rows and columns, the spacing. Suburban: the number of
+        houses, the spacing, the house offset</td></tr>
+    </table>
     <h3>Rename…</h3>
-    <p class="stub">To be written.</p>
-    <h3>Label</h3>
-    <p>In Layout only, for the active page: the object's menu has these items, not in a submenu, and none of the
-      others. In Layout, a label is moved by dragging it.</p>
-    <h4>Automatic</h4>
-    <p class="stub">To be written.</p>
-    <h4>Always shown</h4>
-    <p class="stub">To be written.</p>
-    <h4>Hidden</h4>
-    <p class="stub">To be written.</p>
-    <h4>Add a label here</h4>
-    <p class="stub">To be written.</p>
-    <h4>Remove this label</h4>
-    <p class="stub">To be written.</p>
+    <p>Opens the name editor over the object's label, or where the menu was if it has none on screen.</p>
     <h3>Split</h3>
-    <p class="stub">To be written.</p>
+    <p>For a polyline or curved street, railway or waterway: cuts it into its pieces, each straight segment and
+      each bend a way of its own.</p>
     <h3>Close and Open</h3>
-    <p class="stub">To be written.</p>
+    <p>Close joins the end of a polyline or curve of 3 points or more back to its start, making a loop; Open takes
+      its last segment away again. A railway of a network cannot be closed.</p>
     <h3>Separate</h3>
-    <p class="stub">To be written.</p>
+    <p>For a grid: its streets become streets of their own, and the grid is gone. For a city block: its buildings
+      become buildings of their own (a suburban block's plots, parks).</p>
     <h3>Delete</h3>
-    <p class="stub">To be written.</p>
+    <p>Deletes the object, as the Delete key does. A railway of a network is deleted only with its network.</p>
 
-    <h2>The junction's menu</h2>
+    <h2 id="junction">The junction's menu</h2>
+    <figure>
+      <img src="img/junction-menu.png" alt="The Arrange layers menu of a junction" />
+    </figure>
+    <p>Where streets, railways and water overlap, right-click the junction.</p>
     <h3>Arrange layers</h3>
-    <p class="stub">To be written.</p>
-
-    <h2>Border, title and scale bar</h2>
-    <p>In Layout, right-click them for their settings or to delete them, on the active page.</p>
+    <p>How its ways meet, top to bottom: all crossing at the same level, or one over another, by a bridge or a
+      tunnel. Arrangements that are not possible are greyed out: water and railways never cross other ways on the
+      level, water stays below squares, and two ways meet the same way everywhere they meet. A junction of many
+      ways opens a dialog instead, a level number per way (1 on top, ways of the same number crossing).</p>
   </body>
 </html>

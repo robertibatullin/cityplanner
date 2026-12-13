@@ -7,26 +7,48 @@
   </head>
   <body>
     <h1>CityPlanner Help</h1>
-    <p class="stub">Introduction: to be written.</p>
+    <p>CityPlanner is an editor for drawing city maps from scratch: streets and their junctions, squares, railways,
+      rivers, lakes and the sea, bridges and tunnels, buildings, castles, city blocks, parks, districts and
+      landmarks. What you see is what you get: the map is drawn as you work, and saved as an SVG file that any
+      browser or vector graphics program opens.</p>
+    <figure>
+      <img src="img/town.png" alt="The editor with a small town map" />
+      <figcaption>The editor: the menu bar on top, the tool palette on the left, the map, and the status line
+        at the bottom.</figcaption>
+    </figure>
 
     <h2>Getting started</h2>
-    <p class="stub">To be written.</p>
+    <ol>
+      <li><b>Start a map.</b> File &gt; New… asks whether the map's background is land or sea. The canvas is
+        1200 × 800 m; change it in Map &gt; Canvas size….</li>
+      <li><b>Draw.</b> Choose a tool in the Draw menu, in the tool palette or by its key (S for a straight
+        street, P for a polyline, C for a curve, …), then click on the map. The status line always says what the
+        tool expects next. Lines and polygons are finished by Enter or a double click; Esc cancels.</li>
+      <li><b>Edit.</b> With the Select tool (V), click an object to select it and drag its handles to reshape it;
+        right-click it for its menu: Properties…, Rename…, Delete and more. See
+        <a href="objects.html">Editing map objects</a>.</li>
+      <li><b>Lay out.</b> Press M to switch to Layout, where you add a border, a title and a scale bar, move
+        labels, and make pages of parts of the map. See <a href="pages.html">Layout and pages</a>.</li>
+      <li><b>Save.</b> Ctrl+S saves the map as an SVG file. Open it again with Ctrl+O to go on editing.</li>
+    </ol>
+    <p>Sizes are entered in meters; the map's scale (meters per pixel) is set in Map &gt; Map settings….
+      Objects get names such as "Street #3" when drawn: double-click a label to rename its object.</p>
 
     <h2>Menus</h2>
     <ul>
-      <li><a href="file.html">File</a></li>
-      <li><a href="edit.html">Edit</a></li>
-      <li><a href="view.html">View</a></li>
-      <li><a href="draw.html">Draw</a></li>
-      <li><a href="map.html">Map</a></li>
-      <li><a href="pages.html">Pages</a></li>
-      <li><a href="measure.html">Measure</a></li>
+      <li><a href="file.html">File</a>: new, open, save</li>
+      <li><a href="edit.html">Edit</a>: select, undo, copy and paste, preferences</li>
+      <li><a href="view.html">View</a>: modes, zoom, hiding and showing parts of the map</li>
+      <li><a href="draw.html">Draw</a>: all drawing tools</li>
+      <li><a href="map.html">Map</a>: canvas size, colors, map settings, border, title, scale bar</li>
+      <li><a href="pages.html">Pages</a>: atlas pages</li>
+      <li><a href="measure.html">Measure</a>: distance, length, area, population</li>
       <li><a href="help.html">Help</a></li>
     </ul>
 
     <h2>Editing map objects</h2>
     <ul>
-      <li><a href="objects.html">Selecting, renaming and the right-click menus</a></li>
+      <li><a href="objects.html">Selecting, moving, renaming, merging and the right-click menus</a></li>
     </ul>
 
     <h2>Atlas pages</h2>
@@ -35,12 +57,42 @@
     </ul>
 
     <h2>Keyboard shortcuts</h2>
-    <p>M switches between Draw and Layout; in Layout, PgUp and PgDown make the previous or next page active, and
-      Alt+S makes a page of the box dragged.</p>
-    <p>V chooses Select; Esc cancels what is being done, or with nothing to cancel, returns to Select.
-      S, P, C: straight, polyline, curved street · R single railway · D district · K park.
-      G street grid, Q square, W waterway, F shoreline fringe, B building or castle, T text, L landmark: a menu
-      of their kinds at the mouse.</p>
-    <p class="stub">The other shortcuts (File, Edit, Measure, View): to be written.</p>
+    <table>
+      <tr><th colspan="2">Files</th></tr>
+      <tr><td><kbd>Alt+N</kbd></td><td>New map</td></tr>
+      <tr><td><kbd>Ctrl+O</kbd></td><td>Open</td></tr>
+      <tr><td><kbd>Ctrl+S</kbd></td><td>Save</td></tr>
+      <tr><td><kbd>Ctrl+Shift+S</kbd></td><td>Save as</td></tr>
+      <tr><th colspan="2">Editing</th></tr>
+      <tr><td><kbd>V</kbd></td><td>Select tool</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>Cancel the drawing, the selection or the measurement; with nothing to cancel,
+        back to Select</td></tr>
+      <tr><td><kbd>Enter</kbd></td><td>Finish the line or polygon being drawn</td></tr>
+      <tr><td><kbd>Delete</kbd></td><td>Delete the selection</td></tr>
+      <tr><td><kbd>Ctrl+A</kbd></td><td>Select all</td></tr>
+      <tr><td><kbd>Ctrl+Z</kbd></td><td>Undo</td></tr>
+      <tr><td><kbd>Ctrl+Y</kbd>, <kbd>Ctrl+Shift+Z</kbd></td><td>Redo</td></tr>
+      <tr><td><kbd>Ctrl+C</kbd>, <kbd>Ctrl+V</kbd></td><td>Copy, paste</td></tr>
+      <tr><td>Arrow keys</td><td>Move the handle under the mouse by one step</td></tr>
+      <tr><th colspan="2">Drawing tools</th></tr>
+      <tr><td><kbd>S</kbd>, <kbd>P</kbd>, <kbd>C</kbd></td><td>Straight, polyline, curved street</td></tr>
+      <tr><td><kbd>R</kbd></td><td>Single railway</td></tr>
+      <tr><td><kbd>D</kbd>, <kbd>K</kbd></td><td>District, park</td></tr>
+      <tr><td><kbd>G</kbd>, <kbd>Q</kbd>, <kbd>W</kbd>, <kbd>F</kbd>, <kbd>B</kbd>, <kbd>T</kbd>, <kbd>L</kbd></td>
+        <td>A menu at the mouse of the kinds of street grid, square, waterway, shoreline fringe, building (and
+        castle), text, landmark</td></tr>
+      <tr><td><kbd>Alt</kbd> held</td><td>No snapping to the coordinate grid</td></tr>
+      <tr><th colspan="2">View</th></tr>
+      <tr><td><kbd>M</kbd></td><td>Switch between Draw and Layout</td></tr>
+      <tr><td><kbd>+</kbd>, <kbd>-</kbd>, mouse wheel</td><td>Zoom in, out</td></tr>
+      <tr><td><kbd>Space</kbd> held + drag, middle button drag</td><td>Pan</td></tr>
+      <tr><td><kbd>PgUp</kbd>, <kbd>PgDown</kbd></td><td>Previous, next page (in Layout)</td></tr>
+      <tr><td><kbd>Alt+S</kbd></td><td>New page from the selection box (in Layout)</td></tr>
+      <tr><th colspan="2">Measure</th></tr>
+      <tr><td><kbd>Alt+R</kbd>, <kbd>Alt+L</kbd>, <kbd>Alt+A</kbd>, <kbd>Alt+P</kbd></td>
+        <td>Distance, polyline length, area, population</td></tr>
+      <tr><th colspan="2">Help</th></tr>
+      <tr><td><kbd>F1</kbd></td><td>This help</td></tr>
+    </table>
   </body>
 </html>

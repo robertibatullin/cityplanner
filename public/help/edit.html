@@ -10,27 +10,43 @@
     <h1>Edit</h1>
 
     <h2>Select <span class="shortcut">V</span></h2>
-    <p class="stub">To be written. Esc, with no drawing, selection or measurement to cancel, also returns to Select.
-      A click selects; a double click on a label renames its object. Right-click: the object's menu,
-      Properties… (all its values in one form), Rename…, Delete; in Layout, the label items (Automatic, Always shown,
-      Hidden; Add a label here, Remove this label) and the page's Border…, Title…, Scale bar…. Messages show in the status line for a few seconds.</p>
+    <p>The tool for selecting, moving, reshaping and renaming what is drawn. Esc, with no drawing, selection or
+      measurement to cancel, also returns to it. With it, click an object or its label to select it; drag its
+      handles to reshape it, its filled centre handle to move it, right-drag a handle to turn it; right-click it for
+      its menu; double-click a label to rename its object; drag a box over empty canvas to select a group;
+      Ctrl+click streets, railways or waterways to merge them. All this in detail: <a href="objects.html">Editing
+      map objects</a>.</p>
 
     <h2>Select all <span class="shortcut">Ctrl+A</span></h2>
-    <p class="stub">To be written.</p>
+    <p>Selects all objects of the map as a group, to be moved, copied or deleted together. Seas and shoreline
+      fringes are never in a group: fringes follow their water. In Draw only.</p>
 
     <h2>Undo <span class="shortcut">Ctrl+Z</span></h2>
-    <p class="stub">To be written.</p>
+    <p>Takes back the last change. A drag is one step, as are all the values of a Properties form; a held arrow
+      key's moves are one step too.</p>
 
     <h2>Redo <span class="shortcut">Ctrl+Y</span></h2>
-    <p class="stub">To be written.</p>
+    <p>Makes again the change last undone. Ctrl+Shift+Z does the same.</p>
 
     <h2>Copy <span class="shortcut">Ctrl+C</span></h2>
-    <p class="stub">To be written.</p>
+    <p>Remembers the selected object or group. A sea, bound to the canvas edge, and a shoreline fringe, bound to its
+      shoreline, are not copied. In Draw, with the Select tool.</p>
 
     <h2>Paste <span class="shortcut">Ctrl+V</span></h2>
-    <p class="stub">To be written.</p>
+    <p>Adds copies of what was copied, a little right and down of it, and selects them; each next paste goes as
+      much further. Buildings, castles, squares, railway stations and city blocks may not overlap others of their kind:
+      their copies go, all together, to the nearest place where none does. A railway station is copied with its
+      railways. Copied water landing all on water, or copied land (on a sea map) all on land, is refused,
+      with a message.</p>
 
     <h2>Preferences…</h2>
-    <p class="stub">To be written. Coordinate grid spacing, rotation in 15° steps.</p>
+    <p>Settings of the editor, not of the map, so not saved in it:</p>
+    <ul>
+      <li><b>Coordinate grid spacing (m)</b>: the spacing of the coordinate grid (View &gt; Hide/show &gt;
+        Coordinate grid), and the step of the arrow keys while it is shown.</li>
+      <li><b>Rotate in 15° steps</b>: right-dragging a handle turns straight streets, rectangular and braided
+        grids, and shapes drawn by their box to compass directions in whole 15° steps from upright; other objects
+        turn by whole 15° steps.</li>
+    </ul>
   </body>
 </html>

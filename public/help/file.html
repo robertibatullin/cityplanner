@@ -8,20 +8,34 @@
   <body>
     <nav><a href="index.html">Contents</a></nav>
     <h1>File</h1>
+    <p>A map is saved as an SVG file: a picture any browser or vector graphics program shows, which CityPlanner
+      opens again for editing. New and Open first offer to save unsaved changes; the window title marks them
+      with *.</p>
 
     <h2>New… <span class="shortcut">Alt+N</span></h2>
-    <p class="stub">To be written.</p>
-
+    <p>Starts a new map, 1200 × 800 m. It asks for the map's background:</p>
+    <figure>
+      <img src="img/new-map.png" alt="The New map dialog" />
+    </figure>
+    <ul>
+      <li><b>Land</b>: the canvas is land; water is drawn on it (waterways, basins, the Seashore tool's sea).</li>
+      <li><b>Sea</b>: the canvas is open sea; land is drawn on it (islands, the Seashore tool's land).</li>
+    </ul>
+    <p>The background cannot be changed later.</p>
     <p>A part of the map is made a map of its own as a page: see <a href="pages.html">Layout and pages</a>
       (Pages &gt; New page from selection; Export page… in the page's right-click menu).</p>
 
     <h2>Open… <span class="shortcut">Ctrl+O</span></h2>
-    <p class="stub">To be written.</p>
+    <p>Opens a map saved by CityPlanner, of this version or an older one. The map is shown at 100 %. Only what
+      CityPlanner itself wrote is read: an SVG file made otherwise opens as an empty map of its size.</p>
 
     <h2>Save <span class="shortcut">Ctrl+S</span></h2>
-    <p class="stub">To be written.</p>
+    <p>Saves the map into the file it was opened from or last saved to; a new map is saved as by Save As….</p>
 
     <h2>Save As… <span class="shortcut">Ctrl+Shift+S</span></h2>
-    <p class="stub">To be written.</p>
+    <p>Saves the map into a file you choose. In Chrome and Edge, a file dialog asks where, and Save then writes
+      back to that file. Other browsers download the file instead (named map.svg, or as the opened file).</p>
+    <p>The file holds the whole map: all its pages, and all labels that fit on the canvas, as the whole-canvas
+      page shows them.</p>
   </body>
 </html>
