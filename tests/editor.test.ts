@@ -84,6 +84,23 @@ describe("Editor", () => {
       .toEqual(["Add label", "Hide label", "Set width…", "Pedestrian", "Delete street"]);
   });
 
+  it("selects without drawing the map anew: only its marks", () => {
+    drawStreet();
+    editor.map.addStreet([[0, 150], [200, 150]]);
+    editor.redraw();
+    const land = host.querySelector("rect.land");
+    editor.select({ kind: "street", id: 1 });
+    expect(host.querySelector("rect.land")).toBe(land);
+    expect(host.querySelectorAll(".selected")).toHaveLength(1);
+    expect(host.querySelectorAll("circle.handle")).toHaveLength(3);
+    editor.select({ kind: "street", id: 2 });
+    expect(host.querySelector("rect.land")).toBe(land);
+    expect(Array.from(host.querySelectorAll(".selected"), (el) => el.getAttribute("data-street"))).toEqual(["2"]);
+    expect(host.querySelectorAll("g.marks")).toHaveLength(1);
+    editor.select(null);
+    expect(host.querySelectorAll(".selected, circle.handle")).toHaveLength(0);
+  });
+
   it("does not make a street of a double click, e.g. on a street name", () => {
     drawStreet();
     editor.streetClick(100, 50);
@@ -1035,7 +1052,9 @@ describe("Coordinate grid", () => {
     expect(host.querySelector(".coordinate-grid")).toBeNull();
     editor.setCoordinateGrid(true, 100);
     const grid = host.querySelector(".coordinate-grid")!;
-    expect(host.querySelector("svg")!.lastElementChild).toBe(grid);
+    // Over the map: among the editor's marks, drawn last.
+    expect(host.querySelector("svg")!.lastElementChild).toBe(grid.parentElement);
+    expect(grid.parentElement!.classList.contains("marks")).toBe(true);
     const lines = grid.getAttribute("d")!.split("M").filter((s) => s !== "");
     // A 1200 x 800 map: 11 vertical and 7 horizontal lines.
     expect(lines).toHaveLength(18);

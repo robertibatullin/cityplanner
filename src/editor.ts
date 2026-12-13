@@ -378,6 +378,8 @@ export class Editor {
   private stale = false;
   /** During a drag, the dragged objects drawn as they are now (see showDragged). */
   private dragPreview: SVGGElement | null = null;
+  /** The editor's marks over the map (see redrawMarks). */
+  private marks: SVGGElement | null = null;
   /** Alt is held at the latest click or mouse move: no snapping to the coordinate grid. */
   private noGridSnap = false;
   /**
@@ -453,6 +455,7 @@ export class Editor {
     this.redraw();
   }
 
+  /** Draw the map anew, with the editor's marks over it (see redrawMarks): after it changed, or the view did. */
   redraw(): void {
     this.stale = false;
     this.dragPreview = null;
@@ -465,25 +468,40 @@ export class Editor {
     });
     this.addDistrictAreas(view);
     this.addJunctionAreas(layout);
+    this.applyZoom();
+    this.marks = null;
+    this.host.replaceChildren(this.svg);
+    this.redrawMarks();
+  }
+
+  /**
+   * Draw anew only the editor's marks over the map as drawn: the selection,
+   * handles, snap vertices, coordinate grid, selection box, measurement and
+   * the preview of what is being drawn. Enough when only these changed: the
+   * selection, the tool, the points placed.
+   */
+  private redrawMarks(): void {
+    this.svg.querySelectorAll(".selected").forEach((el) => el.classList.remove("selected"));
+    this.marks?.remove();
+    this.marks = svgEl(document, "g", { class: "marks" });
+    this.svg.append(this.marks);
     this.markSelection();
     this.addHandles();
     this.addSnapVertices();
     this.addCoordinateGrid();
     this.addSelectionBox();
     this.addMeasurement();
-    this.applyZoom();
     this.preview = null;
     this.previewCurve = null;
     if (this.pending.length > 0) {
       this.preview = svgEl(document, "polyline", { class: "preview" });
-      this.svg.append(this.preview);
+      this.marks.append(this.preview);
       if (this.drawsCurve || this.currentTool === "sea" || this.drawsCurvedPolygon) {
         this.previewCurve = svgEl(document, "polyline", { class: "preview curve" });
-        this.svg.append(this.previewCurve);
+        this.marks.append(this.previewCurve);
       }
       this.showPreview(this.pending);
     }
-    this.host.replaceChildren(this.svg);
     this.onChange();
   }
 
@@ -765,7 +783,7 @@ export class Editor {
     // A fringe has no centre: it moves with its shoreline. A grid or block has an anchor before it.
     const center = sel.kind === "fringe" ? -1 : points.length - 1;
     const anchor = sel.kind === "grid" || (sel.kind === "block" && points.length === 6) ? points.length - 2 : -1;
-    points.forEach(([x, y], i) => this.svg.append(svgEl(document, "circle", {
+    points.forEach(([x, y], i) => this.marks!.append(svgEl(document, "circle", {
       class: i === center ? "handle center" : i === anchor ? "handle anchor" : "handle",
       "data-handle": String(i), cx: x, cy: y, r: HANDLE_RADIUS / this.zoom,
     })));
@@ -773,7 +791,7 @@ export class Editor {
 
   select(selection: Selection): void {
     this.selection = selection;
-    this.redraw();
+    this.redrawMarks();
   }
 
   /** Esc: stop drawing, clear the selection and the measurement. */
@@ -782,7 +800,7 @@ export class Editor {
     this.pending = [];
     this.selection = null;
     this.measurement = null;
-    this.redraw();
+    this.redrawMarks();
   }
 
   // ---------- measurements ----------
@@ -797,7 +815,7 @@ export class Editor {
       this.measurement = { points: [start, [x, y]], closed: false, caption: [`${formatNumber(meters, 1)} m`] };
       this.pending = [];
     }
-    this.redraw();
+    this.redrawMarks();
   }
 
   /**
@@ -815,7 +833,7 @@ export class Editor {
       caption.push(`Population: ${formatNumber(people)}`, `Density: ${formatNumber(density)} per km²`);
     }
     this.measurement = { points, closed: true, caption };
-    this.redraw();
+    this.redrawMarks();
   }
 
   /** Editor-only: the measurement's dashed line or polygon and its caption, in the middle of it. */
@@ -837,7 +855,7 @@ export class Editor {
       text.append(tspan);
     });
     g.append(text);
-    this.svg.append(g);
+    this.marks!.append(g);
   }
 
   // ---------- drawing ----------
@@ -846,7 +864,7 @@ export class Editor {
   streetClick(x: number, y: number): void {
     if (this.pending.length === 0) {
       this.pending = [[x, y]];
-      this.redraw();
+      this.redrawMarks();
       return;
     }
     const [sx, sy] = this.pending[0];
@@ -888,7 +906,7 @@ export class Editor {
     }
     if (this.pending.length === 0) {
       this.pending = [nearestEdgePoint([x, y], width, height)];
-      this.redraw();
+      this.redrawMarks();
       return;
     }
     const p: Point = edgeDistance([x, y], width, height) < EDGE_SNAP
@@ -901,7 +919,7 @@ export class Editor {
     const last = this.pending.at(-1);
     if (last && Math.hypot(x - last[0], y - last[1]) < MIN_STREET_LENGTH) return;
     this.pending.push([x, y]);
-    this.redraw();
+    this.redrawMarks();
   }
 
   /**
@@ -949,7 +967,7 @@ export class Editor {
     }
     if (this.pending.length === 0) {
       this.pending = [hit.point];
-      this.redraw();
+      this.redrawMarks();
       return;
     }
     const start = this.shorePointAt(this.pending[0]);
@@ -997,7 +1015,7 @@ export class Editor {
   boxClick(x: number, y: number): void {
     if (this.pending.length === 0) {
       this.pending = [[x, y]];
-      this.redraw();
+      this.redrawMarks();
       return;
     }
     const [sx, sy] = this.pending[0];
@@ -1262,7 +1280,7 @@ export class Editor {
       const last = this.pending.at(-1);
       if (last && !this.districtStepAllowed(last, best)) return;
       this.pending.push([best[0], best[1]]);
-      this.redraw();
+      this.redrawMarks();
       return;
     }
     if (this.map.districts.some((d) => pointInPolygon([x, y], d.points))) return;
@@ -1286,7 +1304,7 @@ export class Editor {
   private addSnapVertices(): void {
     if (this.currentTool !== "district") return;
     for (const [x, y] of this.districtSnapVertices()) {
-      this.svg.append(svgEl(document, "circle", {
+      this.marks!.append(svgEl(document, "circle", {
         class: "snap", cx: x, cy: y, r: HANDLE_RADIUS / this.zoom,
       }));
     }
@@ -1308,7 +1326,7 @@ export class Editor {
   setCoordinateGrid(shown: boolean, spacing = this.coordinateSpacing): void {
     this.coordinateGrid = shown;
     this.coordinateSpacing = spacing;
-    this.redraw();
+    this.redrawMarks();
   }
 
   /**
@@ -1322,7 +1340,7 @@ export class Editor {
     const lines: string[] = [];
     for (let x = step; x < width; x += step) lines.push(`M${x} 0V${height}`);
     for (let y = step; y < height; y += step) lines.push(`M0 ${y}H${width}`);
-    this.svg.append(svgEl(document, "path", { class: "coordinate-grid", d: lines.join("") }));
+    this.marks!.append(svgEl(document, "path", { class: "coordinate-grid", d: lines.join("") }));
   }
 
   /**
@@ -1550,7 +1568,7 @@ export class Editor {
     } else if (tool === "area" || tool === "population") {
       if (pts.length < 3) return;
       this.pending = [];
-      this.redraw();
+      this.redrawMarks();
       void this.measureArea(pts);
       return;
     } else {
@@ -2680,7 +2698,7 @@ export class Editor {
       return;
     }
     this.pending = [];
-    this.redraw();
+    this.redrawMarks();
     const answer = await this.askStation();
     if (!answer) return;
     const { sides, count } = answer;
@@ -2778,14 +2796,14 @@ export class Editor {
     this.selection = refs.length > 0 ? { kind: "group", refs } : null;
     const box: Box = [Math.max(0, x1), Math.max(0, y1), Math.min(this.map.width, x2), Math.min(this.map.height, y2)];
     this.selectionBox = box[2] > box[0] && box[3] > box[1] ? box : null;
-    this.redraw();
+    this.redrawMarks();
   }
 
   /** The selection box, if any, drawn over the map (see selectionBox). */
   private addSelectionBox(): void {
     if (!this.selectionBox) return;
     const [x1, y1, x2, y2] = this.selectionBox;
-    this.svg.append(svgEl(document, "rect", { class: "box-selection", x: x1, y: y1, width: x2 - x1, height: y2 - y1 }));
+    this.marks!.append(svgEl(document, "rect", { class: "box-selection", x: x1, y: y1, width: x2 - x1, height: y2 - y1 }));
   }
 
   /**
@@ -3639,9 +3657,8 @@ export class Editor {
       if (hidden.length > 0) {
         this.svg.querySelectorAll([...new Set(hidden)].join(",")).forEach((el) => el.setAttribute("display", "none"));
       }
-      // Under the handles and other editor marks drawn last.
-      const handle = this.svg.querySelector("circle.handle");
-      if (handle) handle.before(preview);
+      // Under the handles and other editor marks (see redrawMarks).
+      if (this.marks) this.marks.before(preview);
       else this.svg.append(preview);
     }
     this.dragPreview = preview;
