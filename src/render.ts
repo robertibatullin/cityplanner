@@ -55,9 +55,9 @@ import {
   castleWalls, convexPieces, type CurvedLabelPlacement,
   curvedLabelPlacement, findJunctions, fringeLabelLine, type Junction, fringeLayout, isStraight, junctionAreas,
   lawnOutline, type LineLayer, offsetPolyline, partsByLayer, type QuayPieces, wetPairs,
-  labelPlacement, pathLabelPlacement, pathLength, type Point, pointInPolygon, polylineOutside, roadOutline,
+  labelPlacement, pathLabelPlacement, pathLength, type Point, pointInPolygon, polylineOutside, roadBox, roadOutline,
   roadPieces, roadSides, seaOutline, shapeOutline, sharedAreas, sharedParts, streetOutline, streetPath,
-  suburbanPlots,
+  suburbanPlots, withShapeCache,
 } from "./geometry";
 import {
   declutterLabels, estimatedLength, type LabelArea, labelBox, labelLength, MIN_LABEL_SIZE, pathLabelBoxes,
@@ -149,9 +149,11 @@ export interface MapLayout {
 }
 
 export function mapLayout(map: CityMap): MapLayout {
-  const fringes = fringeLayout(map.fringes, map.shores());
-  const junctions = findJunctions(map.roads(), fringes.quays, map.lands());
-  return { fringes, junctions, wet: wetPairs(junctions) };
+  return withShapeCache(() => {
+    const fringes = fringeLayout(map.fringes, map.shores());
+    const junctions = findJunctions(map.roads(), fringes.quays, map.lands());
+    return { fringes, junctions, wet: wetPairs(junctions) };
+  });
 }
 
 /**
@@ -161,9 +163,12 @@ export function mapLayout(map: CityMap): MapLayout {
  * are longer than their streets, or whose text fitted into a street is
  * smaller than MIN_LABEL_SIZE on screen (see labels.ts).
  */
-export function renderMap(
-  doc: Document, map: CityMap, zoom?: number, layout = mapLayout(map),
-): SVGSVGElement {
+export function renderMap(doc: Document, map: CityMap, zoom?: number, layout?: MapLayout): SVGSVGElement {
+  // The shapes' outlines and pieces computed once (see withShapeCache).
+  return withShapeCache(() => drawMap(doc, map, zoom, layout ?? mapLayout(map)));
+}
+
+function drawMap(doc: Document, map: CityMap, zoom: number | undefined, layout: MapLayout): SVGSVGElement {
   const st = map.style;
   const svg = svgEl(doc, "svg", {
     width: map.width,
@@ -198,8 +203,8 @@ export function renderMap(
   const tunnelShores = (r: Road): Shore[] => {
     const tunnel = tunnels.get(r.id);
     if (!tunnel) return [];
-    const box = boundingBox(roadOutline(r));
-    return [...tunnel.waters, ...lands.filter((i) => boxesOverlap(box, boundingBox(roadOutline(i))))]
+    const box = roadBox(r);
+    return [...tunnel.waters, ...lands.filter((i) => boxesOverlap(box, roadBox(i)))]
       .sort((a, b) => b.id - a.id);
   };
   const tunnelLayers = (r: Road, under: boolean): LineLayer[] => tunnelShores(r)
@@ -290,7 +295,7 @@ export function renderMap(
     const pieces = parts.flatMap(convexPieces);
     const box = boundingBox(parts.flat());
     for (const w of allShores) {
-      if (boxesOverlap(box, boundingBox(roadOutline(w)))) hiders.get(w.id)!.push(...pieces);
+      if (boxesOverlap(box, roadBox(w))) hiders.get(w.id)!.push(...pieces);
     }
   }
   // Water and islands filled in the order drawn: an island over the water drawn before it, as
@@ -310,7 +315,7 @@ export function renderMap(
     const land = s as Island | Sea;
     water.append("corners" in land ? renderSeashore(doc, land, st.landColor) : renderIsland(doc, land, st));
     if (hasLabel(land)) addAreaLabel("corners" in land ? "sea" : "island", land, st.labelColor);
-    const box = boundingBox(roadOutline(s));
+    const box = roadBox(s);
     const onIt = map.parks.filter((p) => boxesOverlap(box, boundingBox(p.points)));
     if (onIt.length > 0) {
       const clipId = `island-clip-${s.id}`;
@@ -331,8 +336,8 @@ export function renderMap(
   for (const s of allShores) {
     let hide = hiders.get(s.id)!;
     if (isIsland(s)) {
-      const box = boundingBox(roadOutline(s));
-      hide = [...hide, ...waters.filter((w) => w.id < s.id && boxesOverlap(box, boundingBox(roadOutline(w))))
+      const box = roadBox(s);
+      hide = [...hide, ...waters.filter((w) => w.id < s.id && boxesOverlap(box, roadBox(w)))
         .flatMap((w) => hiders.get(w.id)!)];
     }
     const attr = `data-${"corners" in s ? "sea" : isIsland(s) ? "island" : roadKind(s as Road)}`;
@@ -576,7 +581,7 @@ function quayBridges(
     const pieces = bands.get(f.id)!.flatMap(bandPieces);
     if (pieces.length === 0) continue;
     const box = boundingBox(pieces.flat());
-    const near = shores.filter((s) => boxesOverlap(box, boundingBox(roadOutline(s))))
+    const near = shores.filter((s) => boxesOverlap(box, roadBox(s)))
       .sort((a, b) => b.id - a.id);
     // Its shoreline side, moved a hair onto its land, so as not to lie on the shoreline.
     const probes = bands.get(f.id)!.map(([shore]) => offsetPolyline(shore, QUAY_PROBE));
@@ -620,7 +625,7 @@ function meetQuays(
   for (const { quay, pieces } of quays) {
     const box = boundingBox(pieces.flat());
     for (const r of ways) {
-      if (isWater(r) || !boxesOverlap(box, boundingBox(roadOutline(r)))) continue;
+      if (isWater(r) || !boxesOverlap(box, roadBox(r))) continue;
       const areas = sharedAreas(roadPieces(r), pieces);
       if (areas.length === 0) continue;
       const top = upper(r, quay);
@@ -666,7 +671,7 @@ function streetOverlaps(streets: Road[], upperOf: UpperOf): {
   // Per id, pieces of the streets and squares passing over it.
   const covers = new Map<number, Point[][]>(streets.map((s) => [s.id, []]));
   const pieces = streets.map(roadPieces);
-  const boxes = streets.map((s) => boundingBox(roadOutline(s)));
+  const boxes = streets.map((s) => roadBox(s));
   streets.forEach((a, i) => {
     streets.forEach((b, j) => {
       if (j <= i || !boxesOverlap(boxes[i], boxes[j])) return;
@@ -727,7 +732,7 @@ function streetFill(s: { type: string }, st: MapStyle): string {
  */
 function cutMask(doc: Document, defs: SVGDefsElement, r: Road, cuts: [Point[], string][]): string {
   const id = `cut-mask-${r.id}`;
-  const [x1, y1, x2, y2] = boundingBox(roadOutline(r));
+  const [x1, y1, x2, y2] = roadBox(r);
   const box = { x: x1 - 1, y: y1 - 1, width: x2 - x1 + 2, height: y2 - y1 + 2 };
   const mask = svgEl(doc, "mask", { id, maskUnits: "userSpaceOnUse", ...box });
   mask.append(svgEl(doc, "rect", { ...box, fill: "white" }));

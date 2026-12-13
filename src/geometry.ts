@@ -1695,15 +1695,51 @@ export function convexPieces(poly: Point[]): Point[][] {
 
 // ---------- roads: streets, railways, squares and water ----------
 
+/** Of each shape, its outline, convex pieces and box, as far as computed (see withShapeCache). */
+let shapeCache: WeakMap<Shore, { outline?: Point[]; pieces?: Point[][]; box?: Box }> | null = null;
+
+/**
+ * Run fn with the outlines, convex pieces and boxes of shapes (see roadOutline,
+ * roadPieces, roadBox) computed once each, however often asked: the shapes
+ * must not change meanwhile, and what is returned must not be changed. Used
+ * while a map is laid out and drawn.
+ */
+export function withShapeCache<T>(fn: () => T): T {
+  if (shapeCache) return fn();
+  shapeCache = new WeakMap();
+  try {
+    return fn();
+  } finally {
+    shapeCache = null;
+  }
+}
+
+/** The value of the shape under the key, from the cache if there is one (see withShapeCache). */
+function cached<K extends "outline" | "pieces" | "box">(
+  r: Shore, key: K, compute: () => NonNullable<{ outline?: Point[]; pieces?: Point[][]; box?: Box }[K]>,
+): NonNullable<{ outline?: Point[]; pieces?: Point[][]; box?: Box }[K]> {
+  if (!shapeCache) return compute();
+  let entry = shapeCache.get(r);
+  if (!entry) shapeCache.set(r, entry = {});
+  return (entry[key] ??= compute()) as NonNullable<typeof entry[K]>;
+}
+
 /** Outline of a street, square, basin, sea or island. */
 export function roadOutline(r: Shore): Point[] {
-  if ("controls" in r) return streetOutline(r);
-  return "corners" in r ? seaOutline(r) : shapeOutline(r.shape, r.points);
+  return cached(r, "outline", () => {
+    if ("controls" in r) return streetOutline(r);
+    return "corners" in r ? seaOutline(r) : shapeOutline(r.shape, r.points);
+  });
 }
 
 /** Convex pieces tiling a street, square, basin, sea or island. */
 export function roadPieces(r: Shore): Point[][] {
-  return "controls" in r ? streetPieces(r) : convexPieces(roadOutline(r));
+  return cached(r, "pieces", () => ("controls" in r ? streetPieces(r) : convexPieces(roadOutline(r))));
+}
+
+/** Bounding box of a street, square, basin, sea or island. */
+export function roadBox(r: Shore): Box {
+  return cached(r, "box", () => boundingBox(roadOutline(r)));
 }
 
 /**
@@ -1965,8 +2001,12 @@ export function segmentOutside(
  */
 export function polylineOutside(line: Point[], polys: Point[][], inside = false): Point[][] {
   const runs: Point[][] = [];
+  // Each segment is cut only by the polygons whose boxes it meets.
+  const boxes = polys.map((poly) => ({ poly, box: boundingBox(poly) }));
   line.slice(1).forEach((q, i) => {
-    for (const [a, b] of segmentOutside([line[i], q], polys, inside)) {
+    const box = boundingBox([line[i], q]);
+    const near = boxes.filter((b) => boxesOverlap(box, b.box)).map((b) => b.poly);
+    for (const [a, b] of segmentOutside([line[i], q], near, inside)) {
       const run = runs.at(-1);
       if (run && dist(run[run.length - 1], a) < 1e-9) run.push(b);
       else runs.push([a, b]);
@@ -2127,8 +2167,8 @@ function landSide(w: Shore, side: number): number {
  * water, the mainland being land.
  */
 export function shoreLayers(s: Shore, shores: Shore[]): { layers: LineLayer[]; rest: boolean } {
-  const box = boundingBox(roadOutline(s));
-  const near = shores.filter((o) => o !== s && boxesOverlap(box, boundingBox(roadOutline(o))))
+  const box = roadBox(s);
+  const near = shores.filter((o) => o !== s && boxesOverlap(box, roadBox(o)))
     .sort((a, b) => b.id - a.id);
   return {
     layers: near.map((o) => ({ pieces: roadPieces(o), keep: o.id < s.id && isIsland(o) !== isIsland(s) })),
@@ -2144,7 +2184,7 @@ export function shoreLayers(s: Shore, shores: Shore[]): { layers: LineLayer[]; r
  */
 export function isBay(outline: Point[], shores: Shore[]): boolean {
   const box = boundingBox(outline);
-  const under = shores.filter((o) => boxesOverlap(box, boundingBox(roadOutline(o))))
+  const under = shores.filter((o) => boxesOverlap(box, roadBox(o)))
     .sort((a, b) => b.id - a.id);
   const layers = under.map((o) => ({ pieces: roadPieces(o), keep: o.type === "water" || o.type === "sea" }));
   return partsByLayer([...outline, outline[0]], layers, false).length > 0;
@@ -2335,7 +2375,7 @@ export function fringeShores(f: Fringe, runs: ShoreRun[], waters: Shore[]): Poin
     const own = waters.filter((w) => along(w.id));
     const islands = own.filter(isIsland);
     const around = waters.filter((w) => !isIsland(w) && !along(w.id) && islands.some((i) =>
-      w.id < i.id && boxesOverlap(boundingBox(roadOutline(i)), boundingBox(roadOutline(w)))));
+      w.id < i.id && boxesOverlap(roadBox(i), roadBox(w))));
     runs = shoreRuns([...own, ...around]);
   }
   const allowed = (r: ShoreRun) => along(r.water, r.side);

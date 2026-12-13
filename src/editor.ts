@@ -12,7 +12,7 @@ import {
   blockOutline, type Box,
   rotatePoint, seaOutline, signedArea, squareCorner, stationEnds, nearestShoreEnd, shoreRuns,
   lawnOutline, shapeBox, shapeFits, shapeOutline, sharedAreas, type ShoreRun, shorePoint,
-  streetCenter, joinLines, splitLine, turnRadius, labelFontSize, streetPath,
+  streetCenter, joinLines, splitLine, turnRadius, labelFontSize, streetPath, withShapeCache,
 } from "./geometry";
 import { labelLength } from "./labels";
 import {
@@ -457,8 +457,12 @@ export class Editor {
     this.stale = false;
     this.dragPreview = null;
     const view = this.viewMap();
-    const layout = mapLayout(view);
-    this.svg = renderMap(document, view, this.zoom, layout);
+    // Laid out and drawn with the shapes' outlines and pieces computed once (see withShapeCache).
+    const layout = withShapeCache(() => {
+      const l = mapLayout(view);
+      this.svg = renderMap(document, view, this.zoom, l);
+      return l;
+    });
     this.addDistrictAreas(view);
     this.addJunctionAreas(layout);
     this.markSelection();

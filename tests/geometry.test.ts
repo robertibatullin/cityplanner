@@ -10,11 +10,26 @@ import {
   segmentOutside, shapeBox, shapeFits, shapeOutline, shoreRuns, squareCorner, stationEnds, streetOutline, streetPieces,
   streetLine, streetPath, streetSides, gridAnchor, gridStreets, joinLines, splitLine,
   blockAnchor, blockBuildings, blockMoveAllowed, blockOutline, convexIntersection, signedArea, suburbanPlots,
+  roadBox, roadPieces, withShapeCache,
 } from "../src/geometry";
 import {
   type Block, type BlockPattern, CityMap, type Fringe, type Grid, type GridType, innerIndexes, isWater, type Sea, type ShoreEnd,
   type Square, type Street,
 } from "../src/model";
+
+describe("shape cache", () => {
+  it("computes a shape's pieces and box once within withShapeCache, anew outside it", () => {
+    const s = new CityMap().addStreet([[0, 0], [100, 0]]);
+    expect(roadPieces(s)).not.toBe(roadPieces(s));
+    withShapeCache(() => {
+      expect(roadPieces(s)).toBe(roadPieces(s));
+      expect(roadBox(s)).toBe(roadBox(s));
+      expect(roadBox(s)).toEqual(boundingBox(streetOutline(s)));
+    });
+    s.points = [[0, 0], [50, 0]]; // changed after: computed anew
+    expect(roadBox(s)[2]).toBeCloseTo(50);
+  });
+});
 
 describe("railway station", () => {
   it("spaces its railways evenly on its left side, or both sides, going out across them", () => {
