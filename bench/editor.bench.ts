@@ -1,10 +1,10 @@
 /**
- * Performance benchmark: drawing, saving, opening and editing a big map.
+ * Performance benchmark: drawing, saving, opening, editing and zooming a big map.
  * Not part of the test suite: run by `npm run bench`, which prints the
  * median time of each operation, in ms.
  */
 
-import { it } from "vitest";
+import { it, vi } from "vitest";
 import { Editor } from "../src/editor";
 import { CityMap } from "../src/model";
 import { mapLayout, renderMap } from "../src/render";
@@ -74,5 +74,30 @@ it("benchmark", () => {
     editor.undo();
     editor.redo();
   });
+  // jsdom gives elements no size: a workspace of 1000 × 800 px, the full canvas at about 26 %.
+  Object.defineProperty(host, "clientWidth", { value: 1000 });
+  Object.defineProperty(host, "clientHeight", { value: 800 });
+  // A zoom step redraws once the steps stop (Editor.setZoom): each step here drawn at once.
+  vi.useFakeTimers();
+  const zoomBy = (steps: number) => {
+    editor.zoomBy(steps);
+    vi.runAllTimers();
+  };
+  ms["zoom a step in and out, at 100 %"] = time(() => {
+    zoomBy(1);
+    zoomBy(-1);
+  });
+  zoomBy(-6);
+  ms["zoom a step in and out, at 40 %"] = time(() => {
+    zoomBy(1);
+    zoomBy(-1);
+  });
+  ms["zoom 5 fast steps in and out"] = time(() => {
+    for (let i = 0; i < 5; i++) editor.zoomBy(1);
+    vi.runAllTimers();
+    for (let i = 0; i < 5; i++) editor.zoomBy(-1);
+    vi.runAllTimers();
+  });
+  vi.useRealTimers();
   console.table(Object.fromEntries(Object.entries(ms).map(([k, v]) => [k, { "median ms": v }])));
 });

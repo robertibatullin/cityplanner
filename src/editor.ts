@@ -252,6 +252,11 @@ export const ZOOM_STEP = 0.1;
  * mouse wheel (100 px in Chrome and Edge; 3 lines in Firefox, see wheelPixels).
  */
 const WHEEL_STEP = 100;
+/**
+ * A zoom step scales the picture at once; it is drawn anew at the zoom once
+ * no step has come for this long, ms (see setZoom).
+ */
+const ZOOM_REDRAW_DELAY = 150;
 /** Shapes smaller than this on screen (px) are hidden, with their labels and icons. */
 export const MIN_SHOWN_SIZE = 5;
 /** Padding of the workspace around the canvas, screen px (see ui.css). */
@@ -424,6 +429,13 @@ export class Editor {
   private wheelTravel = 0;
   /** The map has changed during the current drag since it was drawn (see changed). */
   private stale = false;
+  /** The redraw at the zoom, pending after zoom steps (see setZoom). */
+  private zoomRedraw: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * The layout of the map as last drawn, and which shapes it was laid out
+   * from (see drawView): kept while only the zoom changes.
+   */
+  private kept: { shapes: string; layout: MapLayout } | null = null;
   /** During a drag, the dragged objects drawn as they are now (see showDragged). */
   private dragPreview: SVGGElement | SVGSVGElement | null = null;
   /** The editor's marks over the map (see redrawMarks). */
@@ -742,14 +754,30 @@ export class Editor {
    * over it (see addPagePicture).
    */
   redraw(): void {
+    this.kept = null;
+    this.drawView();
+  }
+
+  /**
+   * Draw the map anew as redraw does, but laid out as last drawn if the
+   * map has not changed since and the same shapes are shown: enough when
+   * only the zoom changed, which changes only which shapes are too small to
+   * show (see viewMap).
+   */
+  private drawView(): void {
+    clearTimeout(this.zoomRedraw);
+    this.zoomRedraw = undefined;
+    if (this.stale) this.kept = null; // changed during a drag, not drawn since
     this.stale = false;
     this.dragPreview = null;
     const view = this.viewMap();
+    const shapes = [view.streets, ...AREA_KINDS.map((k) => view.items(k)), view.fringes]
+      .map((list) => list.map((o) => o.id).join(",")).join(";");
     // Laid out and drawn with the shapes' outlines and pieces computed once (see withShapeCache).
     const layout = withShapeCache(() => {
-      const l = mapLayout(view);
-      this.svg = renderMap(document, view, this.zoom, l);
-      return l;
+      if (this.kept?.shapes !== shapes) this.kept = { shapes, layout: mapLayout(view) };
+      this.svg = renderMap(document, view, this.zoom, this.kept.layout);
+      return this.kept.layout;
     });
     this.addJunctionAreas(layout);
     const page = this.layoutPage;
@@ -814,7 +842,8 @@ export class Editor {
    * view: in up to MAX_ZOOM, out down to the full canvas or the normal size,
    * whichever is smaller. The steps go through whole multiples of ZOOM_STEP:
    * from a zoom between two (the full canvas), the first step goes to the
-   * next one in its direction.
+   * next one in its direction. The picture is scaled at once and drawn anew
+   * at the zoom once the steps stop (see setZoom).
    */
   zoomBy(steps: number, at?: Point): void {
     const level = this.zoom / ZOOM_STEP;
@@ -822,6 +851,14 @@ export class Editor {
     this.setZoom(Math.round(from + steps) * ZOOM_STEP, at);
   }
 
+  /**
+   * Zoom to `zoom`, within the limits, keeping the map point at the window
+   * point `at`, or else the middle of the view, in place. The picture as
+   * drawn is scaled at once, its labels and icons with it; it is drawn anew
+   * at the zoom (see drawView) when no other step has come for
+   * ZOOM_REDRAW_DELAY, so that fast steps (a wheel spun, a key held) cost
+   * one drawing, not one each.
+   */
   private setZoom(zoom: number, at?: Point): void {
     const z = Math.min(MAX_ZOOM, Math.max(Math.min(this.fitZoom, 1), zoom));
     if (Math.abs(z - this.zoom) < 1e-9) return;
@@ -833,9 +870,12 @@ export class Editor {
     const mx = (host.scrollLeft + ax - WORKSPACE_PADDING) / this.zoom;
     const my = (host.scrollTop + ay - WORKSPACE_PADDING) / this.zoom;
     this.zoom = z;
-    this.redraw();
+    this.svg.setAttribute("width", String(this.map.width * z));
+    this.svg.setAttribute("height", String(this.map.height * z));
     host.scrollLeft = mx * z + WORKSPACE_PADDING - ax;
     host.scrollTop = my * z + WORKSPACE_PADDING - ay;
+    clearTimeout(this.zoomRedraw);
+    this.zoomRedraw = setTimeout(() => this.drawView(), ZOOM_REDRAW_DELAY);
   }
 
   /**

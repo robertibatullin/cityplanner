@@ -195,6 +195,30 @@ describe("Zoom", () => {
     Object.defineProperty(host, "clientHeight", { configurable: true, value: height });
   }
   const svgSize = () => ["width", "height"].map((a) => Number(host.querySelector("svg")!.getAttribute(a)));
+  // A zoom step's redraw waits for the steps to stop (see setZoom).
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+  const zoomBy = (steps: number) => {
+    editor.zoomBy(steps);
+    vi.runAllTimers();
+  };
+
+  it("scales the picture at once, drawing it anew once the steps stop", () => {
+    drawStreet();
+    const svg = host.querySelector("svg")!;
+    editor.zoomBy(1);
+    vi.advanceTimersByTime(100);
+    editor.zoomBy(1);
+    expect(editor.zoom).toBeCloseTo(1.2);
+    expect(host.querySelector("svg")).toBe(svg); // not yet drawn anew, only scaled
+    expect(svgSize().map(Math.round)).toEqual([1440, 960]);
+    vi.advanceTimersByTime(100);
+    expect(host.querySelector("svg")).toBe(svg); // the second step put it off
+    vi.advanceTimersByTime(100);
+    expect(host.querySelector("svg")).not.toBe(svg);
+    expect(svgSize().map(Math.round)).toEqual([1440, 960]);
+    expect(Number(host.querySelector("text.label")!.getAttribute("font-size"))).toBeCloseTo(DEFAULT_STYLE.fontSize / 1.2);
+  });
 
   it("scales shapes, not labels, icons nor handles; zooms in up to 5 times", () => {
     drawStreet();
@@ -202,7 +226,7 @@ describe("Zoom", () => {
     editor.placeLandmark(100, 100);
     editor.tool = "select";
     editor.select({ kind: "street", id: 1 });
-    editor.zoomBy(5);
+    zoomBy(5);
     expect(editor.zoom).toBeCloseTo(1.5);
     expect(svgSize()).toEqual([1800, 1200]);
     const fontSize = Number(host.querySelector("text.label")!.getAttribute("font-size"));
@@ -237,10 +261,10 @@ describe("Zoom", () => {
     drawStreet();
     editor.setStreetWidth(editor.map.streets[0], 8);
     const shown = () => host.querySelectorAll('[data-street="1"]').length;
-    editor.zoomBy(-2);
+    zoomBy(-2);
     expect(editor.zoom).toBeCloseTo(0.8); // 6.4 px wide on screen
     expect(shown()).toBeGreaterThan(0);
-    editor.zoomBy(-10);
+    zoomBy(-10);
     expect(editor.zoom).toBeCloseTo(0.5); // 4 px wide: hidden, label too
     expect(svgSize()).toEqual([600, 400]);
     expect(shown()).toBe(0);
@@ -256,10 +280,26 @@ describe("Zoom", () => {
     const sides = () => host.querySelectorAll('g.sides polyline[data-street="1"]').length;
     expect(sides()).toBe(4); // a crossing at normal size, though thinner than 5 px
     expect(host.querySelectorAll(".junction")).not.toHaveLength(0);
-    editor.zoomBy(-1);
+    zoomBy(-1);
     expect(host.querySelectorAll('[data-street="2"]')).toHaveLength(0);
     expect(sides()).toBe(2);
     expect(host.querySelectorAll(".junction")).toHaveLength(0);
+    zoomBy(1); // laid out anew: the shapes shown are not those last laid out
+    expect(sides()).toBe(4);
+    expect(host.querySelectorAll(".junction")).not.toHaveLength(0);
+  });
+
+  it("lays out anew a map changed since it was last drawn", () => {
+    drawStreet(); // #1, along y = 50
+    editor.map.addStreet([[100, 0], [100, 100]], [], 20); // #2 across it
+    editor.redraw();
+    const junctions = () => host.querySelectorAll(".junction").length;
+    expect(junctions()).toBeGreaterThan(0);
+    editor.moveControlPoint({ kind: "street", id: 2 }, 0, [100, 0], [600, 0]);
+    editor.moveControlPoint({ kind: "street", id: 2 }, 1, [100, 100], [600, 20]);
+    expect(junctions()).toBe(0);
+    zoomBy(1);
+    expect(junctions()).toBe(0);
   });
 
   it("shows a narrow street's label once zooming in makes it readable inside the street", () => {
@@ -267,7 +307,7 @@ describe("Zoom", () => {
     editor.setStreetWidth(editor.map.streets[0], 8); // its label would be 6 px high on screen
     const label = () => host.querySelector("text.label");
     expect(label()).toBeNull();
-    editor.zoomBy(4);
+    zoomBy(4);
     expect(label()).not.toBeNull();
     expect(Number(label()!.getAttribute("y"))).toBeCloseTo(50);
     expect(Number(label()!.getAttribute("font-size")) * editor.zoom).toBeGreaterThanOrEqual(8);
@@ -3783,6 +3823,7 @@ describe("Border and title", () => {
   it("zooms the title's font with the map, unlike labels", () => {
     editor.map.title = { ...DEFAULT_TITLE, fontSize: 30 };
     editor.zoomBy(2);
+    editor.redraw();
     expect(host.querySelector("g.title text")!.getAttribute("font-size")).toBe("30");
   });
 });
