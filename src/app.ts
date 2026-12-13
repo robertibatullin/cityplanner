@@ -74,14 +74,6 @@ function metersRange(min: number, max: number, st: MapStyle): { min: number; max
   return { min: toMeters(min, st), max: toMeters(max, st) };
 }
 
-/** Choices of a yes-or-no setting. */
-const YES = "Yes";
-const NO = "No";
-
-/** Choices of the title's frame (see Title.enclosed). */
-const ENCLOSED = "Enclosed";
-const NOT_ENCLOSED = "Not enclosed";
-
 function capitalized(word: string): string {
   return word[0].toUpperCase() + word.slice(1);
 }
@@ -165,19 +157,20 @@ export class App {
       const st = this.editor.map.style;
       const values = await showForm("Title", [
         { label: "Text", type: "text", value: title.text },
+        { label: "Subtitle", type: "text", value: title.subtitle },
         ...placementFields(title),
-        { label: "Frame", type: "select", value: title.enclosed ? ENCLOSED : NOT_ENCLOSED,
-          options: [ENCLOSED, NOT_ENCLOSED] },
+        { label: "Frame", type: "checkbox", value: title.enclosed },
         { label: "Font size (m)", type: "number", value: toMeters(title.fontSize, st), ...metersRange(4, 1000, st) },
         { label: "Font color", type: "color", value: title.color },
       ]);
       return values && {
         text: values[0],
-        vertical: values[1].toLowerCase() as Title["vertical"],
-        horizontal: values[2].toLowerCase() as Title["horizontal"],
-        enclosed: values[3] === ENCLOSED,
-        fontSize: toPixels(Number(values[4]), st),
-        color: values[5],
+        subtitle: values[1].trim(),
+        vertical: values[2].toLowerCase() as Title["vertical"],
+        horizontal: values[3].toLowerCase() as Title["horizontal"],
+        enclosed: values[4] === "true",
+        fontSize: toPixels(Number(values[5]), st),
+        color: values[6],
       };
     };
     this.editor.askScaleBar = async (scaleBar) => {
@@ -703,13 +696,12 @@ export class App {
         group: "Editor",
       },
       {
-        label: "Rotate in 15° steps", type: "select", value: ed.rotateSteps ? YES : NO, options: [YES, NO],
-        group: "Editor",
+        label: "Rotate in 15° steps", type: "checkbox", value: ed.rotateSteps, group: "Editor",
       },
     ]);
     if (!values) return;
     const scaled = { ...style, metersPerPixel: Number(values[0]) };
-    ed.rotateSteps = values[5] === YES;
+    ed.rotateSteps = values[5] === "true";
     ed.setCoordinateGrid(ed.coordinateGrid,
       values[4] === spacing ? ed.coordinateSpacing : toPixels(Number(values[4]), scaled));
     const streetWidth = values[2] === width ? style.streetWidth : toPixels(Number(values[2]), scaled);

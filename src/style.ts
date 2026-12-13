@@ -106,6 +106,10 @@ export const TITLE_FRAME_WIDTH = 2;
 export const TITLE_MARGIN = 0.5;
 /** Space round the title's text in its box, in its font sizes. */
 export const TITLE_PADDING = 0.4;
+/** Font size of the title's subtitle, in the title's font sizes. */
+export const SUBTITLE_SCALE = 0.5;
+/** Space between the title's text and its subtitle, in the title's font sizes. */
+export const SUBTITLE_GAP = 0.2;
 /** Font size of the scale bar's marks, map px (zoomed with the map, as the bar). */
 export const SCALE_BAR_FONT_SIZE = 14;
 /** Height of the scale bar, in its font sizes. */

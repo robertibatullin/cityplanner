@@ -14,8 +14,8 @@
  */
 
 import {
-  boundingBox, type Box, boxesOverlap, convexIntersection, LABEL_PADDING, pathDistances, pathLength,
-  type Point, rotatePoint, streetPath, subPath,
+  boundingBox, type Box, boxesOverlap, convexIntersection, LABEL_PADDING, nearestOnPath, pathDistances, pathLength,
+  type Point, pointInPolygon, rotatePoint, streetPath, subPath,
 } from "./geometry";
 import { type Street } from "./model";
 import { FONT_FAMILY } from "./style";
@@ -77,6 +77,57 @@ export function labelBox(center: Point, length: number, fontSize: number, angle 
   const [w, h] = [length / 2, fontSize / 2];
   const corners: Point[] = [[cx - w, cy - h], [cx + w, cy - h], [cx + w, cy + h], [cx - w, cy + h]];
   return corners.map((p) => rotatePoint(p, center, (angle * Math.PI) / 180));
+}
+
+/** How many places across, and down, a label is tried at (see labelSpot). */
+const SPOT_STEPS = 40;
+
+/**
+ * Where a straight line of text of the length, centred in the polygon and
+ * wholly inside the box, has the most room in the polygon: its centre; null
+ * if there is no such place. Where the text fits in the polygon, it is clear
+ * of its edges by half its height at least; where it does not, it sticks out
+ * as little as it can. Tried at the points of a grid over their common part.
+ */
+export function labelSpot(polygon: Point[], [x1, y1, x2, y2]: Box, length: number, fontSize: number): Point | null {
+  const outline = [...polygon, polygon[0]];
+  const [bx1, by1, bx2, by2] = boundingBox(polygon);
+  const [left, top, right, bottom] = [Math.max(x1, bx1), Math.max(y1, by1), Math.min(x2, bx2), Math.min(y2, by2)];
+  if (left >= right || top >= bottom) return null;
+  const h = fontSize / 2;
+  /**
+   * How far the point lies inside both (outside the polygon: less than 0), or null if it lies
+   * less than h inside the box.
+   */
+  const room = (p: Point) => {
+    const inBox = Math.min(p[0] - x1, x2 - p[0], p[1] - y1, y2 - p[1]);
+    return inBox < h ? null : Math.min(inBox, nearestOnPath(outline, p).dist * (pointInPolygon(p, polygon) ? 1 : -1));
+  };
+  // The text is covered by circles of its half height round points of its middle line.
+  const half = Math.max(0, length / 2 - h);
+  const count = Math.ceil((2 * half) / (h / 2)) + 1;
+  const offsets = Array.from({ length: count }, (_, i) => (count === 1 ? 0 : -half + (2 * half * i) / (count - 1)));
+  // Of places with as much room, the one nearest the middle of the common part.
+  const middle: Point = [(left + right) / 2, (top + bottom) / 2];
+  let best: { at: Point; room: number; off: number } | null = null;
+  for (let i = 0; i < SPOT_STEPS; i++) {
+    for (let j = 0; j < SPOT_STEPS; j++) {
+      const at: Point = [left + ((right - left) * (i + 0.5)) / SPOT_STEPS, top + ((bottom - top) * (j + 0.5)) / SPOT_STEPS];
+      if (!pointInPolygon(at, polygon)) continue;
+      let least = Infinity;
+      for (const dx of offsets) {
+        const r = room([at[0] + dx, at[1]]);
+        least = r === null ? -Infinity : Math.min(least, r);
+        if (best ? least < best.room - 1e-9 : least === -Infinity) break;
+      }
+      if (least === -Infinity) continue;
+      const off = Math.hypot(at[0] - middle[0], at[1] - middle[1]);
+      if (!best || least > best.room + 1e-9 || (least > best.room - 1e-9 && off < best.off)) {
+        best = { at, room: least, off };
+      }
+    }
+  }
+  return best?.at ?? null;
 }
 
 /**

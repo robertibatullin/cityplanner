@@ -125,6 +125,7 @@ function parsePlacement(el: Element): Pick<Title, "vertical" | "horizontal"> {
 function parseTitle(el: Element): Title {
   return {
     text: el.getAttribute("data-text") ?? "",
+    subtitle: el.getAttribute("data-subtitle") ?? "", // none in files of older versions
     ...parsePlacement(el),
     enclosed: el.getAttribute("data-enclosed") === "true",
     fontSize: requiredNumber(el, "data-font-size"),

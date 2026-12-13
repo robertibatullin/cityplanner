@@ -565,17 +565,19 @@ export const TITLE_HORIZONTAL = ["left", "center", "right"] as const;
  */
 export interface Title {
   text: string;
+  /** A second line under the text, in a smaller font (see style.SUBTITLE_SCALE); empty: none. */
+  subtitle: string;
   vertical: (typeof TITLE_VERTICAL)[number];
   horizontal: (typeof TITLE_HORIZONTAL)[number];
   /** Drawn in a framed box. */
   enclosed: boolean;
-  /** Map px: zoomed with the map, unlike labels. */
+  /** Of its text, map px: zoomed with the map, unlike labels. */
   fontSize: number;
   color: string;
 }
 
 export const DEFAULT_TITLE: Title = {
-  text: "Title", vertical: "top", horizontal: "center", enclosed: true, fontSize: 36, color: "#222222",
+  text: "Title", subtitle: "", vertical: "top", horizontal: "center", enclosed: true, fontSize: 36, color: "#222222",
 };
 
 /**

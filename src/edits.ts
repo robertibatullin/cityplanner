@@ -7,16 +7,21 @@
 import { blockAnchor, blockOutline } from "./blocks";
 import {
   areaCenter, type Box, convexPieces, fitSea, pathLength, type Point, pointOnPath, polygonCenter, polylineOutside,
-  projectOnPath, projectOnStreet, roadPieces, shapeOutline, sharedAreas, signedArea, stationEnds, streetCenter,
+  projectOnPath, projectOnStreet, roadOutline, roadPieces, shapeOutline, sharedAreas, stationEnds, streetCenter,
   streetPath,
 } from "./geometry";
 import { gridAnchor, gridStreets } from "./grids";
-import { labelFontSize, labelLength } from "./labels";
+import { labelBox, labelFontSize, labelLength, labelSpot } from "./labels";
 import {
-  type Block, type Building, type Castle, type CityMap, type Fringe, type Grid, minStreetWidth, mustBePedestrian,
-  OBJECT_KINDS, type ObjectKind, type ObjectRef, type Park, type Sea, type Shore, type Station, type Street,
+  type Block, type Building, type Castle, type CityMap, type Fringe, type Grid, hasLabel, isIconless, minStreetWidth,
+  mustBePedestrian, OBJECT_KINDS, type ObjectKind, type ObjectRef, type Park, type Sea, type Shore, type Station,
+  type Street,
 } from "./model";
 import { fringeLabelLine, fringeShores, shorePoint, type ShoreRun, shoreRuns } from "./shores";
+import { AREA_FONT_SCALE, AREA_LETTER_SPACING, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING } from "./style";
+
+/** A cropped map's scale bar is a whole number of these long (meters; see cropMap). */
+export const SCALE_BAR_STEP = 100;
 
 /** Shortest street, and closest two points of a street may be (map px). */
 export const MIN_STREET_LENGTH = 10;
@@ -233,48 +238,57 @@ export function freeLabelPos(map: CityMap, way: Street | Fringe, pos: number, ru
  * scale bar keep their places by the canvas edges. What lies wholly outside
  * is deleted: a grid or a railway network only if all of it does, a fringe
  * with its water or if its label line does. What the edge cuts keeps its
- * whole shape, and its label goes to the middle of its part inside: an
- * area's to that part's centre, a street's or fringe's (one label) to the
- * middle of its longest run inside. What lies wholly inside keeps its
- * labels where they were. Everything is then shifted by the box's corner.
+ * whole shape, and its label goes to its part inside: an area's where it has
+ * most room (see labels.labelSpot), a street's or fringe's (one label) to the
+ * middle of its longest run inside. What lies wholly inside keeps its labels
+ * where they were, but an area's label sticking out of the box is placed as
+ * a cut one's. A label with no room inside is hidden; a landmark with no
+ * icon, only its label, is deleted. Everything is then shifted by the box's
+ * corner. The title and scale bar are scaled with the canvas width: the
+ * title's font size exactly, the scale bar's length to the nearest whole
+ * number of SCALE_BAR_STEP meters.
  */
 export function cropMap(map: CityMap, [x1, y1, x2, y2]: Box): void {
   const frame: Point[] = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
   const within = ([x, y]: Point) => x >= x1 && x <= x2 && y >= y1 && y <= y2;
   const runs = shoreRuns(map.shores());
+  const fits = (box: Point[]) => box.every(within);
   /** Of a shape by its convex pieces: null if wholly inside, else its parts inside (none if outside). */
   const cut = (pieces: Point[][]) => pieces.flat().every(within) ? null : sharedAreas(pieces, [frame]);
-  const centerLabel = (a: Park | Sea, inside: Point[][]) => {
-    let [sx, sy, sw] = [0, 0, 0];
-    for (const piece of inside) {
-      const w = Math.abs(signedArea(piece));
-      const [cx, cy] = polygonCenter(piece);
-      [sx, sy, sw] = [sx + cx * w, sy + cy * w, sw + w];
-    }
-    if (sw === 0) return;
+  /** An area's label goes where it has most room inside the box, left out if there is none. */
+  const areaLabel = (kind: ObjectKind, a: Park | Sea, outline: Point[], whole: boolean) => {
+    if (!hasLabel(a)) return;
+    const fontSize = map.style.fontSize * (kind === "district" ? DISTRICT_FONT_SCALE : 1);
+    const length = labelLength(a.name, fontSize, kind === "district" ? fontSize * DISTRICT_LETTER_SPACING : 0);
     const [cx, cy] = areaCenter(a);
-    a.labelDx = sx / sw - cx;
-    a.labelDy = sy / sw - cy;
+    if (whole && fits(labelBox([cx + a.labelDx, cy + a.labelDy], length, fontSize))) return;
+    const spot = labelSpot(outline, [x1, y1, x2, y2], length, fontSize);
+    if (spot === null) a.labelMode = "hidden";
+    else [a.labelDx, a.labelDy] = [spot[0] - cx, spot[1] - cy];
   };
+  /** A street's or fringe's label goes to the middle of its longest run inside, left out if it does not fit there. */
   const lineLabel = (way: Street | Fringe, line: Point[]) => {
-    const inside = polylineOutside(line, [frame], true);
-    if (!way.name || inside.length === 0) return;
-    const longest = inside.reduce((a, b) => (pathLength(b) > pathLength(a) ? b : a));
-    way.labels = [labelPosAt(map, way, pointOnPath(longest, 0.5), runs)];
+    if (!hasLabel(way)) return;
+    const fontSize = labelFontSize(way.width, map.style.fontSize);
+    const m = fontSize / 2;
+    const inner: Point[] = [[x1 + m, y1 + m], [x2 - m, y1 + m], [x2 - m, y2 - m], [x1 + m, y2 - m]];
+    const longest = polylineOutside(line, [inner], true)
+      .reduce<Point[] | null>((a, b) => (a && pathLength(a) >= pathLength(b) ? a : b), null);
+    if (longest === null || pathLength(longest) < labelLength(way.name, fontSize)) way.labelMode = "hidden";
+    else way.labels = [labelPosAt(map, way, pointOnPath(longest, 0.5), runs)];
   };
-  /** The street or area is (partly) inside, its label placed if cut. */
-  const kept = (o: Street | Park | Sea, pieces: Point[][]): boolean => {
+  /** The street or area is (partly) inside, its label placed if cut, or if an area's is outside the box. */
+  const kept = (kind: ObjectKind, o: Street | Park | Sea, pieces: Point[][], outline: Point[]): boolean => {
     const inside = cut(pieces);
-    if (inside === null) return true;
-    if (inside.length === 0) return false;
-    if ("controls" in o) lineLabel(o, streetPath(o));
-    else centerLabel(o, inside);
+    if (inside?.length === 0) return false;
+    if (!("controls" in o)) areaLabel(kind, o, outline, inside === null);
+    else if (inside !== null) lineLabel(o, streetPath(o));
     return true;
   };
   const doomed: ObjectRef[] = [];
   const owned = new Set([...map.grids.flatMap((g) => g.streets), ...map.stations.flatMap((s) => s.railways)]);
   for (const s of map.streets) {
-    if (!owned.has(s.id) && !kept(s, roadPieces(s))) doomed.push({ kind: "street", id: s.id });
+    if (!owned.has(s.id) && !kept("street", s, roadPieces(s), [])) doomed.push({ kind: "street", id: s.id });
   }
   for (const g of map.grids) {
     const streets = g.streets.map((id) => map.getStreet(id)).filter((s): s is Street => s !== undefined);
@@ -283,24 +297,33 @@ export function cropMap(map: CityMap, [x1, y1, x2, y2]: Box): void {
     }
   }
   for (const s of map.stations) {
-    const railways = stationRailways(map, s).map((r) => kept(r, roadPieces(r)));
-    if (!kept(s, convexPieces(s.points)) && !railways.some(Boolean)) doomed.push({ kind: "station", id: s.id });
-  }
-  const polygon = (a: Park) => convexPieces(a.points);
-  const shaped = (a: Park) => convexPieces(shapeOutline((a as Building | Castle).shape, a.points));
-  const shore = (a: Park) => roadPieces(a as Shore);
-  const areas: [ObjectKind, (a: Park) => Point[][]][] = [
-    ["park", polygon], ["district", polygon], ["building", shaped], ["castle", shaped],
-    ["block", (a) => convexPieces(blockOutline(a as Block))],
-    ["square", shore], ["basin", shore], ["sea", shore], ["island", shore],
-  ];
-  for (const [kind, pieces] of areas) {
-    for (const a of map.items(kind) as Park[]) {
-      if (!kept(a, pieces(a))) doomed.push({ kind, id: a.id });
+    const railways = stationRailways(map, s).map((r) => kept("street", r, roadPieces(r), []));
+    if (!kept("station", s, convexPieces(s.points), s.points) && !railways.some(Boolean)) {
+      doomed.push({ kind: "station", id: s.id });
     }
   }
+  const polygon = (a: Park) => a.points;
+  const shaped = (a: Park) => shapeOutline((a as Building | Castle).shape, a.points);
+  const shore = (a: Park) => roadOutline(a as Shore);
+  const areas: [ObjectKind, (a: Park) => Point[]][] = [
+    ["park", polygon], ["district", polygon], ["building", shaped], ["castle", shaped],
+    ["block", (a) => blockOutline(a as Block)],
+    ["square", shore], ["basin", shore], ["sea", shore], ["island", shore],
+  ];
+  for (const [kind, outline] of areas) {
+    for (const a of map.items(kind) as Park[]) {
+      const shape = outline(a);
+      const pieces = outline === shore ? roadPieces(a as Shore) : convexPieces(shape);
+      if (!kept(kind, a, pieces, shape)) doomed.push({ kind, id: a.id });
+    }
+  }
+  // A landmark's label is left out if it does not fit inside; one with no icon, only its label, is deleted.
   for (const l of map.landmarks) {
-    if (!within([l.x, l.y])) doomed.push({ kind: "landmark", id: l.id });
+    const fontSize = map.style.fontSize * (l.kind === "Area" ? AREA_FONT_SCALE : 1);
+    const length = labelLength(l.name, fontSize, l.kind === "Area" ? fontSize * AREA_LETTER_SPACING : 0);
+    const fitting = !hasLabel(l) || fits(labelBox([l.x + l.labelDx, l.y + l.labelDy], length, fontSize));
+    if (!within([l.x, l.y]) || (!fitting && isIconless(l.kind))) doomed.push({ kind: "landmark", id: l.id });
+    else if (!fitting) l.labelMode = "hidden";
   }
   for (const f of map.fringes) {
     const line = fringeLabelPath(map, f, runs);
@@ -311,6 +334,12 @@ export function cropMap(map: CityMap, [x1, y1, x2, y2]: Box): void {
   for (const ref of doomed) map.delete(ref);
   for (const ref of movableRefs(map, () => true)) shiftObject(map, ref, -x1, -y1);
   for (const sea of map.seas) shiftObject(map, { kind: "sea", id: sea.id }, -x1, -y1);
+  // The title and scale bar keep about their share of the canvas width.
+  const ratio = (x2 - x1) / map.width;
+  if (map.title) map.title.fontSize *= ratio;
+  if (map.scaleBar) {
+    map.scaleBar.length = Math.max(SCALE_BAR_STEP, Math.round((map.scaleBar.length * ratio) / SCALE_BAR_STEP) * SCALE_BAR_STEP);
+  }
   map.width = x2 - x1;
   map.height = y2 - y1;
   for (const sea of map.seas) fitSea(sea, map.width, map.height);

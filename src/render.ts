@@ -70,7 +70,7 @@ import {
 } from "./model";
 import {
   AREA_FONT_SCALE, AREA_LABEL_COLOR, AREA_LETTER_SPACING, BORDER_COLOR, BORDER_FILL, BORDER_STROKE_WIDTH, TITLE_FRAME_WIDTH,
-  TITLE_MARGIN, TITLE_PADDING, CASTLE_WALL_COLOR, CASTLE_WALL_WIDTH, DISTRICT_COLORS, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING, DISTRICT_STROKE_WIDTH,
+  TITLE_MARGIN, TITLE_PADDING, SUBTITLE_GAP, SUBTITLE_SCALE, CASTLE_WALL_COLOR, CASTLE_WALL_WIDTH, DISTRICT_COLORS, DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING, DISTRICT_STROKE_WIDTH,
   FONT_FAMILY, type MapStyle, PARK_STROKE_WIDTH, RAILWAY_LINE_WIDTH, RAILWAY_TIE_LENGTH, RAILWAY_TIE_SPACING,
   RAILWAY_TIE_WIDTH, SCALE_BAR_FONT_SIZE, SCALE_BAR_HEIGHT, SCALE_BAR_PARTS, STREET_STROKE_WIDTH, toPixels,
   TUNNEL_DASHES,
@@ -461,33 +461,43 @@ function renderBorder(doc: Document, map: CityMap, b: Border): SVGPathElement {
 }
 
 /**
- * The title: its text, in a framed box filled in the land color if enclosed,
- * TITLE_MARGIN font sizes in from the canvas edges it is placed by (and from
- * the border), its box TITLE_PADDING font sizes round the text, enclosed or not.
+ * The title: its text, and its subtitle, if any, centred under it in a
+ * smaller font (SUBTITLE_SCALE, SUBTITLE_GAP below), in a framed box filled
+ * in the land color if enclosed, TITLE_MARGIN font sizes in from the canvas
+ * edges it is placed by (and from the border), its box TITLE_PADDING font
+ * sizes round the lines, enclosed or not.
  */
 function renderTitle(doc: Document, map: CityMap, t: Title): SVGGElement {
   const g = svgEl(doc, "g", {
     class: "title", "data-title": "1", "data-text": t.text,
+    ...(t.subtitle ? { "data-subtitle": t.subtitle } : {}),
     "data-vertical": t.vertical, "data-horizontal": t.horizontal,
     "data-enclosed": String(t.enclosed), "data-font-size": t.fontSize, "data-color": t.color,
   });
-  const pad = TITLE_PADDING * t.fontSize;
+  const f = t.fontSize;
+  const pad = TITLE_PADDING * f;
+  const sub = t.subtitle ? SUBTITLE_SCALE * f : 0;
   // Estimated, not measured: the frame, kept in the file, is the same on every machine.
-  const [w, h] = [estimatedLength(t.text, t.fontSize) + 2 * pad, t.fontSize + 2 * pad];
-  const [x, y] = slotCorner(map, t, w, h, t.fontSize);
+  const w = Math.max(estimatedLength(t.text, f), t.subtitle ? estimatedLength(t.subtitle, sub) : 0) + 2 * pad;
+  const h = f + (t.subtitle ? SUBTITLE_GAP * f + sub : 0) + 2 * pad;
+  const [x, y] = slotCorner(map, t, w, h, f);
   if (t.enclosed) {
     g.append(svgEl(doc, "rect", {
       "data-title": "1", x, y, width: w, height: h,
       fill: map.style.landColor, stroke: BORDER_COLOR, "stroke-width": TITLE_FRAME_WIDTH,
     }));
   }
-  const text = svgEl(doc, "text", {
-    "data-title": "1", x: x + w / 2, y: y + h / 2,
-    "text-anchor": "middle", "dominant-baseline": "central",
-    "font-family": FONT_FAMILY, "font-size": t.fontSize, fill: t.color,
-  });
-  text.textContent = t.text;
-  g.append(text);
+  const line = (content: string, at: number, fontSize: number) => {
+    const text = svgEl(doc, "text", {
+      "data-title": "1", x: x + w / 2, y: at,
+      "text-anchor": "middle", "dominant-baseline": "central",
+      "font-family": FONT_FAMILY, "font-size": fontSize, fill: t.color,
+    });
+    text.textContent = content;
+    g.append(text);
+  };
+  line(t.text, y + pad + f / 2, f);
+  if (t.subtitle) line(t.subtitle, y + pad + f + SUBTITLE_GAP * f + sub / 2, sub);
   return g;
 }
 

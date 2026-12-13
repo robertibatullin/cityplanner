@@ -550,9 +550,13 @@ describe("SVG file format", () => {
     expect(parseMap(serializeMap(m))).toMatchObject({ border: null, title: null, scaleBar: null });
     m.border = { width: 12 };
     m.title = {
-      text: "Old Town & Port", vertical: "bottom", horizontal: "right", enclosed: false,
+      text: "Old Town & Port", subtitle: "", vertical: "bottom", horizontal: "right", enclosed: false,
       fontSize: 40, color: "#aa0000",
     };
+    // No subtitle: no attribute, as in files of older versions.
+    expect(serializeMap(m)).not.toContain("data-subtitle");
+    expect(parseMap(serializeMap(m)).title).toEqual(m.title);
+    m.title.subtitle = "1850";
     m.scaleBar = { length: 250, vertical: "top", horizontal: "left" };
     const loaded = parseMap(serializeMap(m));
     expect(loaded.border).toEqual(m.border);
@@ -561,7 +565,10 @@ describe("SVG file format", () => {
     const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
     const layers = Array.from(doc.documentElement.children).map((el) => el.getAttribute("class"));
     expect(layers.slice(-3)).toEqual(["border", "title", "scale-bar"]);
-    expect(doc.querySelector("g.title text")!.textContent).toBe("Old Town & Port");
+    const lines = Array.from(doc.querySelectorAll("g.title text"));
+    expect(lines.map((t) => t.textContent)).toEqual(["Old Town & Port", "1850"]);
+    expect(lines.map((t) => Number(t.getAttribute("font-size")))).toEqual([40, 20]); // the subtitle smaller
+    expect(Number(lines[1].getAttribute("y"))).toBeGreaterThan(Number(lines[0].getAttribute("y")));
     expect(doc.querySelector("g.title rect")).toBeNull(); // not enclosed
   });
 

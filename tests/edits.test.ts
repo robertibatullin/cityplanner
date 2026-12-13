@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   controlPoints, cropMap, freeLabelPos, labelsApart, mapPoints, movableRefs, shiftObject, stationRailways,
 } from "../src/edits";
-import { CityMap } from "../src/model";
+import { areaCenter, type Point, pointInPolygon } from "../src/geometry";
+import { labelSpot } from "../src/labels";
+import { CityMap, DEFAULT_SCALE_BAR, DEFAULT_TITLE } from "../src/model";
 
 describe("map edits", () => {
   it("move a station with its railways, and a grid's streets with its polygon", () => {
@@ -49,5 +51,53 @@ describe("map edits", () => {
     expect(map.streets[0].points).toEqual([[-50, 50], [150, 50]]);
     expect(cutStreet.labels[0]).toBeGreaterThan(0.5); // to the middle of its part inside
     expect([map.width, map.height]).toEqual([200, 200]);
+  });
+
+  it("crop a map: the title and scale bar scale with the canvas width, the bar to whole 100 m", () => {
+    const map = new CityMap(1200, 800);
+    const title = map.title = { ...DEFAULT_TITLE, fontSize: 36 };
+    const bar = map.scaleBar = { ...DEFAULT_SCALE_BAR, length: 500 };
+    cropMap(map, [0, 0, 400, 400]); // a third of the width
+    expect(title.fontSize).toBeCloseTo(12);
+    expect(bar.length).toBe(200); // 166.7 m, rounded
+    bar.length = 100;
+    cropMap(map, [0, 0, 100, 100]);
+    expect(bar.length).toBe(100); // never shorter
+  });
+
+  it("crop a map: a cut area's label lies inside its part; a label with no room inside is hidden", () => {
+    const map = new CityMap();
+    // A district whose part inside is a U round the central one: its centroid lies in the central one.
+    const u = map.addDistrict([[0, 0], [100, 0], [100, 300], [500, 300], [500, 0], [600, 0], [600, 500], [0, 500]]);
+    u.name = "Outer";
+    map.addDistrict([[100, 0], [500, 0], [500, 300], [100, 300]]).name = "Central";
+    // Streets cut by the top edge: one reaching well inside, one barely.
+    const long = map.addStreet([[300, -100], [300, 350]]);
+    long.name = "Long";
+    const short = map.addStreet([[400, -100], [400, 5]]);
+    short.name = "Short street";
+    // A landmark whose label sticks out at the top, and an area name there.
+    const museum = map.addLandmark("Museum", 450, 4);
+    museum.labelDy = -10;
+    map.addLandmark("Area", 300, 2).name = "Old town";
+    cropMap(map, [0, 0, 600, 400]);
+
+    const [cx, cy] = areaCenter(u);
+    expect(pointInPolygon([cx + u.labelDx, cy + u.labelDy], u.points)).toBe(true);
+    expect(long.labelMode).toBeUndefined();
+    expect(short.labelMode).toBe("hidden");
+    expect(museum.labelMode).toBe("hidden");
+    expect(map.landmarks.map((l) => l.kind)).toEqual(["Museum"]);
+  });
+
+  it("find the place with most room for a label inside a polygon and a box", () => {
+    const square: Point[] = [[0, 0], [100, 0], [100, 100], [0, 100]];
+    const [x, y] = labelSpot(square, [0, 0, 100, 100], 40, 10)!;
+    expect(x).toBeCloseTo(50, -1);
+    expect(y).toBeCloseTo(50, -1);
+    expect(labelSpot(square, [0, 0, 100, 100], 120, 10)).toBeNull(); // longer than the box
+    const [x2] = labelSpot(square, [-100, 0, 200, 100], 120, 10)!; // sticks out of the polygon only
+    expect(x2).toBeCloseTo(50, -1);
+    expect(labelSpot(square, [0, 0, 100, 8], 40, 10)).toBeNull(); // too low a strip
   });
 });

@@ -851,11 +851,13 @@ describe("New from visible", () => {
     expect(editor.map.title).not.toBeNull();
     expect(editor.map.streets.map((s) => s.id)).toEqual([cutStreet.id]);
     expect(editor.map.streets[0].points).toEqual([[-100, 150], [200, 150]]);
-    expect(editor.map.streets[0].labels[0]).toBeCloseTo(2 / 3); // middle of its part inside
+    // Middle of its part inside, kept half its font size (12) in from the edge.
+    expect(editor.map.streets[0].labels[0]).toBeCloseTo((100 + 6 + 300) / 2 / 300);
     expect(editor.map.parks.map((p) => p.id)).toEqual([inner.id, cutPark.id]);
     expect(editor.map.parks[0]).toMatchObject({ points: [[100, 50], [200, 50], [200, 150], [100, 150]], labelDx: 10 });
-    expect(editor.map.parks[1].labelDx).toBeCloseTo(-50);
-    expect(editor.map.parks[1].labelDy).toBeCloseTo(0);
+    // In the middle of its part inside, to a grid step (see labels.labelSpot).
+    expect(Math.abs(editor.map.parks[1].labelDx + 50)).toBeLessThan(1);
+    expect(Math.abs(editor.map.parks[1].labelDy)).toBeLessThan(2);
     expect(editor.map.landmarks).toMatchObject([{ x: 50, y: 50 }]);
   });
 

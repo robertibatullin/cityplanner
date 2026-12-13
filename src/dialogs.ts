@@ -3,10 +3,11 @@
  * messages. Keys typed in them are not editor hotkeys.
  */
 
+/** A field of a form. A yes-or-no setting is a checkbox: its value true or false, entered as "true" or "false". */
 export interface FormField {
   label: string;
-  type: "color" | "number" | "select" | "text";
-  value: string | number;
+  type: "checkbox" | "color" | "number" | "select" | "text";
+  value: string | number | boolean;
   min?: number;
   max?: number;
   /** The choices of a select field: its value is one of them. */
@@ -81,7 +82,8 @@ export function showForm(title: string, fields: FormField[]): Promise<string[] |
       }
       const input = document.createElement("input");
       input.type = field.type;
-      input.value = String(field.value);
+      if (field.type === "checkbox") input.checked = field.value === true;
+      else input.value = String(field.value);
       if (field.type === "number") {
         input.required = true;
         input.step = "any";
@@ -105,14 +107,15 @@ export function showForm(title: string, fields: FormField[]): Promise<string[] |
     };
     form.addEventListener("submit", (e) => {
       e.preventDefault();
-      close(inputs.map((input) => input.value));
+      close(inputs.map((input) =>
+        (input instanceof HTMLInputElement && input.type === "checkbox" ? String(input.checked) : input.value)));
     });
     cancel.addEventListener("click", () => close(null));
     form.addEventListener("keydown", (e) => {
       if (e.key === "Escape") close(null);
     });
     inputs[0]?.focus();
-    if (inputs[0] instanceof HTMLInputElement) inputs[0].select();
+    if (inputs[0] instanceof HTMLInputElement && inputs[0].type !== "checkbox") inputs[0].select();
   });
 }
 
