@@ -5,7 +5,7 @@ import {
   CLASH_MESSAGES, Editor, ISLAND_QUAY_MESSAGE, LABEL_OVERLAP_MESSAGE, MIN_PAGE_SIZE, OTHER_SHORE_MESSAGE, PASTE_OFFSET, SLOT_MESSAGES,
   SMALL_PAGE_MESSAGE, SURFACE_MESSAGES,
 } from "../src/editor";
-import { findJunctions, narrowestPart, shapeOutline } from "../src/geometry";
+import { findJunctions, narrowestPart, type Point, shapeOutline } from "../src/geometry";
 import { askLayers } from "../src/menus";
 import { fringeShores, shoreRuns } from "../src/shores";
 import {
@@ -1713,6 +1713,45 @@ describe("Coordinate grid", () => {
     mouse("mousemove", 180, 150, {}, document.body);
     expect(editor.map.buildings[0].points).toEqual([[100, 100], [180, 100], [180, 180], [100, 180]]);
     mouse("mouseup", 180, 150, {}, document.body);
+  });
+
+  it("makes a cross symmetrical on Ctrl+drag of any corner: its box square, its arms centred, equally wide", () => {
+    const cross: Point[] = [[100, 100], [220, 100], [220, 180], [100, 180], [145, 130], [175, 150]];
+    const points = () => editor.map.buildings[0].points;
+    const expectAt = (want: Point[]) => {
+      expect(points()).toHaveLength(want.length);
+      points().forEach(([x, y], i) => {
+        expect(x).toBeCloseTo(want[i][0]);
+        expect(y).toBeCloseTo(want[i][1]);
+      });
+    };
+    editor.tool = "select";
+    const handle = (i: number) => host.querySelector(`circle.handle[data-handle="${i}"]`)!;
+    // An inner corner: the box (100,100)-(220,180) squared round its centre (160,140) to 120;
+    // the arms as wide as the farther of the corner's distances from the middle lines: 2 × 25.
+    editor.map.addBuilding("cross", cross);
+    editor.select({ kind: "building", id: 1 });
+    mouse("mousedown", 145, 130, { ctrlKey: true }, handle(4));
+    mouse("mousemove", 135, 125, {}, document.body);
+    expectAt([[100, 80], [220, 80], [220, 200], [100, 200], [135, 115], [185, 165]]);
+    // Past the centre: refused, the cross staying.
+    mouse("mousemove", 170, 150, {}, document.body);
+    expectAt([[100, 80], [220, 80], [220, 200], [100, 200], [135, 115], [185, 165]]);
+    mouse("mouseup", 170, 150, {}, document.body);
+    // A box corner: the box square as a box's, (100,100)-(240,240); the arms a quarter of its
+    // side, as they were of theirs on average (30 of 120, 20 of 80), centred at (170,170).
+    editor.map.setItems("building", []);
+    editor.map.addBuilding("cross", cross);
+    editor.select({ kind: "building", id: editor.map.buildings[0].id });
+    mouse("mousedown", 220, 180, { ctrlKey: true }, handle(2));
+    mouse("mousemove", 240, 190, {}, document.body);
+    mouse("mouseup", 240, 190, {}, document.body);
+    expectAt([[100, 100], [240, 100], [240, 240], [100, 240], [152.5, 152.5], [187.5, 187.5]]);
+    // Without Ctrl, an inner corner moves alone.
+    mouse("mousedown", 187.5, 187.5, {}, handle(5));
+    mouse("mousemove", 197.5, 187.5, {}, document.body);
+    mouse("mouseup", 197.5, 187.5, {}, document.body);
+    expectAt([[100, 100], [240, 100], [240, 240], [100, 240], [152.5, 152.5], [197.5, 187.5]]);
   });
 
   it("resizes a free-form polygon around its centre on Ctrl+drag of a vertex, keeping its shape", () => {

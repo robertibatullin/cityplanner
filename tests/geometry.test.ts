@@ -185,6 +185,13 @@ describe("curve", () => {
       .toEqual([]);
     expect(joinLines([line([0, 0], [100, 0]), line([200, -100], [200, 100])], 10, 30).controls)
       .toEqual([]);
+    // Overshooting: the first runs 10 past the second's line, x = 90; cut back to the corner
+    // (90,0), not joined back to (90,10), and turned there by the arc that fits, of radius 10.
+    expect(joinLines([line([0, 0], [100, 0]), line([90, 10], [90, 100])], 10, 30))
+      .toEqual({ points: [[0, 0], [80, 0], [90, 0], [90, 10], [90, 100]], controls: [2] });
+    // Overshooting further than the radius: a straight join, as a T's would be.
+    expect(joinLines([line([0, 0], [150, 0]), line([90, 10], [90, 100])], 10, 30).points)
+      .toEqual([[0, 0], [150, 0], [90, 10], [90, 100]]);
     // Ends nearer than minLength become one point: the next line is shifted there, not turned.
     expect(joinLines([line([0, 0], [100, 0]), line([105, 0], [200, 0])], 10, 30).points)
       .toEqual([[0, 0], [100, 0], [195, 0]]);

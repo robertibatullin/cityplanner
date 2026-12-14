@@ -131,10 +131,12 @@ export function turnRadius(s: Pick<Street, "type" | "width">): number {
  * turned, to start where those joined so far end. Others are joined as a road turns:
  * each line runs on straight along its tangent at that end toward where the
  * two tangents meet, the corner rounded off by a circular arc of the radius
- * given, or smaller, as large as fits between the ends. If the tangents do
- * not meet ahead of both ends, or the arc's points would come closer than
- * minLength, by a straight line. The ends joined become points the line
- * passes through.
+ * given, or smaller, as large as fits between the ends. Lines overshooting
+ * each other, the tangents meeting behind an end on its straight end segment
+ * no further than the radius from it, have that end cut back to where the
+ * tangents meet (see overshoot). If the tangents do not meet ahead of both
+ * ends, or the arc's points would come closer than minLength, by a straight
+ * line. The ends joined become points the line passes through.
  */
 export function joinLines(lines: StreetLine[], minLength: number, radius: number): StreetLine {
   let line = lines[0];
@@ -161,19 +163,51 @@ export function joinLines(lines: StreetLine[], minLength: number, radius: number
 /**
  * The line closed: its end joined back to its start as joinLines joins the
  * ends of two lines, as if merged with itself (the turn rounded off, or a
- * straight line), its start repeated as its last point. Ends closer than
- * minLength become one point: the end is put at the start.
+ * straight line; overshooting ends cut back), its start repeated as its last
+ * point. Ends closer than minLength become one point: the end is put at the
+ * start.
  */
 export function closeLine({ points, controls }: StreetLine, minLength: number, radius: number): StreetLine {
   const n = points.length;
   const [p, e] = points.slice(-2);
   const [s, q] = points;
   if (dist(e, s) < minLength) return { points: [...points.slice(0, -1), s], controls: controls.slice() };
-  const join = turn(e, [e[0] - p[0], e[1] - p[1]], s, [s[0] - q[0], s[1] - q[1]], minLength, radius);
+  let [cutE, cutS] = overshoot(e, p, !controls.includes(n - 2), s, q, !controls.includes(1), radius);
+  // A line of 3 points cut at both ends would be one point.
+  if (n < 4) [cutE, cutS] = cutE && cutS ? [false, false] : [cutE, cutS];
+  // Cut ends dropped: the line then ends at p, starts at q, as straight on.
+  const kept = points.slice(cutS ? 1 : 0, cutE ? -1 : n);
+  const keptControls = controls.map((i) => i - (cutS ? 1 : 0));
+  const [start, end] = [kept[0], kept.at(-1)!];
+  const join = turn(end, [e[0] - p[0], e[1] - p[1]], start, [s[0] - q[0], s[1] - q[1]], minLength, radius);
   return {
-    points: [...points, ...join.points, s],
-    controls: [...controls, ...join.controls.map((k) => n + k)],
+    points: [...kept, ...join.points, start],
+    controls: [...keptControls, ...join.controls.map((k) => kept.length + k)],
   };
+}
+
+/**
+ * Which of the ends e, reached from p, and s, left toward q, are cut back
+ * where two lines overshoot each other: their tangents meet behind such an
+ * end, on its end segment, straight (eStraight, sStraight), no further than
+ * reach from it. Cut back to the segment's other point, the line then
+ * passes straight on through where the tangents meet, as before, and turns
+ * there. Only if that is then ahead of both ends: neither otherwise.
+ */
+function overshoot(e: Point, p: Point, eStraight: boolean, s: Point, q: Point, sStraight: boolean,
+  reach: number): [boolean, boolean] {
+  const [lp, lq] = [dist(e, p), dist(s, q)];
+  if (lp < 1e-9 || lq < 1e-9) return [false, false];
+  const [dx, dy] = [(e[0] - p[0]) / lp, (e[1] - p[1]) / lp];
+  const [fx, fy] = [(s[0] - q[0]) / lq, (s[1] - q[1]) / lq];
+  const den = cross(dx, dy, fx, fy);
+  if (Math.abs(den) < 1e-9) return [false, false];
+  const [wx, wy] = [s[0] - e[0], s[1] - e[1]];
+  const t = cross(wx, wy, fx, fy) / den;
+  const u = cross(wx, wy, dx, dy) / den;
+  const cutE = t <= 0 && eStraight && -t <= reach && -t < lp;
+  const cutS = u <= 0 && sStraight && -u <= reach && -u < lq;
+  return (t > 0 || cutE) && (u > 0 || cutS) ? [cutE, cutS] : [false, false];
 }
 
 /** Most a turn's arc turns per Bezier it is drawn with: near a circle (radians). */
@@ -193,11 +227,17 @@ function joinTwo(a: StreetLine, b: StreetLine, minLength: number, radius: number
       controls: [...a.controls, ...b.controls.map((i) => i + n - 1)],
     };
   }
-  const join = turn(e, [e[0] - p[0], e[1] - p[1]], s, [s[0] - q[0], s[1] - q[1]], minLength, radius);
+  const [cutE, cutS] = overshoot(e, p, !a.controls.includes(n - 2), s, q, !b.controls.includes(1), radius);
+  // Cut ends dropped: a then ends at p, b starts at q, as straight on.
+  const head = cutE ? a.points.slice(0, -1) : a.points;
+  const tail = cutS ? b.points.slice(1) : b.points;
+  const join = turn(head.at(-1)!, [e[0] - p[0], e[1] - p[1]], tail[0], [s[0] - q[0], s[1] - q[1]],
+    minLength, radius);
+  const m = head.length + join.points.length;
   return {
-    points: [...a.points, ...join.points, ...b.points],
-    controls: [...a.controls, ...join.controls.map((k) => n + k),
-      ...b.controls.map((i) => i + n + join.points.length)],
+    points: [...head, ...join.points, ...tail],
+    controls: [...a.controls, ...join.controls.map((k) => head.length + k),
+      ...b.controls.map((i) => i + m - (cutS ? 1 : 0))],
   };
 }
 
@@ -821,6 +861,38 @@ export function alignInnerCorners(shape: AnyShape, points: Point[], moved: numbe
   const [x] = boxLocal(frame, points[moved]);
   const [, y] = boxLocal(frame, points[other]);
   return points.map((p, i) => (i === other ? boxPoint(frame, x, y) : p));
+}
+
+/**
+ * A cross's points with its point `moved` taken toward p, the cross made
+ * symmetrical: its box square, its arms centred and equally wide (see
+ * BUILDING_SHAPES). A box corner (0-3) goes where squareCorner puts it, the
+ * opposite corner fixed, the arms as wide a share of the side as they were
+ * on average. An inner corner (4, 5) sets the arms' width, as near p as the
+ * farther of its distances across the box's middle lines makes it, the box
+ * squared round its centre to its longer side. Null if a side would get
+ * shorter than minSize (see resizeBox).
+ */
+export function symmetricCross(points: Point[], moved: number, p: Point, minSize: number): Point[] | null {
+  const frame = boxFrame(points);
+  let box: Point[] | null;
+  let half: number; // half the arms' width
+  if (moved < 4) {
+    const corner = squareCorner(points, moved, p);
+    box = resizeBox(points.slice(0, 4), moved,
+      [corner[0] - points[moved][0], corner[1] - points[moved][1]], minSize);
+    const [[left, top], [right, bottom]] = points.slice(4).map((q) => boxLocal(frame, q));
+    const share = ((right - left) / frame.hw + (bottom - top) / frame.hh) / 4;
+    half = box ? share * boxFrame(box).hw : 0;
+  } else {
+    const side = Math.max(frame.hw, frame.hh);
+    box = boxCorners(frame.c, frame.u, side, side);
+    const [x, y] = boxLocal(frame, p);
+    half = moved === 4 ? Math.max(-x, -y) : Math.max(x, y);
+  }
+  if (!box) return null;
+  const next = boxFrame(box);
+  return [...box, boxPoint(next, -half, -half), boxPoint(next, half, half)];
 }
 
 /**

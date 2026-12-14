@@ -8,7 +8,7 @@ import {
   convexPieces, curvePoints, edgeCorners, edgeDistance, fitSea, joinLines, type Junction, junctionKey,
   minWidth, narrowestPart, nearestEdgePoint, pathLength, type Point, pointInPolygon, pointOnPath, polygonCenter,
   projectOnPath, resizeBox, roadOutline, roadSides, rotatePoint, seaOutline, shapeBox,
-  shapeFits, shapeOutline, sharedAreas, signedArea, splitLine, squareCorner, stationEnds,
+  shapeFits, shapeOutline, sharedAreas, signedArea, splitLine, squareCorner, stationEnds, symmetricCross,
   turnRadius, withShapeCache,
 } from "./geometry";
 import { blockBuildings, blockFrame, blockMoveAllowed, suburbanPlots } from "./blocks";
@@ -1857,19 +1857,26 @@ export class Editor {
   /**
    * Ctrl+drag of a box corner (see boxOf): a drag step that keeps the box
    * square, its opposite corner fixed (see geometry.squareCorner), so an
-   * ellipse stays a circle. Not snapped to the coordinate grid. Null for
-   * other points and objects.
+   * ellipse stays a circle; of any corner of a cross, box or inner, one that
+   * keeps it symmetrical: its box square, its arms centred and equally wide
+   * (see geometry.symmetricCross). Not snapped to the coordinate grid. Null
+   * for other points and objects.
    */
   private moveSquare(ref: ObjectRef, index: number): Drag["move"] | null {
     const box = this.boxOf(ref);
-    if (!box || index >= 4) return null;
-    let want = box[index]; // where the mouse has taken the corner
+    if (!box) return null;
+    const shaped = this.map.get(ref.kind, ref.id);
+    const cross = !!shaped && "shape" in shaped && shaped.shape === "cross";
+    if (index >= (cross ? 6 : 4)) return null;
+    let want = box[index]; // where the mouse has taken the point
     return (from, to) => {
       const next: Point = [want[0] + to[0] - from[0], want[1] + to[1] - from[1]];
-      const corners = this.boxOf(ref)!;
-      if (!this.moveControlPoint(ref, index, corners[index], squareCorner(corners, index, next))) {
-        return false;
-      }
+      const points = this.boxOf(ref)!;
+      const symmetric = cross ? symmetricCross(points, index, next, MIN_STREET_LENGTH) : null;
+      const moved = cross
+        ? symmetric !== null && this.setAreaPoints(ref, symmetric)
+        : this.moveControlPoint(ref, index, points[index], squareCorner(points, index, next));
+      if (!moved) return false;
       want = next;
       return true;
     };
