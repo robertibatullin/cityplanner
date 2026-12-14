@@ -6,6 +6,7 @@ import {
 } from "../src/labels";
 import { CityMap } from "../src/model";
 import { renderMap } from "../src/render";
+import { serializeMap } from "../src/svgio";
 import { FONT, street } from "./helpers";
 
 const square = (x: number, y: number, size = 10): Point[] =>
@@ -110,15 +111,17 @@ describe("decluttered rendering", () => {
   const labelTexts = (svg: SVGSVGElement) =>
     Array.from(svg.querySelectorAll("text.label"), (t) => t.textContent);
 
-  it("leaves out overlapping labels and street labels longer than their streets, in the view only", () => {
+  it("leaves out overlapping labels and street labels longer than their streets, in the file as at 100 %", () => {
     const m = new CityMap(900, 600);
     m.addStreet([[0, 100], [400, 100]], [], 20).name = "Long Avenue";
     m.addStreet([[200, 40], [200, 160]], [], 20).name = "Cross Lane"; // crosses the avenue's label
     m.addStreet([[500, 500], [520, 500]], [], 20).name = "Too short for its name";
     m.addPark([[600, 0], [800, 0], [800, 200], [600, 200]]).name = "Park";
 
-    expect(labelTexts(renderMap(document, m))).toHaveLength(4);
     expect(labelTexts(renderMap(document, m, 1))).toEqual(["Park", "Long Avenue"]);
+    expect(labelTexts(renderMap(document, m))).toEqual(labelTexts(renderMap(document, m, 1)));
+    expect(new DOMParser().parseFromString(serializeMap(m), "image/svg+xml")
+      .querySelectorAll("text.label")).toHaveLength(2);
   });
 
   it("fits a street's label into it, left out if too small to read on screen", () => {
@@ -127,8 +130,9 @@ describe("decluttered rendering", () => {
     const fontSize = (svg: SVGSVGElement) =>
       Number(svg.querySelector("text.label")?.getAttribute("font-size"));
 
-    expect(fontSize(renderMap(document, m))).toBeCloseTo(9 / (1 + 2 * LABEL_PADDING), 2);
+    expect(fontSize(renderMap(document, m, 2))).toBeCloseTo(9 / (1 + 2 * LABEL_PADDING), 2);
     expect(MIN_LABEL_SIZE).toBeGreaterThan(9 / (1 + 2 * LABEL_PADDING));
+    expect(labelTexts(renderMap(document, m))).toEqual([]); // the file, at 100 %
     expect(labelTexts(renderMap(document, m, 1))).toEqual([]);
     expect(labelTexts(renderMap(document, m, 2))).toEqual(["Lane"]);
   });

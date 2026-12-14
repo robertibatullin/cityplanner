@@ -135,18 +135,18 @@ export function mapLayout(map: CityMap): MapLayout {
 }
 
 /**
- * The picture of the map, laid out by its layout (see mapLayout). Given the
- * zoom, as the editor shows it at that
- * zoom: labels are left out that would overlap more important ones, or that
- * are longer than their streets, or whose text fitted into a street is
- * smaller than MIN_LABEL_SIZE on screen (see labels.ts). At any zoom or
- * none, a label sticking out of the canvas is left out, unless shown from its
- * object's menu (labelMode "shown"): zooming in, it may fit. The ids of its
- * definitions (label paths, masks, clips, filters) begin with `idPrefix`, so
- * that two pictures in one page do not share them.
+ * The picture of the map, laid out by its layout (see mapLayout), as the
+ * editor shows it at the zoom; the file is the picture at 100 %, the same
+ * labels shown and left out as in the editor there. Labels are left out that
+ * would overlap more important ones, or that are longer than their streets,
+ * or whose text fitted into a street is smaller than MIN_LABEL_SIZE on
+ * screen, or that stick out of the canvas (see labels.ts), unless shown from
+ * their object's menu (labelMode "shown"): zooming in, they may fit. The ids
+ * of its definitions (label paths, masks, clips, filters) begin with
+ * `idPrefix`, so that two pictures in one page do not share them.
  */
 export function renderMap(
-  doc: Document, map: CityMap, zoom?: number, layout?: MapLayout, idPrefix = "",
+  doc: Document, map: CityMap, zoom = 1, layout?: MapLayout, idPrefix = "",
 ): SVGSVGElement {
   // The shapes' outlines and pieces computed once (see withShapeCache).
   return withShapeCache(() => drawMap(doc, map, zoom, layout ?? mapLayout(map), idPrefix));
@@ -159,7 +159,7 @@ interface Defs {
 }
 
 function drawMap(
-  doc: Document, map: CityMap, zoom: number | undefined, layout: MapLayout, idPrefix: string,
+  doc: Document, map: CityMap, zoom: number, layout: MapLayout, idPrefix: string,
 ): SVGSVGElement {
   const st = map.style;
   const svg = svgEl(doc, "svg", {
@@ -404,7 +404,7 @@ function drawMap(
     tunnelSides.append(...renderTunnel(doc, r, tunnelLayers(r, true), tunnel.covers, st));
   }
   // A label fitted into a street, waterway or fringe too narrow to read on screen is left out.
-  const readable = (fontSize: number) => zoom === undefined || fontSize * zoom >= MIN_LABEL_SIZE;
+  const readable = (fontSize: number) => fontSize * zoom >= MIN_LABEL_SIZE;
   // Street and waterway labels last.
   for (const s of map.streets.filter(hasLabel)) {
     // Each label of a street is shown or left out on its own.
@@ -426,13 +426,11 @@ function drawMap(
       addLabel(f, [text], LABEL_RANKS.street, boxes ?? [], f.width * pathLength(line));
     });
   }
-  // A label sticking out of the canvas is left out, in the editor at its zoom, unless forced.
+  // A label sticking out of the canvas is left out, unless forced.
   const e = 1e-6; // touching the edge is inside
   const inCanvas = (area: LabelArea) => area.boxes.flat()
     .every(([x, y]) => x >= -e && x <= map.width + e && y >= -e && y <= map.height + e);
-  const shown = zoom !== undefined
-    ? declutterLabels(labelled.map(({ area }) => (inCanvas(area) ? area : { ...area, boxes: [] })))
-    : labelled.map(({ area }) => !!area.forced || inCanvas(area));
+  const shown = declutterLabels(labelled.map(({ area }) => (inCanvas(area) ? area : { ...area, boxes: [] })));
   const labels = svgEl(doc, "g", { class: "labels" });
   labelled.forEach((l, i) => {
     if (shown[i]) labels.append(...l.texts);
