@@ -1,11 +1,12 @@
 /**
- * Performance benchmark: drawing, saving, opening, editing and zooming a big map.
+ * Performance benchmark: drawing, saving, opening, block selection, editing and zooming a big map.
  * Not part of the test suite: run by `npm run bench`, which prints the
  * median time of each operation, in ms.
  */
 
 import { it, vi } from "vitest";
 import { Editor } from "../src/editor";
+import { enclosureAt } from "../src/enclosure";
 import { CityMap } from "../src/model";
 import { mapLayout, renderMap } from "../src/render";
 import { parseMap, serializeMap } from "../src/svgio";
@@ -54,6 +55,9 @@ it("benchmark", () => {
   const text = serializeMap(map);
   ms["save"] = time(() => serializeMap(map));
   ms["open"] = time(() => parseMap(text));
+  ms["block selection (enclosureAt)"] = time(() => {
+    if (!enclosureAt(map, [1570, 850])) throw new Error("no block");
+  });
 
   const host = document.createElement("div");
   document.body.append(host);

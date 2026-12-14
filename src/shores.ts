@@ -2,7 +2,8 @@
 
 import {
   bandPieces, boundingBox, type Box, boxesOverlap, CURVE_STEP, cutLoops, densify, dist, type LineLayer, nearestOnPath,
-  offsetPolyline, partsByLayer, pathDistances, pathLength, type Point, pointOnPath, projectOnPath, type QuayPieces,
+  offsetPolyline, partsByLayer, pathDistances, pathLength, type Point, pointInPolygon, pointOnPath, projectOnPath,
+  type QuayPieces,
   roadBox, roadOutline, roadPieces, roadSides, signedArea, smoothStep, subPath,
 } from "./geometry";
 import { type Fringe, isIsland, type Shore, type ShoreEnd } from "./model";
@@ -27,6 +28,19 @@ function landSide(w: Shore, side: number): number {
   // or an island's land.
   const inside = signedArea(roadOutline(w)) > 0 ? 1 : -1;
   return isIsland(w) ? inside : -inside;
+}
+
+/**
+ * The point lies on water: the topmost water or land there of these shores
+ * (by id, see shoreLayers) is water. Where none is, on the background: the
+ * open sea is the bottom water.
+ */
+export function onWater(p: Point, shores: Shore[]): boolean {
+  let top: Shore | null = null;
+  for (const s of shores) {
+    if ((!top || s.id > top.id) && pointInPolygon(p, roadOutline(s))) top = s;
+  }
+  return top !== null && !isIsland(top);
 }
 
 /**

@@ -16,6 +16,10 @@
         capsule, D-shape, octagon, cross, L-, T- and H-shape, ring, railway station, city block).</li>
       <li><b>Points</b>: a polyline's or curve's points, a polygon's vertices. Enter or a double click finishes;
         a polygon is also finished by clicking its first vertex again.</li>
+      <li><b>Block selection</b>: instead of a polygon's vertices, Alt+click inside a block, an area closed all round
+        by the edges of streets, quays and railways, by shorelines or park borders (the canvas edge closes nothing):
+        the polygon is made at once of the block's outline. A curved polygon follows the block's curved edges, its
+        corners kept sharp. Where there is no block, the status line says so.</li>
     </ul>
     <p>Every object gets a name when drawn ("Street #1", "Park #2", …); double-click its label to rename it.
       Sizes are in meters on the map's scale (Map &gt; Map settings…).</p>
@@ -58,8 +62,9 @@
       more); Open takes the last segment away again.</p>
 
     <h3>Street grid <span class="shortcut">G</span></h3>
-    <p>Click the vertices of a polygon; Enter, a double click or a click on the first vertex finishes it. The grid's
-      streets are laid out in it, in the default street width, and laid out anew whenever the polygon is reshaped or
+    <p>Click the vertices of a polygon; Enter, a double click or a click on the first vertex finishes it. Or Alt+click
+      inside a block (an area closed all round by streets, quays, railways, shorelines or park borders): the polygon
+      is the block's outline. The grid's streets are laid out in it, in the default street width, and laid out anew whenever the polygon is reshaped or
       the grid's Properties change. A click on any of its streets selects the whole grid. Besides its vertices and
       centre, a selected grid has an anchor handle: drag it to shift the streets within the polygon, right-drag it to
       turn them. Separate (in its menu) makes its streets streets of their own, and the grid is gone. Its streets meet
@@ -88,7 +93,8 @@
     <h3>Square <span class="shortcut">Q</span></h3>
     <p>An open place that streets run into. Shapes: Rectangle, Ellipse, Capsule, D-shape, Octagon or Cross (click two
       opposite corners of its box), or Polygon (click its vertices; Enter, a double click or a click on the first
-      vertex finishes). Squares may not overlap one another. Streets meeting a square join it; water passes under
+      vertex finishes; or Alt+click inside a block, an area closed all round by streets, quays, railways, shorelines
+      or park borders, to take its outline). Squares may not overlap one another. Streets meeting a square join it; water passes under
       it. Properties: Pedestrian, and Lawn, a lawn inside it, if it has room.</p>
     <figure>
       <img src="img/squares.png" alt="Squares of six shapes along a street" />
@@ -138,7 +144,8 @@
       Close joins its end back to its start (3 points or more), Open takes the last segment away again.</p>
     <h3>Waterway grid</h3>
     <p>A grid of canals. Click the vertices of a polygon; Enter, a double click or a click on the first vertex
-      finishes it. Its waterways are laid out in it, and laid out anew whenever the polygon is reshaped or the grid's
+      finishes it. Or Alt+click inside a block (an area closed all round by streets, quays, railways, shorelines or
+      park borders): the polygon is the block's outline. Its waterways are laid out in it, and laid out anew whenever the polygon is reshaped or the grid's
       Properties change; they have no names. A click on any of them selects the whole grid. Besides its vertices and
       centre, a selected grid has an anchor handle: drag it to shift the waterways within the polygon, right-drag it to
       turn them. Separate (in its menu) makes its waterways waterways of their own. Types and their Properties:</p>
@@ -155,8 +162,10 @@
     <h3>Basin/bay</h3>
     <p>A lake, pond or harbour. Shapes: Rectangle, Ellipse, Capsule, D-shape, Octagon or Cross (click two opposite
       corners of its box), Polygon (click its vertices) or Curved polygon (click its vertices; the outline runs
-      smoothly through them). Enter, a double click or a click on the first vertex finishes a polygon. It may not lie
-      all on water. One partly over a waterway or the sea is named a bay. Where it meets other water, their
+      smoothly through them). Enter, a double click or a click on the first vertex finishes a polygon. Alt+click
+      inside a block (an area closed all round by streets, quays, railways, shorelines or park borders) makes a
+      Polygon or Curved polygon of its outline, a curved one following its curved edges, its corners kept sharp. It
+      may not lie all on water. One partly over a waterway or the sea is named a bay. Where it meets other water, their
       shorelines merge; streets pass over it by bridges. It has no Properties.</p>
     <h3>Seashore</h3>
     <figure>
@@ -186,7 +195,10 @@
     <h3>Island/peninsula/hill</h3>
     <p>Land drawn over water. Shapes: Rectangle, Ellipse, Capsule, D-shape, Octagon or Cross (click two opposite
       corners of its box), Polygon (click its vertices) or Curved polygon (click its vertices; the outline runs
-      smoothly through them). Enter, a double click or a click on the first vertex finishes a polygon. It is an island
+      smoothly through them). Enter, a double click or a click on the first vertex finishes a polygon. Alt+click
+      inside a block (an area closed all round by streets, quays, railways, shorelines or park borders) makes a
+      Polygon or Curved polygon of its outline, a curved one following its curved edges, its corners kept sharp. It
+      is an island
       if all of it lies on water, a peninsula if some of it lies on land, a hill (drawn with a shade) if all of it lies
       on land; moved, it takes the type of where it lies. It covers the water drawn before it; water drawn after it
       lies on it, as a lake or canal. Streets crossing water where an island covers it meet as on land. It has no
@@ -196,7 +208,8 @@
     <h3>Building <span class="shortcut">B</span></h3>
     <p>Shapes: Rectangle, Ellipse, Capsule, D-shape, Octagon, Cross, L-shape, T-shape or H-shape (click two opposite
       corners of its box), or Polygon (click its vertices; Enter, a double click or a click on the first vertex
-      finishes). Buildings may not overlap one another, nor railway stations or city blocks' buildings, and no part of
+      finishes; or Alt+click inside a block, an area closed all round by streets, quays, railways, shorelines or park
+      borders, to take its outline). Buildings may not overlap one another, nor railway stations or city blocks' buildings, and no part of
       one is narrower than 5 m. An L-, T-, H-shape or cross has handles at its inner corners, setting the depth of its
       notches. Properties: Landmark icon, an icon drawn on it (Church, Factory, Government, Monument, Museum, Science,
       Theatre, or None); View &gt; Hide/show &gt; Icons hides the icons.</p>
@@ -205,7 +218,9 @@
       <figcaption>Rectangle, ellipse, capsule, D-shape, octagon, cross, L-, T- and H-shape.</figcaption>
     </figure>
     <h4>Castle</h4>
-    <p>A walled castle, Rectangle (click two opposite corners) or Polygon (click its vertices), with Plain corners,
+    <p>A walled castle, Rectangle (click two opposite corners) or Polygon (click its vertices, or Alt+click inside a
+      block, an area closed all round by streets, quays, railways, shorelines or park borders, to take its outline),
+      with Plain corners,
       Bastions or Round towers. Castles may not overlap one another; a castle covers water, parks and districts under
       it. Bastions become part of the castle's outline when drawn, reshaped vertex by vertex. Round towers stay round;
       Properties (of a castle of round towers only): Tower protrusion, from 0 (touching both walls inside the corner)
@@ -244,14 +259,17 @@
     </figure>
     <h3>District <span class="shortcut">D</span></h3>
     <p>A part of the city, its polygon filled with see-through color. Click its vertices; Enter, a double click or a
-      click on the first vertex finishes it. Districts tile the map by sharing borders: while one is drawn, the
+      click on the first vertex finishes it. Or Alt+click inside a block (an area closed all round by streets, quays,
+      railways, shorelines or park borders): the district is the block's outline, unless it reaches into another
+      district. Districts tile the map by sharing borders: while one is drawn, the
       vertices of others that border no district yet are marked; click near one to take it exactly. A new district's
       other vertices may not lie in another district. A shared vertex is one: moving it moves it in every district. A
       district is selected by clicking its label; clicks elsewhere pass through it. Properties: its color. The opacity
       of all districts is set in Map &gt; Map settings…; View &gt; Hide/show &gt; Districts hides them all.</p>
     <h3>Park <span class="shortcut">K</span></h3>
     <p>A polygon of greenery. Click its vertices; Enter, a double click or a click on the first vertex finishes it.
-      Ctrl+drag a vertex to resize it, keeping its shape. It has no Properties.</p>
+      Or Alt+click inside a block (an area closed all round by streets, quays, railways, shorelines or other parks'
+      borders): the park is the block's outline. Ctrl+drag a vertex to resize it, keeping its shape. It has no Properties.</p>
 
     <h2 id="text">Text <span class="shortcut">T</span></h2>
     <figure>

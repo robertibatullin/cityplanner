@@ -25,6 +25,9 @@ const NOTICE_TIME = 6000;
 /** The help's contents page, opened by Help > Help and F1, relative to the app's page. */
 const HELP_PAGE = "help/index.html";
 
+/** The hint of a polygon tool with no vertex placed: block selection (see Editor.blockClick). */
+const BLOCK_HINT = " · Alt+click: a block";
+
 /** The message of Help > About this app; the version is package.json's. */
 const ABOUT = `${APP_NAME}\nVersion ${version}\nBy Robert Ibatullin and Claude\nMIT License`;
 
@@ -169,11 +172,11 @@ const SELECT_TOOL: ToolFamily = { ...variant("Select", "select", {}, "V"), icon:
 /** The modes, as the View menu and the tool palette's switch name them; M switches. */
 const MODE_NAMES: Record<Mode, string> = { draw: "Draw", layout: "Layout" };
 
-/** The whole-canvas page's name in the Pages menu and the window title (see Editor.page). */
+/** The whole-canvas page's name in the Layout menu and the window title (see Editor.page). */
 const WHOLE_CANVAS = "Whole canvas";
 
 /** The menus of the menu bar, in order. */
-const MENUS = ["File", "Edit", "View", "Draw", "Map", "Pages", "Measure", "Help"];
+const MENUS = ["File", "Edit", "View", "Draw", "Map", "Layout", "Measure", "Help"];
 
 /** The choice of no variants that the choice is or holds, active in the editor, if any. */
 function activeVariant(ed: Editor, choice: ToolChoice): ToolChoice | undefined {
@@ -399,7 +402,7 @@ export class App {
     this.refresh();
   }
 
-  /** Open the menu of the menu bar: not the Draw menu in Layout, nor Pages in Draw (see refresh). */
+  /** Open the menu of the menu bar: not the Draw menu in Layout, nor Layout in Draw (see refresh). */
   private openMenu(button: HTMLButtonElement, name: string): void {
     if (button.disabled) return;
     const rect = button.getBoundingClientRect();
@@ -426,6 +429,11 @@ export class App {
     }
     if (name === "Edit") {
       return [
+        // Checked in Layout: switches between Draw and Layout.
+        {
+          label: "Layout mode", shortcut: "M", checked: layout,
+          action: () => ed.setMode(layout ? "draw" : "layout"),
+        },
         { label: "Select", shortcut: "V", ...tool("select") },
         { label: "Select all", shortcut: "Ctrl+A", disabled: layout, action: () => ed.selectAll() },
         { label: "Undo", shortcut: "Ctrl+Z", disabled: !ed.canUndo, action: () => ed.undo() },
@@ -445,19 +453,14 @@ export class App {
         { label: "Scale bar…", disabled: !layout, action: () => void ed.editScaleBar() },
       ];
     }
-    if (name === "Pages") return this.pageItems();
+    if (name === "Layout") return this.pageItems();
     if (name === "View") {
       // Checked while shown; hidden on screen only, still saved (see ui.css).
       const shown = (label: string, hide: string): MenuItem => ({
         label, checked: !this.workspace.classList.contains(hide),
         action: () => this.workspace.classList.toggle(hide),
       });
-      const mode = (m: Mode): MenuItem => ({
-        label: MODE_NAMES[m], shortcut: "M", checked: ed.mode === m, action: () => ed.setMode(m),
-      });
       return [
-        mode("draw"),
-        mode("layout"),
         {
           label: "Zoom",
           submenu: [
@@ -511,7 +514,7 @@ export class App {
   }
 
   /**
-   * The Pages menu, in Layout: the pages, the active one checked, the
+   * The Layout menu, in Layout: the pages, the active one checked, the
    * whole-canvas page first, the others by name (see Editor.pages); New page
    * from selection (see Editor.newPage); Export all pages… (see
    * exportAllPages). Delete page and Export page… are in the page's own
@@ -608,7 +611,7 @@ export class App {
 
   /**
    * Show the editor's state: the palette's active mode and tool, the tools
-   * disabled in Layout, the Draw menu in Layout and the Pages menu in Draw;
+   * disabled in Layout, the Draw menu in Layout and the Layout menu in Draw;
    * the window title (the file, the mode and, in Layout, the active page),
    * and the status line.
    */
@@ -623,7 +626,7 @@ export class App {
       button.disabled = layout && family !== SELECT_TOOL;
     }
     this.menuButtons.get("Draw")!.disabled = layout;
-    this.menuButtons.get("Pages")!.disabled = !layout;
+    this.menuButtons.get("Layout")!.disabled = !layout;
     const name = this.fileName ?? "Untitled";
     const mode = layout ? `Layout: ${ed.page?.name ?? WHOLE_CANVAS}` : "Draw";
     document.title = `${ed.dirty ? "*" : ""}${name} - ${mode} - ${APP_NAME}`;
@@ -678,7 +681,7 @@ export class App {
       case "population": {
         const what = tool === "area" ? "Area" : "Population";
         return drawing ? `${what}: click vertices` + finish
-          : `${what}: click first vertex` + (ed.measurement ? cancel : "");
+          : `${what}: click first vertex${BLOCK_HINT}` + (ed.measurement ? cancel : "");
       }
       case "ring":
         return drawing ? `Ring ${way}: click opposite corner` + cancel : `Ring ${way}: click a corner`;
@@ -723,7 +726,8 @@ export class App {
         if (ed.shapeKind !== "polygon" && ed.shapeKind !== "curved") {
           return drawing ? `${what}: click opposite corner` + cancel : `${what}: click a corner`;
         }
-        return drawing ? `${what}: click vertices` + finish : `${what}: click first vertex`;
+        return drawing ? `${what}: click vertices` + finish
+          : `${what}: click first vertex${BLOCK_HINT}`;
       }
       default: {
         const what = tool === "park" ? "Park" : tool === "district" ? "District"
@@ -731,7 +735,7 @@ export class App {
         // A district can share the marked vertices of others, and has none inside them.
         const shared = tool === "district" ? " (marked: shared; none inside districts)" : "";
         return drawing ? `${what}: click vertices${shared}` + finish
-          : `${what}: click first vertex${shared}`;
+          : `${what}: click first vertex${shared}${BLOCK_HINT}`;
       }
     }
   }
@@ -795,7 +799,7 @@ export class App {
       e.preventDefault();
       void this.newMap();
     } else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === "KeyS") {
-      e.preventDefault(); // Pages > New page from selection, in Layout
+      e.preventDefault(); // Layout > New page from selection, in Layout
       this.editor.newPage();
     } else if (e.ctrlKey && e.code === "KeyO") {
       e.preventDefault();
@@ -997,7 +1001,7 @@ export class App {
   }
 
   /**
-   * Pages > Export all pages…: every page, the whole-canvas page included,
+   * Layout > Export all pages…: every page, the whole-canvas page included,
    * saved as a map file of its own (see pageFile, pageFileName) into a
    * folder the user chooses; where the browser cannot ask for a folder,
    * downloaded one by one.

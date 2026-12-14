@@ -16,7 +16,8 @@ import {
   controlPoints, fitGrid, fitStation, freeLabelPos, labelPosAt, labelsApart, mapPoints,
   MIN_STREET_LENGTH, movableRefs, pageMap, partFrame, shiftObject, stationPoint, stationRailways, tooShort,
 } from "./edits";
-import { fringeCourse, isBay, nearestShoreEnd, shorePoint, type ShoreRun, shoreRuns } from "./shores";
+import { curvedControls, enclosureAt } from "./enclosure";
+import { fringeCourse, isBay, nearestShoreEnd, onWater, shorePoint, type ShoreRun, shoreRuns } from "./shores";
 import { gridFrame } from "./grids";
 import { askStreetWidth, junctionMenu, objectMenu } from "./menus";
 import {
@@ -25,10 +26,10 @@ import {
   DEFAULT_BORDER, DEFAULT_SCALE_BAR, DEFAULT_TITLE, sameSlot, type ScaleBar, type Title, type CastleShape, type CastleTowers,
   CityMap, type District, fixedJunction, type Fringe,
   type FringeType, type IslandType, isAutoName, ISLAND_NAME_KINDS,
-  type Grid, type GridType, innerIndexes, isBoxShape, type Island, isIsland, isWater,
+  type Grid, type GridType, innerIndexes, isBoxShape, type Island, isWater,
   LANDMARK_LABEL_OFFSET, LANDMARK_LABEL_RANGE, type LandmarkKind, type Layers,
   type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, type Page, pairKey,
-  type Park, type Road, type Sea, type Shore, type ShoreEnd,
+  type Park, type Road, type Sea, type ShoreEnd,
   setUpperStreet, type ShapeKind, type Square, type SquareType, type Station, type Street,
   type IconlessKind, isIconless, upperIn, type LabelMode,
   type UpperOf, upperStreet, MIN_BUILDING_METERS, MIN_STREET_METERS, minBuildingWidth, minStreetWidth,
@@ -346,7 +347,7 @@ export class Editor {
   private currentSelection: Selection = null;
   /**
    * The box last dragged over empty canvas (map px, within the canvas), shown
-   * until the selection or the map changes: the area Pages > New page from selection takes.
+   * until the selection or the map changes: the area Layout > New page from selection takes.
    */
   selectionBox: Box | null = null;
   /** Scale of the view: screen px per map px. Shapes scale; labels and icons do not. */
@@ -559,7 +560,7 @@ export class Editor {
     return this.currentMode === "layout" ? this.page : null;
   }
 
-  /** The partial pages in the order of the Pages menu: by name, numbers by their value. */
+  /** The partial pages in the order of the Layout menu: by name, numbers by their value. */
   get pages(): Page[] {
     return this.map.pages.slice().sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   }
@@ -585,7 +586,7 @@ export class Editor {
   }
 
   /**
-   * Pages > New page from selection (Alt+S, or the selection box's menu), in
+   * Layout > New page from selection (Alt+S, or the selection box's menu), in
    * Layout: a page of the selection box (see selectionBox), rounded outwards
    * to whole px, with the map's border, title and scale bar, scaled to its
    * width (see edits.partFrame), and no label values of its own, named
@@ -1466,7 +1467,7 @@ export class Editor {
    * some on either.
    */
   private islandType(points: Point[], shores = this.map.shores()): IslandType {
-    const wet = points.filter((p) => this.wetAt(p, shores)).length;
+    const wet = points.filter((p) => onWater(p, shores)).length;
     return wet === points.length ? "island" : wet === 0 ? "hill" : "peninsula";
   }
 
@@ -1477,23 +1478,10 @@ export class Editor {
    * returns the message; with `alert`, shows it too.
    */
   private wrongSurface(points: Point[], water: boolean, shores = this.map.shores(), alert = true): string | null {
-    if (!points.every((p) => this.wetAt(p, shores) === water)) return null;
+    if (!points.every((p) => onWater(p, shores) === water)) return null;
     const message = SURFACE_MESSAGES[water ? "water" : "land"];
     if (alert) this.tell(message);
     return message;
-  }
-
-  /**
-   * The point lies on water: the topmost water or land there of these
-   * shores (by id, see shoreLayers) is water. Where none is, on the
-   * background: the open sea is the bottom water.
-   */
-  private wetAt(p: Point, shores = this.map.shores()): boolean {
-    let top: Shore | null = null;
-    for (const s of shores) {
-      if ((!top || s.id > top.id) && pointInPolygon(p, roadOutline(s))) top = s;
-    }
-    return top !== null && !isIsland(top);
   }
 
   /**
@@ -1602,6 +1590,47 @@ export class Editor {
     }
     if (this.currentTool === "district") this.districtClick(x, y);
     else this.curveClick(x, y);
+  }
+
+  /**
+   * The tool draws a polygon by its vertices, so it may take a block's
+   * outline instead (see blockClick): a park, district, street or waterway
+   * grid, a polygon or curved polygon building, castle, square, basin or
+   * island, or the area or population measured.
+   */
+  private get selectsBlocks(): boolean {
+    const tool = this.currentTool;
+    return tool === "park" || tool === "district" || tool === "grid" || tool === "area" || tool === "population"
+      || (this.drawsShape && (this.shapeKind === "polygon" || this.shapeKind === "curved"));
+  }
+
+  /**
+   * Alt+click of a polygon tool with no vertex placed (see selectsBlocks):
+   * block selection. What the tool draws or measures is made at once of the
+   * outline of the block clicked in (see enclosure.enclosureAt), as if its
+   * vertices had been clicked; a curved polygon's controls follow it, its
+   * corners kept sharp (see enclosure.curvedControls). With a message if
+   * there is no block there. A district may not take a block reaching into
+   * another.
+   */
+  private blockClick(p: Point): void {
+    const block = enclosureAt(this.map, p);
+    if (!block) {
+      this.tell("No block here: Alt+click inside an area closed all round by streets, quays, railways, "
+        + "shorelines or park borders.");
+      return;
+    }
+    if (this.currentTool === "district"
+      && this.map.districts.some((d) => block.some((v) => pointInPolygon(v, d.points)))) {
+      this.tell("A district cannot lie on another.");
+      return;
+    }
+    this.pending = this.drawsCurvedPolygon ? curvedControls(block) : block;
+    this.finishDrawing();
+    if (this.pending.length === 0) return;
+    // Refused, as a drawing of these vertices would be.
+    this.pending = [];
+    this.redrawMarks();
   }
 
   // ---------- districts sharing borders ----------
@@ -1987,7 +2016,8 @@ export class Editor {
     const p = this.drawingPoint(raw);
     // A new measurement, or anything drawn, clears the one shown.
     if (this.pending.length === 0 && this.measurement) this.measurement = null;
-    if (this.currentTool === "distance") this.distanceClick(...p);
+    if (e.altKey && this.pending.length === 0 && this.selectsBlocks) this.blockClick(raw);
+    else if (this.currentTool === "distance") this.distanceClick(...p);
     else if (this.currentTool === "length") this.lengthClick(...p);
     else if (this.drawsLine) this.streetClick(...p);
     else if (this.currentTool === "landmark") this.placeLandmark(...p, [e.clientX, e.clientY]);

@@ -5,7 +5,7 @@ import {
   CLASH_MESSAGES, Editor, ISLAND_QUAY_MESSAGE, LABEL_OVERLAP_MESSAGE, MIN_PAGE_SIZE, PASTE_OFFSET, SLOT_MESSAGES,
   SMALL_PAGE_MESSAGE, SURFACE_MESSAGES,
 } from "../src/editor";
-import { findJunctions, narrowestPart } from "../src/geometry";
+import { findJunctions, narrowestPart, shapeOutline } from "../src/geometry";
 import { askLayers } from "../src/menus";
 import { fringeShores, shoreRuns } from "../src/shores";
 import {
@@ -4103,5 +4103,95 @@ describe("City block", () => {
     editor.paste();
     const [a, b] = editor.map.blocks;
     expect(b.points[0][0] - a.points[0][0] >= 200 || b.points[0][1] - a.points[0][1] >= 100).toBe(true);
+  });
+});
+
+describe("block selection", () => {
+  /** Alt+click at map (x, y), a drawing click. */
+  function altClick(x: number, y: number): void {
+    host.querySelector("svg")!.dispatchEvent(new MouseEvent("click", {
+      bubbles: true, cancelable: true, clientX: x, clientY: y, altKey: true,
+    }));
+  }
+  const rounded = (points: [number, number][]) => points.map(([x, y]) => [Math.round(x), Math.round(y)])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+  beforeEach(() => {
+    // Streets 20 px wide in a #, the middle a block from (110, 110) to (490, 290).
+    for (const line of [[[0, 100], [1200, 100]], [[0, 300], [1200, 300]], [[100, 0], [100, 800]],
+      [[500, 0], [500, 800]]] as [number, number][][]) editor.map.addStreet(line);
+    editor.redraw();
+  });
+
+  it("makes a park, district or polygon building of the block clicked in", () => {
+    const block = [[110, 110], [110, 290], [490, 110], [490, 290]];
+    editor.tool = "park";
+    altClick(300, 200);
+    expect(rounded(editor.map.parks[0].points)).toEqual(block);
+    expect(editor.pending).toEqual([]);
+    editor.undo();
+    editor.tool = "building";
+    editor.shapeKind = "polygon";
+    altClick(300, 200);
+    expect(rounded(editor.map.buildings[0].points)).toEqual(block);
+    editor.tool = "district";
+    altClick(300, 200);
+    expect(rounded(editor.map.districts[0].points)).toEqual(block);
+  });
+
+  it("makes a curved polygon follow the block, its corners sharp", () => {
+    // A curved street closing the block from below, bulging down.
+    editor.map.streets.splice(1, 1);
+    editor.map.addStreet([[0, 300], [300, 400], [600, 300]], [1]);
+    editor.redraw();
+    editor.tool = "basin";
+    editor.shapeKind = "curved";
+    altClick(300, 200);
+    const basin = editor.map.basins[0];
+    expect(basin.shape).toBe("curved");
+    const outline = shapeOutline("curved", basin.points);
+    // Sharp at the top corners; down to the street's edge, 10 px above its middle (350), in the middle.
+    expect(outline).toContainEqual([110, 110]);
+    expect(outline).toContainEqual([490, 110]);
+    const bottom = Math.max(...outline.filter(([x]) => Math.abs(x - 300) < 5).map(([, y]) => y));
+    expect(bottom).toBeCloseTo(340, 0);
+  });
+
+  it("measures the block's area", async () => {
+    editor.tool = "area";
+    altClick(300, 200);
+    await settle();
+    expect(rounded(editor.measurement!.points as [number, number][]))
+      .toEqual([[110, 110], [110, 290], [490, 110], [490, 290]]);
+  });
+
+  it("tells when there is no block there, or the tool takes none", () => {
+    const tell = vi.spyOn(editor, "tell").mockImplementation(() => {});
+    editor.tool = "park";
+    altClick(300, 600); // reaching the canvas edge
+    expect(editor.map.parks).toEqual([]);
+    expect(tell).toHaveBeenCalledWith(expect.stringContaining("No block here"));
+    // A vertex placed: Alt only stops snapping.
+    editor.polygonClick(200, 150);
+    altClick(300, 200);
+    expect(editor.pending).toHaveLength(2);
+    editor.cancel();
+    // A box shape is drawn by its corners.
+    editor.tool = "building";
+    editor.shapeKind = "rectangle";
+    altClick(300, 200);
+    expect(editor.map.buildings).toEqual([]);
+    expect(editor.pending).toEqual([[300, 200]]);
+  });
+
+  it("refuses what the tool refuses, as if its vertices had been clicked", () => {
+    const tell = vi.spyOn(editor, "tell").mockImplementation(() => {});
+    editor.map.addBuilding("rectangle", [[200, 150], [250, 150], [250, 200], [200, 200]]);
+    editor.tool = "building";
+    editor.shapeKind = "polygon";
+    altClick(300, 250);
+    expect(editor.map.buildings).toHaveLength(1);
+    expect(editor.pending).toEqual([]);
+    expect(tell).toHaveBeenCalledWith(CLASH_MESSAGES.building);
   });
 });
