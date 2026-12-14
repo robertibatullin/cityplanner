@@ -5,8 +5,9 @@ import {
 } from "../src/edits";
 import { areaCenter, type Point, pointInPolygon } from "../src/geometry";
 import { labelSpot } from "../src/labels";
-import { CityMap, DEFAULT_SCALE_BAR, DEFAULT_TITLE, type Page } from "../src/model";
+import { CityMap, DEFAULT_SCALE_BAR, DEFAULT_TITLE, isWater, type Page } from "../src/model";
 import { renderMap } from "../src/render";
+import { fringeCourse, fringeShores, shoreRuns } from "../src/shores";
 
 describe("map edits", () => {
   it("move a station with its railways, and a grid's streets with its polygon", () => {
@@ -78,6 +79,26 @@ describe("map edits", () => {
     expect(Math.abs(map.parks[1].labelDx + 50)).toBeLessThan(1);
     expect(Math.abs(map.parks[1].labelDy)).toBeLessThan(2);
     expect(map.landmarks).toMatchObject([{ x: 50, y: 50 }]);
+  });
+
+  it("crop a map: a fringe whose band reaches inside is kept, with its water outside", () => {
+    const map = new CityMap();
+    const basin = map.addBasin("rectangle", [[0, 0], [100, 0], [100, 100], [0, 100]]); // wholly outside
+    const waters = map.roads().filter(isWater);
+    // Along its right side, x 100, its band on land from x 100 to 120, its middle at 110.
+    const c = fringeCourse({ water: basin.id, side: 0, pos: 0.3 }, { water: basin.id, side: 0, pos: 0.45 },
+      shoreRuns(waters), waters, false)!;
+    const quay = map.addFringe("quay", c);
+    quay.width = 20;
+    map.addBasin("rectangle", [[0, 200], [100, 200], [100, 300], [0, 300]]); // outside, with no fringe
+    cropMap(map, [115, 0, 300, 300]);
+    expect(map.fringes.map((f) => f.id)).toEqual([quay.id]);
+    expect(map.basins.map((b) => b.id)).toEqual([basin.id]);
+    const shores = map.shores();
+    expect(fringeShores(quay, shoreRuns(shores), shores)).toHaveLength(1);
+    cropMap(map, [10, 0, 185, 300]); // now the band, at x -15 to 5, is outside
+    expect(map.fringes).toHaveLength(0);
+    expect(map.basins).toHaveLength(0);
   });
 
   it("crop a map: the title and scale bar scale with the canvas width, the bar to whole 100 m", () => {

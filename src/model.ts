@@ -646,7 +646,7 @@ export const OBJECT_KINDS: ObjectKind[] = [
 ];
 
 /** Kinds sharing the id numbering of streets (see CityMap.nextStreetId). */
-const STREET_NUMBERED: ObjectKind[] = ["street", "square", "basin", "sea", "island", "fringe"];
+export const STREET_NUMBERED: ObjectKind[] = ["street", "square", "basin", "sea", "island", "fringe"];
 
 export interface ObjectRef {
   kind: ObjectKind;

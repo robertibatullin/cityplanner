@@ -7,7 +7,7 @@
 
 import { blockAnchor, blockOutline } from "./blocks";
 import {
-  areaCenter, type Box, convexPieces, fitSea, pathLength, type Point, pointOnPath, polygonCenter, polylineOutside,
+  areaCenter, bandPieces, type Box, convexPieces, fitSea, pathLength, type Point, pointOnPath, polygonCenter, polylineOutside,
   projectOnPath, projectOnStreet, roadOutline, roadPieces, shapeOutline, sharedAreas, stationEnds, streetCenter,
   streetPath,
 } from "./geometry";
@@ -16,9 +16,9 @@ import { labelBox, labelFontSize, labelLength, labelSpot } from "./labels";
 import {
   type Block, type Building, type Castle, type CityMap, type Fringe, type Grid, hasLabel,
   type LabelMode, type LabelOverride, minStreetWidth, mustBePedestrian, OBJECT_KINDS, type ObjectKind,
-  type ObjectRef, type Page, type Park, type Sea, type Shore, type Station, type Street,
+  type ObjectRef, type Page, type Park, type Sea, type Shore, type Station, type Street, STREET_NUMBERED,
 } from "./model";
-import { fringeLabelLine, fringeShores, shorePoint, type ShoreRun, shoreRuns } from "./shores";
+import { fringeLabelLine, fringeLayout, fringeShores, shorePoint, type ShoreRun, shoreRuns } from "./shores";
 import { DISTRICT_FONT_SCALE, DISTRICT_LETTER_SPACING } from "./style";
 
 /** A cropped map's scale bar is a whole number of these long (meters; see cropMap). */
@@ -237,8 +237,9 @@ export function freeLabelPos(map: CityMap, way: Street | Fringe, pos: number, ru
 /**
  * Cut the map to the box (map px, within the canvas). Border, title and
  * scale bar keep their places by the canvas edges. What lies wholly outside
- * is deleted: a grid or a railway network only if all of it does, a fringe
- * with its water or if its label line does. What the edge cuts keeps its
+ * is deleted: a grid or a railway network only if all of it does; a fringe
+ * if its band does, its waters kept while it is (it is laid out along
+ * them). What the edge cuts keeps its
  * whole shape, and its label goes to its part inside: an area's where it has
  * most room (see labels.labelSpot), a street's or fringe's (one label) to the
  * middle of its longest run inside. What lies wholly inside keeps its labels
@@ -290,6 +291,19 @@ export function cropMap(map: CityMap, [x1, y1, x2, y2]: Box): void {
     return true;
   };
   const doomed: ObjectRef[] = [];
+  // A fringe is kept if its band reaches inside, as any object; its shape needs the waters it runs along.
+  const bands = fringeLayout(map.fringes, map.shores()).bands;
+  const needed = new Set<number>();
+  for (const f of map.fringes) {
+    const inside = cut(bands.get(f.id)!.flatMap(bandPieces));
+    if (inside?.length === 0) {
+      doomed.push({ kind: "fringe", id: f.id });
+      continue;
+    }
+    for (const id of [f.from.water, f.to.water, ...f.via.map(([w]) => w)]) needed.add(id);
+    const line = fringeLabelPath(map, f, runs);
+    if (inside !== null && line.length >= 2) lineLabel(f, line);
+  }
   const owned = new Set([...map.grids.flatMap((g) => g.streets), ...map.stations.flatMap((s) => s.railways)]);
   for (const s of map.streets) {
     if (!owned.has(s.id) && !kept("street", s, roadPieces(s), [])) doomed.push({ kind: "street", id: s.id });
@@ -325,13 +339,9 @@ export function cropMap(map: CityMap, [x1, y1, x2, y2]: Box): void {
   for (const l of map.landmarks) {
     if (!within([l.x, l.y])) doomed.push({ kind: "landmark", id: l.id });
   }
-  for (const f of map.fringes) {
-    const line = fringeLabelPath(map, f, runs);
-    if (line.length < 2 || line.every(within)) continue;
-    if (polylineOutside(line, [frame], true).length === 0) doomed.push({ kind: "fringe", id: f.id });
-    else lineLabel(f, line);
+  for (const ref of doomed) {
+    if (ref.kind === "fringe" || !STREET_NUMBERED.includes(ref.kind) || !needed.has(ref.id)) map.delete(ref);
   }
-  for (const ref of doomed) map.delete(ref);
   for (const ref of movableRefs(map, () => true)) shiftObject(map, ref, -x1, -y1);
   for (const sea of map.seas) shiftObject(map, { kind: "sea", id: sea.id }, -x1, -y1);
   Object.assign(map, partFrame(map, x2 - x1));
