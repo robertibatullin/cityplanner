@@ -123,6 +123,9 @@ interface ShorePoint {
 export const ISLAND_QUAY_MESSAGE =
   "This island is too small for a quay: it must be wider than 2 default street widths.";
 
+export const OTHER_SHORE_MESSAGE =
+  "The two ends do not belong to the same shoreline: a fringe runs along one shoreline only.";
+
 /**
  * Buildings, railway stations and city blocks' buildings may not overlap one
  * another, nor castles castles, nor squares squares (see clashing).
@@ -1332,7 +1335,9 @@ export class Editor {
    * quay or beach at the nearest shoreline point, the second the other end,
    * on the same merged shoreline; around a closed one the fringe runs
    * clockwise on screen from the first end to the second. Clicks off a
-   * shoreline, and a second click on another shoreline, are ignored.
+   * shoreline are ignored; a second click on another shoreline is refused
+   * with a message (the first end stays), one too near the first end
+   * (MIN_STREET_LENGTH along the shoreline) ignored.
    */
   fringeClick(x: number, y: number): void {
     const hit = this.shorePointAt([x, y]);
@@ -1347,7 +1352,12 @@ export class Editor {
       return;
     }
     const start = this.shorePointAt(this.pending[0]);
-    const course = start && this.fringeCourse(start.end, hit.end, false);
+    if (!start) return;
+    if (!fringeCourse(start.end, hit.end, this.runs, this.map.shores(), false)) {
+      this.tell(OTHER_SHORE_MESSAGE);
+      return;
+    }
+    const course = this.fringeCourse(start.end, hit.end, false);
     if (!course) return;
     if (this.fringeType === "quay" && this.islandTooSmall(course.via)) {
       this.tell(ISLAND_QUAY_MESSAGE);

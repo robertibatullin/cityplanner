@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeContextMenu } from "../src/contextMenu";
 import { type FormField } from "../src/dialogs";
 import {
-  CLASH_MESSAGES, Editor, ISLAND_QUAY_MESSAGE, LABEL_OVERLAP_MESSAGE, MIN_PAGE_SIZE, PASTE_OFFSET, SLOT_MESSAGES,
+  CLASH_MESSAGES, Editor, ISLAND_QUAY_MESSAGE, LABEL_OVERLAP_MESSAGE, MIN_PAGE_SIZE, OTHER_SHORE_MESSAGE, PASTE_OFFSET, SLOT_MESSAGES,
   SMALL_PAGE_MESSAGE, SURFACE_MESSAGES,
 } from "../src/editor";
 import { findJunctions, narrowestPart, shapeOutline } from "../src/geometry";
@@ -3182,10 +3182,15 @@ describe("Shoreline fringes", () => {
     editor.map.addWaterway([[0, 200], [300, 200]]);
     basin([[250, 100], [400, 100], [400, 300], [250, 300]]);
     editor.map.addWaterway([[600, 0], [600, 400]]);
+    const tell = vi.spyOn(editor, "tell").mockImplementation(() => {});
     editor.tool = "fringe";
     editor.fringeClick(100, 210); // the first canal's lower bank
     editor.fringeClick(590, 200); // the other canal: not connected
     expect(editor.map.fringes).toEqual([]);
+    expect(tell).toHaveBeenCalledWith(OTHER_SHORE_MESSAGE);
+    expect(editor.pending).toHaveLength(1); // the first end stays
+    editor.fringeClick(100.5, 210); // too near the first end: ignored, no message
+    expect(tell).toHaveBeenCalledTimes(1);
     editor.fringeClick(250, 260); // the basin's left side, below the first canal
     expect(editor.map.fringes[0].via).toEqual([[1, 0], [2, 0]]);
     expect(host.querySelectorAll("g.fringe polygon")).toHaveLength(1);
