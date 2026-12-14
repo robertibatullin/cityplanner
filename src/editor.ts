@@ -8,7 +8,7 @@ import {
   convexPieces, curvePoints, edgeCorners, edgeDistance, fitSea, joinLines, type Junction, junctionKey,
   minWidth, narrowestPart, nearestEdgePoint, pathLength, type Point, pointInPolygon, pointOnPath, polygonCenter,
   projectOnPath, resizeBox, roadOutline, roadSides, rotatePoint, seaOutline, shapeBox,
-  shapeFits, shapeOutline, sharedAreas, signedArea, splitLine, squareCorner, stationEnds, symmetricCross,
+  shapeFits, shapeOutline, sharedAreas, signedArea, splitLine, squareCorner, stationEnds, symmetricShape,
   turnRadius, withShapeCache,
 } from "./geometry";
 import { blockBuildings, blockFrame, blockMoveAllowed, suburbanPlots } from "./blocks";
@@ -1120,16 +1120,20 @@ export class Editor {
         .forEach((j) => j.classList.add("selected"));
     } else if (sel?.kind === "multi" || sel?.kind === "group") {
       for (const ref of sel.refs) {
-        this.svg.querySelector(this.mainShapeSelector(ref))?.classList.add("selected");
+        this.svg.querySelector(this.markedSelector(ref))?.classList.add("selected");
       }
     } else if (sel) {
-      el = this.svg.querySelector(this.mainShapeSelector(sel));
+      el = this.svg.querySelector(this.markedSelector(sel));
     }
     el?.classList.add("selected");
   }
 
-  /** The object's main shape comes first of its shapes (see render.ts); a district's is its polygon. */
-  private mainShapeSelector(ref: ObjectRef): string {
+  /**
+   * The shape marking the object selected: its main shape, first of its shapes (see render.ts);
+   * a district's is its polygon. A landmark with no icon is only its label, so its label.
+   */
+  private markedSelector(ref: ObjectRef): string {
+    if (this.isIconless(ref)) return `text.label[data-landmark="${ref.id}"]`;
     return `${ref.kind === "district" ? "polygon.district" : ""}[data-${ref.kind}="${ref.id}"]`;
   }
 
@@ -1857,24 +1861,27 @@ export class Editor {
   /**
    * Ctrl+drag of a box corner (see boxOf): a drag step that keeps the box
    * square, its opposite corner fixed (see geometry.squareCorner), so an
-   * ellipse stays a circle; of any corner of a cross, box or inner, one that
-   * keeps it symmetrical: its box square, its arms centred and equally wide
-   * (see geometry.symmetricCross). Not snapped to the coordinate grid. Null
-   * for other points and objects.
+   * ellipse stays a circle; of any corner of a cross, box or inner, or an
+   * inner corner of an L-, T- or H-shape, one that keeps it symmetrical: a
+   * cross's box square, its arms centred and equally wide; an L-, T- or
+   * H-shape's arms equally wide, an H-shape's notches equally deep (see
+   * geometry.symmetricShape). Not snapped to the coordinate grid. Null for
+   * other points and objects.
    */
   private moveSquare(ref: ObjectRef, index: number): Drag["move"] | null {
     const box = this.boxOf(ref);
-    if (!box) return null;
-    const shaped = this.map.get(ref.kind, ref.id);
-    const cross = !!shaped && "shape" in shaped && shaped.shape === "cross";
-    if (index >= (cross ? 6 : 4)) return null;
+    if (!box || index >= box.length) return null;
+    const shaped = this.map.get(ref.kind, ref.id)!;
+    const shape = "shape" in shaped ? shaped.shape : null;
+    // Only a cross and L-, T- and H-shapes have inner corners (see innerCorners).
+    const symmetric = shape === "cross" || index >= 4;
     let want = box[index]; // where the mouse has taken the point
     return (from, to) => {
       const next: Point = [want[0] + to[0] - from[0], want[1] + to[1] - from[1]];
       const points = this.boxOf(ref)!;
-      const symmetric = cross ? symmetricCross(points, index, next, MIN_STREET_LENGTH) : null;
-      const moved = cross
-        ? symmetric !== null && this.setAreaPoints(ref, symmetric)
+      const even = symmetric ? symmetricShape(shape!, points, index, next, MIN_STREET_LENGTH) : null;
+      const moved = symmetric
+        ? even !== null && this.setAreaPoints(ref, even)
         : this.moveControlPoint(ref, index, points[index], squareCorner(points, index, next));
       if (!moved) return false;
       want = next;
@@ -3726,7 +3733,7 @@ export class Editor {
       : svgEl(document, "g", { class: "drag-preview" });
     preview.append(...Array.from(picture.children).filter((el) => !el.matches("rect.land")));
     this.scaleIcons(preview);
-    for (const ref of refs) preview.querySelector(this.mainShapeSelector(ref))?.classList.add("selected");
+    for (const ref of refs) preview.querySelector(this.markedSelector(ref))?.classList.add("selected");
     if (this.dragPreview) {
       this.dragPreview.replaceWith(preview);
     } else {

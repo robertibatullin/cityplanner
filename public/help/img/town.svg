@@ -658,4 +658,14 @@
     <rect data-title="1" x="28" y="707.2" width="246.6" height="64.8" fill="#ece8dc" stroke="#000000" stroke-width="2"/>
     <text data-title="1" x="151.3" y="739.6" text-anchor="middle" dominant-baseline="central" font-family="Arial, sans-serif" font-size="36" fill="#222222">Sample city</text>
   </g>
+  <g class="pages" display="none">
+    <g class="page" data-id="1" data-name="Page 1" data-box="903 46 1149 287">
+      <path class="border" data-border="1" data-width="10" d="M1 1H245V240H1ZM10 10H236V231H10Z" fill="#ffffff" fill-rule="evenodd" stroke="#000000" stroke-width="2"/>
+      <g class="title" data-title="1" data-text="Sample city" data-subtitle="Island area" data-vertical="bottom" data-horizontal="center" data-enclosed="true" data-font-size="14" data-color="#222222">
+        <rect data-title="1" x="75.05" y="185.5" width="95.9" height="38.5" fill="#ece8dc" stroke="#000000" stroke-width="2"/>
+        <text data-title="1" x="123" y="198.1" text-anchor="middle" dominant-baseline="central" font-family="Arial, sans-serif" font-size="14" fill="#222222">Sample city</text>
+        <text data-title="1" x="123" y="213.15" text-anchor="middle" dominant-baseline="central" font-family="Arial, sans-serif" font-size="10.5" fill="#222222">Island area</text>
+      </g>
+    </g>
+  </g>
 </svg>

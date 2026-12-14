@@ -864,17 +864,41 @@ export function alignInnerCorners(shape: AnyShape, points: Point[], moved: numbe
 }
 
 /**
- * A cross's points with its point `moved` taken toward p, the cross made
- * symmetrical: its box square, its arms centred and equally wide (see
- * BUILDING_SHAPES). A box corner (0-3) goes where squareCorner puts it, the
- * opposite corner fixed, the arms as wide a share of the side as they were
- * on average. An inner corner (4, 5) sets the arms' width, as near p as the
- * farther of its distances across the box's middle lines makes it, the box
- * squared round its centre to its longer side. Null if a side would get
- * shorter than minSize (see resizeBox).
+ * A cross's, L-, T- or H-shape's points with its point `moved` taken toward
+ * p, the shape made symmetrical (see SHAPE_KINDS, BUILDING_SHAPES). A cross:
+ * its box square, its arms centred and equally wide; a box corner (0-3) goes
+ * where squareCorner puts it, the opposite corner fixed, the arms as wide a
+ * share of the side as they were on average; an inner corner (4, 5) sets the
+ * arms' width, as near p as the farther of its distances across the box's
+ * middle lines makes it, the box squared round its centre to its longer side.
+ * An L-, T- or H-shape, by an inner corner only, its box kept: all its arms
+ * as wide as the wider of those p gives (an L-shape's legs, a T-shape's stem
+ * and bar, an H-shape's side wings and bar), an H-shape's bar centred, so
+ * that its notches are equally deep. Null if a side would get shorter than
+ * minSize (see resizeBox), and for other shapes and points.
  */
-export function symmetricCross(points: Point[], moved: number, p: Point, minSize: number): Point[] | null {
+export function symmetricShape(shape: AnyShape, points: Point[], moved: number, p: Point, minSize: number):
+  Point[] | null {
   const frame = boxFrame(points);
+  if (shape === "lshape" || shape === "tshape" || shape === "hshape") {
+    if (moved < 4) return null;
+    const { hw, hh } = frame;
+    const [x, y] = boxLocal(frame, p);
+    // The side of the box's upright middle line a T- or H-shape's inner corners keep.
+    const side = boxLocal(frame, points[4])[0] < 0 ? -1 : 1;
+    if (shape === "lshape") {
+      const w = Math.max(x + hw, hh - y);
+      return [...points.slice(0, 4), boxPoint(frame, -hw + w, hh - w)];
+    }
+    if (shape === "tshape") {
+      const w = Math.max(2 * Math.abs(x), y + hh);
+      return [...points.slice(0, 4), boxPoint(frame, (side * w) / 2, -hh + w)];
+    }
+    const w = Math.max(hw - Math.abs(x), 2 * Math.abs(y));
+    const a = side * (hw - w);
+    return [...points.slice(0, 4), boxPoint(frame, a, -w / 2), boxPoint(frame, a, w / 2)];
+  }
+  if (shape !== "cross" || moved > 5) return null;
   let box: Point[] | null;
   let half: number; // half the arms' width
   if (moved < 4) {

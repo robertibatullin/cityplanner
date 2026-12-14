@@ -140,11 +140,19 @@
         Enter or a double click finishes.</li>
       <li><b>Ring</b>: click two opposite corners of a box; the ring is the ellipse inside it.</li>
     </ul>
+    <figure>
+      <img src="img/waterways.png" alt="A straight, a polyline, a curved and a ring waterway" />
+      <figcaption>Straight, polyline, curved and ring waterways.</figcaption>
+    </figure>
     <p>It may not lie all on water. Where it meets other water, their shorelines merge. Streets pass over it by
       bridges; to make one a tunnel, right-click the junction and choose in Arrange layers. Properties: Width (m).
       Its menu also has Split, Close and Open for a polyline or curve: Split cuts it into its pieces,
       Close joins its end back to its start (3 points or more), Open takes the last segment away again.</p>
     <h3>Waterway grid</h3>
+    <figure>
+      <img src="img/waterway_grids.png" alt="Rectangular, radial, irregular and braided waterway grids" />
+      <figcaption>Rectangular, radial, irregular and braided waterway grids.</figcaption>
+    </figure>
     <p>A grid of canals. Click the vertices of a polygon; Enter, a double click or a click on the first vertex
       finishes it. Or Alt+click inside a block (an area closed all round by streets, quays, railways, shorelines or
       park borders): the polygon is the block's outline. Its waterways are laid out in it, and laid out anew whenever the polygon is reshaped or the grid's
@@ -170,6 +178,10 @@
       cross has handles at its inner corners, setting the depth of its notches; Ctrl+drag any corner of a cross to
       make it symmetrical, its box square and its arms centred and equally wide. It may not lie all on water. One partly over a waterway or the sea is named a bay. Where it meets other water, their
       shorelines merge; streets pass over it by bridges. It has no Properties.</p>
+    <figure>
+      <img src="img/basins.png" alt="Basin shapes" />
+      <figcaption>Basin shapes.</figcaption>
+    </figure>
     <h3>Seashore</h3>
     <figure>
       <img src="img/seashore.png" alt="A seashore with a beach" />
@@ -208,6 +220,10 @@
       on land; moved, it takes the type of where it lies. It covers the water drawn before it; water drawn after it
       lies on it, as a lake or canal. Streets crossing water where an island covers it meet as on land. It has no
       Properties.</p>
+    <figure>
+      <img src="img/islands.png" alt="Island shapes" />
+      <figcaption>Island shapes.</figcaption>
+    </figure>
 
     <h2 id="buildings">Buildings</h2>
     <h3>Building <span class="shortcut">B</span></h3>
@@ -217,7 +233,8 @@
       borders, to take its outline). Buildings may not overlap one another, nor railway stations or city blocks' buildings, and no part of
       one is narrower than 5 m. An L-, T-, H-shape or cross has handles at its inner corners, setting the depth of its
       notches; Ctrl+drag any corner of a cross to make it symmetrical, its box square and its arms centred and
-      equally wide. Properties: Landmark icon, an icon drawn on it (Church, Factory, Government, Monument, Museum, Science,
+      equally wide; Ctrl+drag an inner corner of an L-, T- or H-shape to make all its arms equally wide, an
+      H-shape's notches equally deep, its box kept. Properties: Landmark icon, an icon drawn on it (Church, Factory, Government, Monument, Museum, Science,
       Theatre, or None); View &gt; Hide/show &gt; Icons hides the icons.</p>
     <figure>
       <img src="img/buildings.png" alt="Buildings of nine shapes" />
@@ -242,8 +259,12 @@
       suburban one, has an anchor handle besides its corners and centre: right-drag it to shift perimeter and open
       buildings along the outline, or turn sparse ones; left-drag it to shift sparse buildings.</p>
     <figure>
-      <img src="img/blocks.png" alt="City blocks of the four patterns" />
-      <figcaption>Perimeter, open, sparse and suburban blocks.</figcaption>
+      <img src="img/blocks.png" alt="City blocks of the four patterns, randomness=0" />
+      <figcaption>Perimeter, open, sparse and suburban blocks, randomness=0.</figcaption>
+    </figure>
+    <figure>
+      <img src="img/blocks_random.png" alt="City blocks of the four patterns, randomness=100" />
+      <figcaption>Perimeter, open, sparse and suburban blocks, randomness=100.</figcaption>
     </figure>
     <h4>Perimeter</h4>
     <p>Buildings all round the block's edge, around a courtyard. Properties: Chamfered (corners cut off), Randomness,
@@ -279,8 +300,8 @@
 
     <h2 id="text">Text <span class="shortcut">T</span></h2>
     <figure>
-      <img src="img/landmarks.png" alt="The seven landmarks, an area name and a label" />
-      <figcaption>Landmarks; an area name (Old Town) and a label (Stone Bridge).</figcaption>
+      <img src="img/texts.png" alt="An area name and a label" />
+      <figcaption>An area name (Old Town) and a label (Stone Bridge).</figcaption>
     </figure>
     <h3>Area name</h3>
     <p>The name of a part of the city with no borders. Click where it goes, type it and press Enter. It is drawn in
@@ -292,6 +313,10 @@
       text deletes it.</p>
 
     <h2 id="landmark">Landmark <span class="shortcut">L</span></h2>
+    <figure>
+      <img src="img/landmarks.png" alt="The seven landmarks" />
+      <figcaption>Landmarks.</figcaption>
+    </figure>
     <p>An icon with a label: Church, Factory, Government, Monument, Museum, Science or Theatre. Click where it goes;
       drag it to move it. It is named "Church #1" and so on; double-click the label to rename it. Emptying its name
       leaves the icon without a label. View &gt; Hide/show &gt; Icons hides the landmarks, with their labels. It has no

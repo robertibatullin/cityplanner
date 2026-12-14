@@ -9,7 +9,7 @@ import { findJunctions, narrowestPart, type Point, shapeOutline } from "../src/g
 import { askLayers } from "../src/menus";
 import { fringeShores, shoreRuns } from "../src/shores";
 import {
-  CityMap, DEFAULT_TITLE, isWater, LANDMARK_LABEL_RANGE, type LabelOverride, type ObjectRef, type Page, type ShoreEnd,
+  type BuildingShape, CityMap, DEFAULT_TITLE, isWater, LANDMARK_LABEL_RANGE, type LabelOverride, type ObjectRef, type Page, type ShoreEnd,
   upperStreet, wayName,
 } from "../src/model";
 import { DEFAULT_STYLE, DISTRICT_COLORS } from "../src/style";
@@ -1752,6 +1752,28 @@ describe("Coordinate grid", () => {
     mouse("mousemove", 197.5, 187.5, {}, document.body);
     mouse("mouseup", 197.5, 187.5, {}, document.body);
     expectAt([[100, 100], [240, 100], [240, 240], [100, 240], [152.5, 152.5], [197.5, 187.5]]);
+  });
+
+  it("makes an L-, T- or H-shape symmetrical on Ctrl+drag of an inner corner: arms equally wide, its box kept", () => {
+    // The box (100,100)-(220,180), its centre (160,140): half sizes 60 and 40.
+    const box: Point[] = [[100, 100], [220, 100], [220, 180], [100, 180]];
+    const handle = (i: number) => host.querySelector(`circle.handle[data-handle="${i}"]`)!;
+    const ctrlDrag = (shape: BuildingShape, inner: Point[], index: number, to: Point) => {
+      editor.map.setItems("building", []);
+      editor.map.addBuilding(shape, [...box, ...inner]);
+      editor.select({ kind: "building", id: editor.map.buildings[0].id });
+      mouse("mousedown", ...inner[index - 4], { ctrlKey: true }, handle(index));
+      mouse("mousemove", ...to, {}, document.body);
+      mouse("mouseup", ...to, {}, document.body);
+      return editor.map.buildings[0].points;
+    };
+    editor.tool = "select";
+    // An L's legs 40 wide, as the upright one the mouse gives (40; the level one 25).
+    expect(ctrlDrag("lshape", [[130, 150]], 4, [140, 155])).toEqual([...box, [140, 140]]);
+    // A T's stem and bar 50 wide, as the stem the mouse gives (50; the bar 35).
+    expect(ctrlDrag("tshape", [[180, 130]], 4, [185, 135])).toEqual([...box, [185, 150]]);
+    // An H's side wings and bar 44 wide, as the bar the mouse gives (44; the wings 35), centred.
+    expect(ctrlDrag("hshape", [[190, 120], [190, 150]], 4, [185, 118])).toEqual([...box, [176, 118], [176, 162]]);
   });
 
   it("resizes a free-form polygon around its centre on Ctrl+drag of a vertex, keeping its shape", () => {
@@ -3811,6 +3833,17 @@ describe("Landmark with no icon", () => {
     expect(editor.selection).toEqual({ kind: "landmark", id: 1 });
     doubleClick(label());
     expect(nameEditor()?.value).toBe("Old Bridge");
+  });
+
+  it("is marked selected by its label, alone or in a group", () => {
+    place("Label", 100, 120, "Old Bridge");
+    editor.tool = "select";
+    editor.select({ kind: "landmark", id: 1 });
+    expect(label().classList.contains("selected")).toBe(true);
+    editor.select(null);
+    expect(label().classList.contains("selected")).toBe(false);
+    editor.selectAll();
+    expect(label().classList.contains("selected")).toBe(true);
   });
 
   it("has a menu of Rename and Delete label only", () => {
