@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import town from "../public/help/img/town.svg?raw";
 import { fringeCourse, fringeShores, shoreRuns } from "../src/shores";
 import {
   BLOCK_OFFSET, CASTLE_PROTRUSION, CityMap, DEFAULT_SCALE_BAR, DEFAULT_TITLE, type FringeType, isWater, type ShoreEnd,
@@ -476,6 +477,23 @@ describe("SVG file format", () => {
     const old = serializeMap(m).replace(`data-id="${b.id}"`, `data-id="${b.id}" data-over="${a.id}"`);
     expect(parseMap(old).streets[0].meetings).toEqual([
       { with: b.id, at: 0, upper: b.id }, { with: b.id, at: 1, upper: b.id },
+    ]);
+  });
+
+  it("opens the help's sample map, of an older version", () => {
+    expect(parseMap(town).streets.length).toBeGreaterThan(0);
+  });
+
+  it("reads files of older versions with a square or water over a street, ids in data-square, data-basin", () => {
+    const m = new CityMap();
+    const s = m.addStreet([[0, 100], [600, 100]]);
+    const q = m.addSquare("rectangle", [[50, 50], [150, 50], [150, 150], [50, 150]]);
+    const b = m.addBasin("rectangle", [[300, 0], [400, 0], [400, 200], [300, 200]]);
+    const old = serializeMap(m)
+      .replace(`data-square="${q.id}"`, `data-square="${q.id}" data-over="${s.id}"`)
+      .replace(`data-basin="${b.id}"`, `data-basin="${b.id}" data-over="${s.id}"`);
+    expect(parseMap(old).streets[0].meetings).toEqual([
+      { with: q.id, at: 0, upper: q.id }, { with: b.id, at: 0, upper: b.id },
     ]);
   });
 

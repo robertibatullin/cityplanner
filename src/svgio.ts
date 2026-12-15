@@ -133,9 +133,10 @@ export function parseMap(text: string): CityMap {
  */
 function adoptOver(map: CityMap, elements: Element[]): void {
   if (elements.length === 0) return;
-  const over = new Map(elements.map((el): [number, number[]] => [
-    el.matches("polygon.open-sea") ? 0 : requiredNumber(el, "data-id"), parseIds(el, "data-over"),
-  ]));
+  // A street's or fringe's id is in data-id; a square's, basin's or sea's in data-square, -basin, -sea.
+  const id = (el: Element) => (el.matches("polygon.open-sea") ? 0
+    : requiredNumber(el, ["data-id", "data-square", "data-basin", "data-sea"].find((a) => el.hasAttribute(a)) ?? "data-id"));
+  const over = new Map(elements.map((el): [number, number[]] => [id(el), parseIds(el, "data-over")]));
   const passes = (a: Way, b: Way) => over.get(a.id)?.includes(b.id) ?? false;
   const layout = mapLayout(map);
   for (const j of layout.junctions) {
