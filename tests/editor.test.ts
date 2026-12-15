@@ -5,12 +5,13 @@ import {
   CLASH_MESSAGES, Editor, ISLAND_QUAY_MESSAGE, LABEL_OVERLAP_MESSAGE, MIN_PAGE_SIZE, OTHER_SHORE_MESSAGE, PASTE_OFFSET, SLOT_MESSAGES,
   SMALL_PAGE_MESSAGE, SURFACE_MESSAGES,
 } from "../src/editor";
-import { findJunctions, narrowestPart, type Point, shapeOutline } from "../src/geometry";
+import { findJunctions, narrowestPart, pairJunctions, type Point, shapeOutline } from "../src/geometry";
+import { passOver } from "./helpers";
 import { askLayers } from "../src/menus";
 import { fringeShores, shoreRuns } from "../src/shores";
 import {
   type BuildingShape, CityMap, DEFAULT_TITLE, isWater, LANDMARK_LABEL_RANGE, type LabelOverride, type ObjectRef, type Page, type ShoreEnd,
-  upperStreet, wayName,
+  type Way, wayName,
 } from "../src/model";
 import { DEFAULT_STYLE, DISTRICT_COLORS } from "../src/style";
 import { parseMap, serializeMap } from "../src/svgio";
@@ -31,6 +32,11 @@ afterEach(() => {
   host.remove();
   vi.restoreAllMocks();
 });
+
+/** How ways a and b meet at their junction n (0: the first along the street keeping it), on the map as drawn. */
+function meet(a: Way, b: Way, n = 0): number | null {
+  return editor.upperAt(pairJunctions(a, b, editor.junctions)[n], a, b);
+}
 
 function drawStreet(): void {
   editor.streetClick(0, 50);
@@ -131,8 +137,7 @@ describe("Editor", () => {
     editor.setMode("layout");
     rightClick(host.querySelector("g.street polygon")!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Automatic", "Always shown", "Hidden", "Add a label here", "Border…", "Title…", "Scale bar…",
-        "Export page…"]);
+      .toEqual(["Automatic", "Always shown", "Hidden", "Add a label here", "Border…", "Title…", "Scale bar…"]);
   });
 
   it("selects without drawing the map anew: only its marks", () => {
@@ -435,11 +440,10 @@ describe("Merging", () => {
   });
 
   it("splits a curve or polyline into its pieces, all at once", () => {
-    editor.map.addStreet([[0, 0], [100, 0], [200, 100], [300, 100]], [1, 2]); // a curve
+    const curve = editor.map.addStreet([[0, 0], [100, 0], [200, 100], [300, 100]], [1, 2]); // a curve
     const across = editor.map.addStreet([[150, -50], [150, 150]]); // #2, over #1
-    across.over = [1];
+    passOver(editor.map, across, curve);
     editor.map.addStreet([[400, 0], [500, 0]]); // #3, straight: no Split
-    editor.map.getStreet(1)!.over = [3];
     editor.tool = "select";
     rightClick(street(3));
     expect(menuButtons().map((b) => b.textContent)).not.toContain("Split");
@@ -449,8 +453,8 @@ describe("Merging", () => {
     const [first, , , second] = editor.map.streets;
     expect(first).toMatchObject({ points: [[0, 0], [100, 0], [150, 50]], controls: [1], name: "Street #1" });
     expect(second).toMatchObject({ points: [[150, 50], [200, 100], [300, 100]], controls: [1], name: "Street #1" });
-    expect(second.over).toEqual([3]);
-    expect(across.over).toEqual([1, 4]);
+    // Both pieces meet the street across where the curve did: under it.
+    expect([meet(first, across), meet(second, across)]).toEqual([across.id, across.id]);
     // A piece of one control has no Split.
     rightClick(street(4));
     expect(menuButtons().map((b) => b.textContent)).not.toContain("Split");
@@ -462,7 +466,7 @@ describe("Merging", () => {
     editor.map.addStreet([[0, 50], [200, 50]]);
     editor.map.addStreet([[300, 150], [300, 300]]);
     const across = editor.map.addStreet([[250, 250], [350, 250]]); // #3, over #2
-    across.over = [2];
+    passOver(editor.map, across, editor.map.getStreet(2)!);
     editor.map.getStreet(2)!.name = "High Street";
     editor.tool = "select";
     ctrlClick(street(1));
@@ -476,7 +480,7 @@ describe("Merging", () => {
     expect(merged.points.slice(0, 3)).toEqual([[0, 50], [200, 50], [270, 50]]);
     expect(merged.points.slice(5).map(([x, y]) => [x, Math.round(y)]))
       .toEqual([[300, 80], [300, 150], [300, 300]]);
-    expect(across.over).toEqual([1]);
+    expect(meet(merged, across)).toBe(across.id); // still under it
     // The names menu.
     expect(menuButtons().map((b) => b.textContent)).toEqual(["Street #1", "High Street", "Other…"]);
     menuButtons()[1].click();
@@ -666,13 +670,14 @@ describe("Undo", () => {
     editor.streetClick(100, 0);
     editor.streetClick(100, 200);
     const [a, b] = editor.map.streets;
-    editor.setLayers(findJunctions(editor.map.roads())[0], [[b.id], [a.id]]);
-    editor.select({ kind: "street", id: a.id });
+    editor.setLayers(editor.junctions[0], [[b.id], [a.id]]);
+    expect(a.meetings).toEqual([{ with: b.id, at: 0, upper: b.id }]); // kept by the earlier street
+    editor.select({ kind: "street", id: b.id });
     editor.deleteSelected();
-    expect(editor.map.streets[0].over).toEqual([]);
+    expect(editor.map.streets[0].meetings).toBeUndefined();
 
     editor.undo();
-    expect(editor.map.streets.map((s) => [s.id, s.over])).toEqual([[1, []], [2, [1]]]);
+    expect(editor.map.streets[0].meetings).toEqual([{ with: b.id, at: 0, upper: b.id }]);
   });
 
   it("forgets redo after a new change, and all history with a new map", () => {
@@ -809,17 +814,105 @@ describe("Junction", () => {
     rightClick(junction());
     const labels = () => menuButtons().map((btn) => btn.textContent);
     const checked = () => menuButtons().findIndex((btn) => btn.classList.contains("checked"));
-    expect(labels()).toEqual(["Arrange layers", "All crossing at the same level", "Main over High", "High over Main"]);
+    expect(labels()).toEqual(["Arrange layers", "All crossing at the same level", "Main over High", "High over Main",
+      "Roundabout", "Cloverleaf: Main over High", "Cloverleaf: High over Main"]);
     expect(checked()).toBe(1);
 
     menuButtons()[3].click();
-    expect([a.over, b.over]).toEqual([[], [a.id]]);
+    expect(meet(a, b)).toBe(b.id);
+    expect(a.meetings).toEqual([{ with: b.id, at: 0, upper: b.id }]); // kept by the earlier street
     expect(editor.dirty).toBe(true);
     rightClick(junction());
     expect(checked()).toBe(3);
 
     menuButtons()[1].click();
-    expect([a.over, b.over]).toEqual([[], []]);
+    expect(a.meetings).toBeUndefined(); // the default: nothing kept
+  });
+
+  const item = (label: string) => menuButtons().find((b) => b.textContent === label)!;
+  beforeEach(() => {
+    editor.map.streets[0].name = "Main";
+    editor.map.streets[1].name = "High";
+  });
+
+  it("may be a roundabout: a crossing, kept by the earlier street, saved with it", () => {
+    const [a, b] = editor.map.streets;
+    rightClick(junction());
+    item("Roundabout").click();
+    expect(a.meetings).toEqual([{ with: b.id, at: 0, upper: null, interchange: "roundabout" }]);
+    expect(host.querySelectorAll('g.fills polygon[data-interchange="1:2:0"]')).toHaveLength(2); // ring and lawn
+    expect(host.querySelector('g.sides polyline[data-interchange="1:2:0"]')).not.toBeNull();
+    expect(parseMap(serializeMap(editor.map)).streets[0].meetings).toEqual(a.meetings);
+    // Its ring is a part of its junction: a click selects the junction, a right-click opens its menu.
+    host.querySelector('[data-interchange="1:2:0"]')!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    expect(editor.selection).toEqual({ kind: "junction", ids: [1, 2] });
+    rightClick(host.querySelector('[data-interchange="1:2:0"]')!);
+    expect(item("Roundabout").classList.contains("checked")).toBe(true);
+    item("Main over High").click(); // other layers: no interchange
+    expect(a.meetings).toEqual([{ with: b.id, at: 0, upper: a.id }]);
+    expect(host.querySelector("[data-interchange]")).toBeNull();
+    editor.undo();
+    expect(editor.map.streets[0].meetings![0].interchange).toBe("roundabout");
+    // Deleting a street of it drops it.
+    editor.select({ kind: "street", id: 2 });
+    editor.deleteSelected();
+    expect(editor.map.streets[0].meetings).toBeUndefined();
+  });
+
+  it("may be a cloverleaf: a bridge, its ramps selected by a click, its loops resized by its handle", () => {
+    const [a, b] = editor.map.streets;
+    rightClick(junction());
+    item("Cloverleaf: High over Main").click();
+    expect(meet(a, b)).toBe(b.id);
+    expect(a.meetings).toEqual([{ with: b.id, at: 0, upper: b.id, interchange: "cloverleaf" }]);
+    const ramps = host.querySelectorAll('g.fills polygon[data-interchange="1:2:0"]');
+    expect(ramps).toHaveLength(8);
+    ramps[0].dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    expect(editor.selection).toEqual({ kind: "interchange", key: "1:2:0" });
+    expect(host.querySelector('polygon[data-interchange="1:2:0"].selected')).not.toBeNull();
+    const handle = host.querySelector("circle.interchange-handle")!;
+    const [x, y] = [Number(handle.getAttribute("cx")), Number(handle.getAttribute("cy"))];
+    const press = (type: string, px: number, py: number, target: EventTarget) => target.dispatchEvent(
+      new MouseEvent(type, { bubbles: true, cancelable: true, clientX: px, clientY: py, button: 0 }));
+    press("mouseup", 0, 0, document); // a drag an earlier test's editor began, listening on the document, ends
+    press("mousedown", x, y, handle);
+    press("mousemove", x + 50, y + 50, document);
+    press("mouseup", x + 50, y + 50, document);
+    const least = 2 * a.width;
+    expect(a.meetings![0].radius).toBeGreaterThan(least);
+    expect(parseMap(serializeMap(editor.map)).streets[0].meetings![0].radius).toBeCloseTo(a.meetings![0].radius!);
+    press("mousedown", x + 50, y + 50, host.querySelector("circle.interchange-handle")!);
+    press("mousemove", x - 500, y - 500, document); // no smaller than 2 widths
+    press("mouseup", x - 500, y - 500, document);
+    expect(a.meetings![0].radius).toBe(least);
+    // The other bridge keeps it, and its size.
+    rightClick(junction());
+    expect(item("Cloverleaf: High over Main").classList.contains("checked")).toBe(true);
+    item("Cloverleaf: Main over High").click();
+    expect(a.meetings).toEqual([{ with: b.id, at: 0, upper: a.id, interchange: "cloverleaf", radius: least }]);
+  });
+
+  it("keeps a roundabout and a cloverleaf of a street with two others merged into one", () => {
+    // Street 1 across; 2 and 3 down it, ending below it, merged into a U crossing it twice.
+    const [a] = editor.map.streets; // (0,50)-(200,50); street 2 is (100,0)-(100,200)
+    editor.map.getStreet(2)!.points = [[50, -100], [50, 200]];
+    const c = editor.map.addStreet([[350, 200], [350, -100]]); // #3
+    a.points = [[0, 50], [400, 50]];
+    editor.redraw();
+    const at = (id: number) => editor.junctions.find((j) => j.ways.some((w) => w.id === id))!;
+    editor.setLayers(at(2), [[1, 2]], "roundabout");
+    editor.setLayers(at(3), [[3], [1]], "cloverleaf");
+    expect(host.querySelectorAll("[data-interchange]").length).toBeGreaterThan(0);
+    editor.merge([{ kind: "street", id: 2 }, { kind: "street", id: c.id }]);
+    const merged = editor.map.getStreet(2)!;
+    expect(meet(a, merged, 0)).toBeNull();
+    expect(meet(a, merged, 1)).toBe(merged.id);
+    expect(a.meetings).toEqual([
+      { with: 2, at: 0, upper: null, interchange: "roundabout" },
+      { with: 2, at: 1, upper: 2, interchange: "cloverleaf" },
+    ]);
+    expect(new Set(Array.from(host.querySelectorAll("[data-interchange]"), (el) => el.getAttribute("data-interchange"))))
+      .toEqual(new Set(["1:2:0", "1:2:1"]));
   });
 });
 
@@ -858,8 +951,7 @@ describe("Junction of three ways", () => {
     rightClick(host.querySelector(".junction")!);
     menuButtons().find((b) => b.textContent === "Up Street over Mid River over Down Street")!.click();
     const [down, up, river] = editor.map.roads();
-    expect([upperStreet(up, down), upperStreet(river, down), upperStreet(up, river)])
-      .toEqual([up.id, river.id, up.id]);
+    expect([meet(up, down), meet(river, down), meet(up, river)]).toEqual([up.id, river.id, up.id]);
     expect(host.querySelector('g.fills polygon[data-street="1"]')!.getAttribute("mask"))
       .toBe("url(#cut-mask-1)");
     expect(host.querySelector('g.fills polygon[data-street="2"]')!.hasAttribute("mask"))
@@ -872,7 +964,7 @@ describe("Junction of three ways", () => {
 
   it("is arranged in a dialog when asked so, and impossible layers are refused", async () => {
     const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
-    const j = findJunctions(editor.map.roads())[0];
+    const j = editor.junctions[0];
     editor.askLevels = async () => [3, 3, 1]; // both streets under the river: two tunnels
     await askLayers(editor, j);
     expect(alert).toHaveBeenCalledOnce();
@@ -883,24 +975,27 @@ describe("Junction of three ways", () => {
       return [3, 1, 2];
     };
     await askLayers(editor, j);
-    expect(editor.map.roads()[2].over).toEqual([1]);
+    const [down, , river] = editor.map.roads();
+    expect(meet(down, river)).toBe(river.id);
   });
 });
 
 describe("Junctions of the same pair", () => {
-  it("grey out layers that would contradict another junction of the pair", () => {
-    // A river arching across Street #1 twice; Street #2 passes under Street #1 at the first
-    // place.
+  it("are each arranged on their own", () => {
+    // A river arching across Street #1 twice.
     const s1 = editor.map.addStreet([[0, 100], [400, 100]]); // id 1
-    editor.map.addStreet([[113, 0], [113, 300]]); // id 2
-    editor.map.addWaterway([[50, 0], [200, 300], [350, 0]], [1]); // id 3
-    s1.over = [2];
+    const river = editor.map.addWaterway([[50, 0], [200, 300], [350, 0]], [1]); // id 2
     editor.tool = "select";
-    rightClick(host.querySelector('.junction[data-ways="1 3"]')!);
+    const places = host.querySelectorAll('.junction[data-ways="1 2"]');
+    rightClick(places[0]);
     expect(labels()).toEqual(["Arrange layers", "All crossing at the same level", "Street #1 over Waterway #1",
       "Waterway #1 over Street #1"]);
-    // A tunnel here is a tunnel at the other place too, and Street #2 under it a second one.
-    expect(menuButtons().map((b) => b.disabled)).toEqual([false, true, false, true]);
+    expect(menuButtons().map((b) => b.disabled)).toEqual([false, true, false, false]);
+    const first = editor.junctionAt(places[0])!;
+    menuButtons().find((b) => b.textContent === "Waterway #1 over Street #1")!.click();
+    // A tunnel there only: the street still passes over the river at its other place.
+    const n = pairJunctions(s1, river, editor.junctions).findIndex((j) => j.areas[0][0][0] === first.areas[0][0][0]);
+    expect([meet(s1, river, n), meet(s1, river, 1 - n)]).toEqual([river.id, s1.id]);
   });
 
   function labels(): (string | null)[] {
@@ -985,7 +1080,7 @@ describe("Landmark", () => {
     editor.setMode("layout");
     rightClick(host.querySelector("g.landmark path")!);
     expect(menuButtons().map((b) => b.textContent))
-      .toEqual(["Automatic", "Always shown", "Hidden", "Border…", "Title…", "Scale bar…", "Export page…"]);
+      .toEqual(["Automatic", "Always shown", "Hidden", "Border…", "Title…", "Scale bar…"]);
   });
 
   it("is hidden with its label while the map's icons are hidden; a text label and a building's label stay", () => {
@@ -1205,20 +1300,34 @@ describe("Draw and Layout", () => {
     expect(menuButtons()[0].querySelector(".shortcut")?.textContent).toBe("Alt+S");
     menuButtons()[0].click();
     expect(editor.page?.box).toEqual([600, 500, 900, 700]);
-    expect(at(700, 600)).toEqual(["Border…", "Title…", "Scale bar…", "Delete page", "Export page…"]);
+    expect(at(700, 600)).toEqual(["Border…", "Title…", "Scale bar…", "Delete page"]); // exporting: in File
     editor.askBorder = async () => ({ width: 8 });
     clickItem("Border…");
     await settle();
     expect(editor.page!.border).toEqual({ width: 8 });
-    const exported = vi.fn();
-    editor.exportPage = exported;
-    at(700, 600);
-    clickItem("Export page…");
-    expect(exported).toHaveBeenCalledWith(editor.page);
     expect(at(100, 100)).toEqual([]); // outside the active page
     at(700, 600);
     clickItem("Delete page");
     expect([editor.map.pages, editor.page]).toEqual([[], null]);
+  });
+
+  it("exports a page's picture at 100 %, or at the visible size as the view shows it", () => {
+    setUp();
+    editor.map.addStreet([[60, 250], [350, 250]]).width = 6; // under 5 px on screen at 50 %
+    newPage();
+    const size = (svg: SVGSVGElement) => [Number(svg.getAttribute("width")), Number(svg.getAttribute("height"))];
+    const full = editor.exportPicture(editor.page, false);
+    expect(size(full)).toEqual([350, 250]);
+    expect(full.querySelectorAll("[data-street]").length).toBeGreaterThan(0);
+    expect(full.querySelector("g.pages")).toBeNull(); // a map file of its own
+    editor.zoom = 0.5;
+    const visible = editor.exportPicture(editor.page, true);
+    expect(size(visible)).toEqual([175, 125]);
+    expect(visible.getAttribute("viewBox")).toBe("0 0 350 250");
+    expect(visible.querySelectorAll("[data-street]")).toHaveLength(0); // too small at the zoom
+    expect(visible.querySelector("[data-park]")).not.toBeNull();
+    // The whole-canvas page: the map without its pages.
+    expect(size(editor.exportPicture(null, false))).toEqual([editor.map.width, editor.map.height]);
   });
 
   it("refuses a page smaller than MIN_PAGE_SIZE, and deletes the active one", () => {
@@ -2642,7 +2751,7 @@ describe("Curved street and railway", () => {
     expect(menuButtons()[1].disabled).toBe(true);
     expect(checked()).toBe("Street #1 over Railway #2");
     menuButtons()[3].click();
-    expect(editor.map.streets[1].over).toEqual([1]);
+    expect(meet(editor.map.streets[0], editor.map.streets[1])).toBe(2); // the railway over the street
 
     rightClick(host.querySelector('.junction[data-ways="2 3"]')!);
     expect(labels()).toEqual(
@@ -3193,7 +3302,7 @@ describe("Water", () => {
       ["Arrange layers", "All crossing at the same level", "Street #1 over Waterway #1", "Waterway #1 over Street #1"]);
     expect(menuButtons()[1].disabled).toBe(true);
     menuButtons()[3].click();
-    expect(editor.map.getRoad(2)!.over).toEqual([1]);
+    expect(meet(editor.map.getRoad(2)!, editor.map.getRoad(1)!)).toBe(2); // the street in a tunnel
     expect(host.querySelectorAll(`g.tunnels [data-street="1"]`)).toHaveLength(2);
   });
 });
@@ -3221,7 +3330,7 @@ describe("Shoreline fringes", () => {
       id: 2, name: "Quay #1", type: "quay", // numbered on after the basin
       // Kept with land on its right: counterclockwise around the basin.
       from: { water: 1, side: 0, pos: 0.375 }, to: { water: 1, side: 0, pos: 0.125 },
-      via: [[1, 0]], width: DEFAULT_STYLE.streetWidth, labels: [0.5], over: [],
+      via: [[1, 0]], width: DEFAULT_STYLE.streetWidth, labels: [0.5],
     });
     expect(host.querySelector("text.label[data-fringe]")?.textContent).toBe("Quay #1");
   });
@@ -3285,25 +3394,29 @@ describe("Shoreline fringes", () => {
 
     rightClick(host.querySelector('.junction[data-ways="2 3"]')!);
     expect(menuButtons().map((b) => b.textContent)).toEqual(
-      ["Arrange layers", "All crossing at the same level", "Quay #1 over Street #3", "Street #3 over Quay #1"]);
+      ["Arrange layers", "All crossing at the same level", "Quay #1 over Street #3", "Street #3 over Quay #1",
+        "Roundabout"]); // a half one: the street ends at the quay
+    expect(menuButtons()[4].disabled).toBe(false);
     expect(menuButtons()[1].classList.contains("checked")).toBe(true); // a crossing by default
     expect(sidesEnd()).toBeCloseTo(170); // hidden on the quay
     expect(fill().hasAttribute("mask")).toBe(false); // its fill covers the quay's border
 
     menuButtons()[2].click(); // the quay over the street
-    expect(editor.map.fringes[0].over).toEqual([3]);
+    const [quay, street3] = [editor.map.fringes[0], editor.map.getStreet(3)!];
+    expect(meet(quay, street3)).toBe(2);
+    expect(street3.meetings).toEqual([{ with: 2, at: 0, upper: 2 }]); // kept by the street
     expect(sidesEnd()).toBeCloseTo(170);
     expect(fill().getAttribute("mask")).toBe("url(#cut-mask-3)");
 
     rightClick(host.querySelector('.junction[data-ways="2 3"]')!);
     menuButtons()[3].click(); // the street over the quay
-    expect(editor.map.getStreet(3)!.over).toEqual([2]);
+    expect(meet(quay, street3)).toBe(3);
     expect(sidesEnd()).toBeCloseTo(180);
     expect(fill().hasAttribute("mask")).toBe(false);
 
     editor.select({ kind: "fringe", id: 2 });
     editor.deleteSelected();
-    expect(editor.map.getStreet(3)!.over).toEqual([]);
+    expect(editor.map.getStreet(3)!.meetings).toBeUndefined();
   });
 
   it("has a menu to set its width and delete it", async () => {
@@ -3451,7 +3564,7 @@ describe("Sea background", () => {
     const junctions = findJunctions(map.roads(), [], map.lands());
     const withSea = junctions.filter((j) => j.ways.some((w) => w.id === 0));
     expect(withSea.map((j) => j.ways.map((w) => w.id))).toEqual([[0, across.id]]);
-    expect(upperStreet(map.openSea!, across)).toBe(across.id);
+    expect(meet(map.openSea!, across)).toBe(across.id);
     expect(junctions.some((j) => j.ways.includes(onLand))).toBe(false);
   });
 

@@ -5,7 +5,7 @@ import {
   minWidth, narrowestPart, nearestEdgePoint, offsetPolyline, pathLength, type Point, pointInPolygon, polygonCenter, polylineOutside,
   projectOnStreet, resizeBox, roadBox, roadPieces, roadSides, rotatePoint, seaOutline, segmentOutside, shapeBox,
   shapeFits, shapeOutline, splitLine, squareCorner, stationEnds, streetLine, streetOutline, streetPath, streetPieces,
-  streetSides, withShapeCache,
+  streetSides, withShapeCache, roundaboutShape, streetWay, cloverleafShape, loopRadius,
 } from "../src/geometry";
 import { curvedLabelPlacement } from "../src/labels";
 import { fringeBand, fringeCourse, fringeShores, shoreRuns } from "../src/shores";
@@ -531,7 +531,7 @@ describe("shapes of buildings and squares", () => {
 
   it("of a square meet streets like a street, only where the square is", () => {
     const square: Square = {
-      id: 2, name: "Q", shape: "polygon", type: "auto", over: [], labelDx: 0, labelDy: 0,
+      id: 2, name: "Q", shape: "polygon", type: "auto", labelDx: 0, labelDy: 0,
       lawn: false, points: [[0, 0], [100, 0], [100, 40], [40, 40], [40, 100], [0, 100]],
     };
     expect(junctionAreas(street(-50, 20, 150, 20), square)).toHaveLength(1);
@@ -578,7 +578,6 @@ describe("water", () => {
   function sea(points: Point[], clockwise: boolean): Sea {
     const s: Sea = {
       id: 1, name: "Sea", type: "sea", points, clockwise, corners: [], labelDx: 0, labelDy: 0,
-      over: [],
     };
     fitSea(s, 200, 100);
     return s;
@@ -818,5 +817,54 @@ describe("octagon", () => {
       if (i % 2 === 1) expect(Math.abs(angle) % 90).toBeCloseTo(45);
       expect(length).toBeCloseTo(i === 0 || i === 4 ? 200 - 100 + short : short);
     });
+  });
+});
+
+describe("interchanges", () => {
+  const across = street(0, 200, 400, 200, 20, 1);
+  const junction = (a: Street, b: Street) => findJunctions([a, b])[0];
+  const distances = (points: Point[], c: Point) => points.map((p) => Math.hypot(p[0] - c[0], p[1] - c[1]));
+
+  it("puts a whole roundabout where two streets cross, its ring 2 widths out, half a width wide", () => {
+    const down = street(200, 0, 200, 400, 20, 2);
+    const shape = roundaboutShape(junction(across, down), streetWay(across), streetWay(down))!;
+    distances(shape.outline, [200, 200]).forEach((d) => expect(d).toBeCloseTo(45)); // 2.25 widths
+    distances(shape.lawn, [200, 200]).forEach((d) => expect(d).toBeCloseTo(35)); // 1.75 widths
+  });
+
+  it("puts a half roundabout where a street ends at another, on its side; none at a corner", () => {
+    const stem = street(200, 0, 200, 200, 20, 2); // ends on the other's centre line, from above
+    const shape = roundaboutShape(junction(across, stem), streetWay(across), streetWay(stem))!;
+    distances(shape.side, [200, 190]).forEach((d) => expect(d).toBeCloseTo(45)); // centred on the near side
+    expect(Math.max(...shape.outline.map(([, y]) => y))).toBeCloseTo(190);
+    expect(Math.min(...shape.outline.map(([, y]) => y))).toBeCloseTo(145);
+    const corner = street(0, 200, 200, 200, 20, 1);
+    expect(roundaboutShape(junction(corner, stem), streetWay(corner), streetWay(stem))).toBeNull();
+  });
+
+  it("lays a cloverleaf's loops and outer ramps along the streets' sides, its loops resized by its handle", () => {
+    const down = street(200, 0, 200, 400, 20, 2);
+    const j = junction(across, down);
+    const shape = cloverleafShape(j, across, down)!;
+    expect(shape.ramps).toHaveLength(8);
+    expect(shape.width).toBe(5); // a quarter of the wider street
+    // The first quarter's loop, of the least radius, 2 widths: from where it joins the first street, in it,
+    // its outer side just outside the street's side (y 210), branching off it.
+    const [loop, outer] = shape.ramps;
+    const side = 210 - 2.5 + 0.1; // the ramps' middle, where they join the streets
+    expectPoints([loop[0]], [[side + 40, side]]);
+    loop.forEach(([x, y]) => expect(Math.min(x, y)).toBeGreaterThan(side - 1e-6));
+    // The outer ramp joins both streets alike, beyond the loop.
+    expect(outer[0][1]).toBeCloseTo(side);
+    expect(outer[outer.length - 1][0]).toBeCloseTo(side);
+    expect(Math.min(...distances(outer, [side, side]))).toBeGreaterThan(40 * Math.SQRT2 + 40);
+    expect(loopRadius(shape, shape.handle)).toBeCloseTo(40);
+    expect(cloverleafShape(j, across, down, 120)!.handle[0]).toBeGreaterThan(shape.handle[0]);
+    expect(cloverleafShape(j, across, down, 10)!.handle).toEqual(shape.handle); // no smaller than 2 widths
+    // None at a sharp angle, nor where a street ends.
+    const sharp = street(0, 130, 400, 270, 20, 2);
+    expect(cloverleafShape(junction(across, sharp), across, sharp)).toBeNull();
+    const stem = street(200, 0, 200, 200, 20, 2);
+    expect(cloverleafShape(junction(across, stem), across, stem)).toBeNull();
   });
 });

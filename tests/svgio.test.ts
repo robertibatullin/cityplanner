@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { fringeCourse, fringeShores, shoreRuns } from "../src/shores";
 import {
-  BLOCK_OFFSET, CASTLE_PROTRUSION, CityMap, DEFAULT_SCALE_BAR, DEFAULT_TITLE, type FringeType, isWater, setUpperStreet, type ShoreEnd,
+  BLOCK_OFFSET, CASTLE_PROTRUSION, CityMap, DEFAULT_SCALE_BAR, DEFAULT_TITLE, type FringeType, isWater, type ShoreEnd,
 } from "../src/model";
-import { SVG_NS } from "../src/render";
+import { passOver } from "./helpers";
+import { mapLayout, SVG_NS } from "../src/render";
+import { pairJunctions } from "../src/geometry";
+import { setMeeting } from "../src/model";
 import { DEFAULT_STYLE } from "../src/style";
 import { parseMap, serializeMap } from "../src/svgio";
 
@@ -14,7 +17,10 @@ describe("SVG file format", () => {
     const s2 = m.addStreet([[50, 50], [50, 400]], [], 8);
     s2.name = 'Main & "Old" <Street>';
     s2.labels = [0.125, 0.75];
-    s2.over = [1, 7];
+    s2.meetings = [
+      { with: 3, at: 0, upper: 3 }, { with: 4, at: 1, upper: null, interchange: "roundabout" },
+      { with: 4, at: 2, upper: 2, interchange: "cloverleaf", radius: 33.5 },
+    ];
     m.addStreet([[0, 0], [100, 50], [200, 0.5]], [1]).name = "Curve";
     m.addStreet([[0, 0], [100, 50], [200, 0.5], [300, 50]], [2]).name = "Mixed";
     m.addRailway([[0, 300], [400, 250], [800, 300]]);
@@ -65,7 +71,8 @@ describe("SVG file format", () => {
   it("round-trips waterways, basins and seas", () => {
     const m = new CityMap(900, 600);
     const s = m.addStreet([[0, 300], [900, 300]]);
-    m.addWaterway([[100, 0], [100, 600]]).over = [s.id];
+    passOver(m, m.addWaterway([[100, 0], [100, 600]]), s);
+    expect(s.meetings).toHaveLength(1);
     m.addWaterway([[300, 0], [350, 300], [300, 600]], [1]);
     const b = m.addBasin("curved", [[500, 100], [600, 100], [600, 200]]);
     b.labelDx = 4;
@@ -236,8 +243,8 @@ describe("SVG file format", () => {
     expect(shores(canal.id)).toHaveLength(6);
     expect(doc.querySelectorAll("g.tunnels polyline")).toHaveLength(0);
 
-    setUpperStreet(s, canal, canal.id);
-    const tunnel = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
+    passOver(m, canal, s);
+    const tunnel =new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
     expect(tunnel.querySelectorAll(`g.tunnels [data-street="${s.id}"]`)).toHaveLength(2);
     expect(tunnel.querySelectorAll(`g.shorelines [data-street="${canal.id}"]`)).toHaveLength(4);
     // The street is not filled under the canal: a mask cuts the canal out.
@@ -324,8 +331,8 @@ describe("SVG file format", () => {
   it("brings a street in a tunnel under the water up on an island", () => {
     const { m, basin } = lake();
     const s = m.addStreet([[-50, 100], [450, 100]]);
-    setUpperStreet(s, basin, basin.id);
-    const doc = new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
+    passOver(m, basin, s);
+    const doc =new DOMParser().parseFromString(serializeMap(m), "image/svg+xml");
     // The mask shows its fill again on the island, after cutting out the water.
     const fills = Array.from(doc.querySelectorAll(`mask#cut-mask-${s.id} polygon`),
       (el) => el.getAttribute("fill"));
@@ -353,21 +360,23 @@ describe("SVG file format", () => {
     const old = `<svg xmlns="${SVG_NS}"><g class="street" data-id="1" data-name="A"
       data-x1="0" data-y1="0" data-x2="10" data-y2="0" data-width="5"/></svg>`;
     expect(parseMap(old).streets[0]).toMatchObject({
-      labels: [0.5], over: [], type: "auto", controls: [], points: [[0, 0], [10, 0]],
+      labels: [0.5], type: "auto", controls: [], points: [[0, 0], [10, 0]],
     });
+    expect(parseMap(old).streets[0].meetings).toBeUndefined();
   });
 
-  it("keeps the bridges of a quay; numbers fringes of older files on after streets", () => {
+  it("keeps the bridges of a quay, by the street; numbers fringes of older files on after streets", () => {
     const m = new CityMap();
     m.addWaterway([[0, 200], [400, 200]]);
-    m.addStreet([[200, 0], [200, 180]]);
-    const end = (pos: number) => ({ water: 1, side: 0, pos });
-    const quay = m.addFringe("quay", { from: end(0.2), to: end(0.8), via: [[1, 0]] });
-    quay.over = [2];
+    const street = m.addStreet([[200, 0], [200, 180]]);
+    const end = (pos: number) => ({ water: 1, side: 1, pos });
+    const quay = m.addFringe("quay", { from: end(0.8), to: end(0.2), via: [[1, 1]] });
+    passOver(m, quay, street);
     expect(quay.id).toBe(3);
-    expect(parseMap(serializeMap(m)).fringes[0]).toMatchObject({ id: 3, over: [2] });
+    expect(street.meetings).toEqual([{ with: 3, at: 0, upper: 3 }]);
+    expect(parseMap(serializeMap(m)).getStreet(street.id)!.meetings).toEqual(street.meetings);
 
-    quay.over = [];
+    delete street.meetings;
     const old = serializeMap(m).replace('data-id="3"', 'data-id="1"'); // the canal's id
     const loaded = parseMap(old);
     expect(loaded.fringes[0].id).toBe(3);
@@ -384,7 +393,7 @@ describe("SVG file format", () => {
     const quay = m.addFringe("quay", { from: end(0.8), to: end(0.2), via: [[1, 1]] });
     const patches = () => Array.from(parse(m).querySelectorAll('g.fills > polygon[data-street="2"]'));
     expect(patches().map((p) => p.getAttribute("fill"))).toEqual([DEFAULT_STYLE.streetFill]);
-    s.over = [quay.id]; // the street over the quay: pedestrian
+    passOver(m, s, quay); // the street over the quay: pedestrian
     expect(patches()).toEqual([]);
   });
 
@@ -441,8 +450,33 @@ describe("SVG file format", () => {
     const a = m.addStreet([[0, 100], [200, 100]]);
     const b = m.addStreet([[100, 0], [100, 200]]);
     expect([lines(m, a.id), lines(m, b.id)]).toEqual([4, 4]);
-    b.over = [a.id];
+    passOver(m, b, a);
     expect([lines(m, a.id), lines(m, b.id)]).toEqual([4, 2]);
+  });
+
+  it("lets a pair meet differently at each junction: a curve over a street once, crossing it once", () => {
+    const m = new CityMap();
+    const a = m.addStreet([[0, 100], [400, 100]]);
+    const b = m.addStreet([[100, 0], [200, 300], [300, 0]], [1]); // crosses a twice
+    const layout = mapLayout(m);
+    const [first, second] = pairJunctions(a, b, layout.junctions);
+    expect(layout.at(second, a, b)).toBe(1);
+    expect([lines(m, a.id), lines(m, b.id)]).toEqual([6, 6]); // both crossings: sides broken twice
+    setMeeting(a, b, layout.at(first, a, b), b.id, false);
+    // The curve's sides are kept over its bridge, broken at the crossing only.
+    expect([lines(m, a.id), lines(m, b.id)]).toEqual([6, 4]);
+    const back = parseMap(serializeMap(m));
+    expect(back.streets[0].meetings).toEqual([{ with: b.id, at: 0, upper: b.id }]);
+  });
+
+  it("reads files of older versions, keeping how a pair met at all its junctions", () => {
+    const m = new CityMap();
+    const a = m.addStreet([[0, 100], [400, 100]]);
+    const b = m.addStreet([[100, 0], [200, 300], [300, 0]], [1]);
+    const old = serializeMap(m).replace(`data-id="${b.id}"`, `data-id="${b.id}" data-over="${a.id}"`);
+    expect(parseMap(old).streets[0].meetings).toEqual([
+      { with: b.id, at: 0, upper: b.id }, { with: b.id, at: 1, upper: b.id },
+    ]);
   });
 
   it("bends a curved street's label along a path", () => {
@@ -464,7 +498,7 @@ describe("SVG file format", () => {
       .map((el) => [el.getAttribute("data-street"), el.getAttribute("fill")]);
     const pedFill = m.style.pedestrianFill;
     expect(fills()).toEqual([["1", pedFill], ["2", m.style.streetFill]]);
-    ped.over = [auto.id];
+    passOver(m, ped, auto);
     expect(fills()).toEqual([["1", pedFill], ["2", m.style.streetFill], ["1", pedFill]]);
   });
 
@@ -475,7 +509,7 @@ describe("SVG file format", () => {
     const ties = () => parse(m).querySelectorAll("g.railways polyline[stroke-dasharray]").length;
     expect([lines(m, rail.id, "railways"), ties()]).toEqual([2, 2]); // the street above
     expect(lines(m, street.id)).toBe(2); // ... keeps its sides
-    rail.over = [street.id];
+    passOver(m, rail, street);
     expect([lines(m, rail.id, "railways"), ties()]).toEqual([1, 1]);
     expect(lines(m, street.id)).toBe(2);
     expect(parse(m).querySelector(`text.label[data-street="${rail.id}"]`)).toBeNull();
@@ -655,7 +689,7 @@ describe("SVG file format", () => {
     m.addBuilding("cross", [...BOX, [120, 110], [140, 150]]);
     const q = m.addSquare("capsule", [[300, 100], [400, 100], [400, 140], [300, 140]]);
     q.type = "pedestrian";
-    q.over = [1];
+    q.meetings = [{ with: 9, at: 0, upper: 9 }]; // as a square keeps them, of a way that is no street
     m.addSquare("cross", [[300, 200], [400, 200], [400, 300], [300, 300], [330, 230], [370, 270]]);
 
     const loaded = parseMap(serializeMap(m));
@@ -705,7 +739,7 @@ describe("SVG file format", () => {
     const squareSides = () => Array.from(parse(m).querySelectorAll("g.sides polyline"))
       .filter((el) => el.getAttribute("data-square") === String(q.id)).length;
     expect([squareSides(), lines(m, s.id)]).toEqual([2, 2]); // the outline cut by the street
-    q.over = [s.id];
+    passOver(m, q, s);
     expect([squareSides(), lines(m, s.id)]).toEqual([1, 2]); // the street's ends hidden
     const fill = parse(m).querySelector("g.fills polygon.square")!;
     expect(fill.getAttribute("fill")).toBe(m.style.streetFill);
@@ -768,9 +802,10 @@ describe("SVG file format", () => {
     const map = new CityMap(1200, 800, true);
     map.addSea([[600, 0], [600, 800]], true, [[1200, 800], [1200, 0]]);
     const street = map.addStreet([[300, 400], [900, 400]]);
-    map.openSea!.over = [street.id];
+    passOver(map, map.openSea!, street);
     const back = parseMap(serializeMap(map));
-    expect(back.openSea).toMatchObject({ id: 0, points: [], over: [street.id] });
+    expect(back.openSea).toMatchObject({ id: 0, points: [] });
+    expect(back.streets[0].meetings).toEqual([{ with: 0, at: 0, upper: 0 }]);
     expect(back.openSea!.corners).toEqual([[0, 0], [1200, 0], [1200, 800], [0, 800]]);
     expect(back.seas[0]).toMatchObject({ type: "land", name: "Land #1" });
     // A map of land background, as files of older versions are.

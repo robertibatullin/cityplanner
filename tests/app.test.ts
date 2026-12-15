@@ -38,7 +38,7 @@ describe("Menu bar", () => {
     expect(Array.from(document.querySelectorAll("#menubar button"), (b) => b.textContent))
       .toEqual(["File", "Edit", "View", "Draw", "Map", "Layout", "Measure", "Help"]);
     openBarMenu("File");
-    expect(menuLabels()).toEqual(["New…", "Open…", "Save", "Save As…"]); // no New from visible, New from selection
+    expect(menuLabels()).toEqual(["New…", "Open…", "Save", "Save As…", "Export…"]); // no New from visible, New from selection
   });
 
   it("lists the Draw menu's tools in workflow order, by group", () => {
@@ -170,6 +170,14 @@ describe("Modes and pages", () => {
     expect(menuLabels()).toEqual(["Zoom", "Hide/show"]);
   });
 
+  it("enables File > Export… in Layout only", () => {
+    openBarMenu("File");
+    expect(item("Export…").disabled).toBe(true);
+    app.editor.setMode("layout");
+    openBarMenu("File");
+    expect(item("Export…").disabled).toBe(false);
+  });
+
   it("lists the pages, the whole canvas first, and makes one active; PgUp and PgDown step through them", () => {
     const ed = app.editor;
     ed.setMode("layout");
@@ -179,8 +187,8 @@ describe("Modes and pages", () => {
     ed.newPage();
     expect(document.title).toBe("*Untitled - Layout: Page 2 - CityPlanner");
     openBarMenu("Layout");
-    // Delete page and Export page… are in the page's own menu only.
-    expect(menuLabels()).toEqual(["Whole canvas", "Page 1", "Page 2", "New page from selection", "Export all pages…"]);
+    // Delete page is in the page's own menu only; exporting, in File.
+    expect(menuLabels()).toEqual(["Whole canvas", "Page 1", "Page 2", "New page from selection"]);
     item("Whole canvas").click();
     expect(ed.page).toBeNull();
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }));

@@ -5,9 +5,9 @@ import { type FormField } from "./dialogs";
 import { type Editor } from "./editor";
 import { type Junction, lawnOutline, type Point, splitLine } from "./geometry";
 import {
-  type Block, BOULEVARD_METERS, type Fringe, type Grid, isWater, type LabelMode, LANDMARK_KINDS, type LandmarkKind,
-  type Layers, MAX_BLOCK_COUNT, mayBeBoulevard, MIN_STREET_METERS, mustBePedestrian, type ObjectRef, pairKey,
-  PEDESTRIAN_METERS, possibleLayers, type Square, type Street, upperIn, type UpperOf, validLayers, wayLevels, wayName,
+  type Block, BOULEVARD_METERS, type Fringe, type Grid, type InterchangeType, isWater, type LabelMode, LANDMARK_KINDS, type LandmarkKind,
+  type Layers, MAX_BLOCK_COUNT, mayBeBoulevard, MIN_STREET_METERS, mustBePedestrian, type ObjectRef,
+  PEDESTRIAN_METERS, possibleLayers, type Square, type Street, upperIn, validLayers, wayLevels, wayName,
 } from "./model";
 import { DISTRICT_COLORS, type MapStyle, toMeters, toPixels } from "./style";
 
@@ -371,30 +371,42 @@ function blockProperties(editor: Editor, b: Block): Properties {
 /**
  * "Arrange layers": a submenu of the possible layers of the junction's ways
  * (see validLayers), top to bottom, all crossing first, greyed out where not
- * possible; layers that would contradict another junction of the same pair
- * of ways are greyed out too. With more than MAX_LAYER_ITEMS of them, or
- * more than MAX_LISTED_WAYS ways, a dialog instead.
+ * possible; of this junction only: other junctions of the same ways keep
+ * theirs (see model.Meeting). A junction that may have an interchange (see
+ * render.junctionInterchange) has its interchanges last: Roundabout, the ways
+ * crossing, and for two streets a Cloverleaf for either passing over the
+ * other; greyed out where its shape does not fit. With more than
+ * MAX_LAYER_ITEMS of them, or more than MAX_LISTED_WAYS ways, a dialog instead.
  */
 export function junctionMenu(editor: Editor, j: Junction): MenuItem[] {
   if (j.ways.length > MAX_LISTED_WAYS) {
     return [{ label: "Arrange layers…", action: () => void askLayers(editor, j) }];
   }
-  const current = j.pairs.map(([a, b]) => editor.upper(a, b)).join();
+  const current = j.pairs.map(([a, b]) => editor.upperAt(j, a, b)).join();
   const all = possibleLayers(j.ways, j.pairs);
-  const item = (label: string, layers: Layers): MenuItem => ({
+  // Of a junction that may have an interchange, the one it has (see Editor.interchangeAt).
+  const exchange = editor.interchangeAt(j);
+  const kept = exchange?.drawn ? exchange.meeting!.interchange! : null;
+  const item = (label: string, layers: Layers, type: InterchangeType | null = null, possible = true): MenuItem => ({
     label,
-    checked: j.pairs.map(([a, b]) => upperIn(layers, a, b)).join() === current,
-    disabled: layersConflict(editor, j, layers),
-    action: () => editor.setLayers(j, layers),
+    checked: possible && type === kept && j.pairs.map(([a, b]) => upperIn(layers, a, b)).join() === current,
+    disabled: !possible,
+    action: () => editor.setLayers(j, layers, type),
   });
   const crossing = all.find((layers) => layers.length === 1);
+  const bridges = all.filter((layers) => layers !== crossing);
   const items: MenuItem[] = [
     crossing
       ? item(ALL_CROSSING, crossing)
       : { label: ALL_CROSSING, disabled: true },
-    ...all.filter((layers) => layers !== crossing)
-      .map((layers) => item(layersLabel(editor, layers), layers)),
+    ...bridges.map((layers) => item(layersLabel(editor, layers), layers)),
   ];
+  // A roundabout where the ways cross; a cloverleaf, of two streets, where one passes over the other.
+  if (exchange && crossing) items.push(item("Roundabout", crossing, "roundabout", exchange.roundabout !== null));
+  if (exchange && "controls" in exchange.other) {
+    items.push(...bridges.map((layers) => item(`Cloverleaf: ${layersLabel(editor, layers)}`, layers, "cloverleaf",
+      exchange.cloverleaf !== null)));
+  }
   if (items.length > MAX_LAYER_ITEMS) {
     return [{ label: "Arrange layers…", action: () => void askLayers(editor, j) }];
   }
@@ -414,31 +426,11 @@ function layersLabel(editor: Editor, layers: Layers): string {
 }
 
 /**
- * The layers would make another junction of the same pair of ways
- * impossible: a pair meets in one way wherever it meets.
- */
-function layersConflict(editor: Editor, j: Junction, layers: Layers): boolean {
-  const set = new Map<string, number | null>();
-  for (const [a, b] of j.pairs) {
-    const upper = upperIn(layers, a, b);
-    if (upper !== editor.upper(a, b)) set.set(pairKey(a, b), upper);
-  }
-  if (set.size === 0) return false;
-  const upper: UpperOf = (a, b) => {
-    const key = pairKey(a, b);
-    return set.has(key) ? set.get(key)! : editor.upper(a, b);
-  };
-  return editor.junctions.some((o) => o !== j
-    && o.pairs.some(([a, b]) => set.has(pairKey(a, b)))
-    && !validLayers(o.ways, o.pairs, upper));
-}
-
-/**
  * The dialog of a junction's layers: a level number per way, 1 on top,
  * ways of the same number crossing. Impossible layers are refused.
  */
 export async function askLayers(editor: Editor, j: Junction): Promise<void> {
-  const levels = wayLevels(j.ways, j.pairs, editor.upper);
+  const levels = wayLevels(j.ways, j.pairs, (a, b) => editor.upperAt(j, a, b));
   const rows = j.ways.map((w, i) => ({ name: wayName(w), level: (levels?.get(w.id) ?? i) + 1 }));
   const answer = await editor.askLevels(rows);
   if (!answer) return;
@@ -447,8 +439,6 @@ export async function askLayers(editor: Editor, j: Junction): Promise<void> {
   if (!validLayers(j.ways, j.pairs, (a, b) => upperIn(layers, a, b))) {
     editor.tell("These layers are not possible: a railway or water cannot cross another way "
       + "on its level, water stays below squares, and only one way can go under water.");
-  } else if (layersConflict(editor, j, layers)) {
-    editor.tell("These layers contradict another junction of the same ways.");
   } else {
     editor.setLayers(j, layers);
   }

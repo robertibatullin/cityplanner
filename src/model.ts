@@ -79,8 +79,65 @@ export interface Street {
   labels: number[];
   /** Its label hidden or shown from its menu (see LabelMode). */
   labelMode?: LabelMode;
-  /** Ids of the streets this one passes over by a bridge. */
-  over: number[];
+  /** How it meets other ways at their junctions, where set (see Meeting). */
+  meetings?: Meeting[];
+}
+
+export const INTERCHANGE_TYPES = ["roundabout", "cloverleaf"] as const;
+export type InterchangeType = (typeof INTERCHANGE_TYPES)[number];
+
+/**
+ * How a pair of ways meets at one of their junctions, as set in the
+ * junction's menu (Arrange layers): each junction of a pair its own, a pair
+ * may meet more than once. Kept by the pair's keeper (see keeperOf), as the
+ * other way's id and which of their junctions it is, counted along the
+ * keeper from its start (see render.pairJunctions). A junction of a pair with
+ * none meets as defaultUpper says.
+ *
+ * An interchange is at a junction of two ways only, both open to traffic
+ * (see isTrafficWay): two streets, or a street and a quay (see
+ * render.junctionInterchange). A roundabout is where they cross; a
+ * cloverleaf, two streets crossing each other's whole width, where one
+ * passes over the other by a bridge.
+ */
+export interface Meeting {
+  /** The other way's id. */
+  with: number;
+  /** Which of the junctions of the pair: 0 = the first along the keeper. */
+  at: number;
+  /** The id of the way on top, passing over the other by a bridge (water: the other in a tunnel); null: a crossing. */
+  upper: number | null;
+  interchange?: InterchangeType;
+  /** A cloverleaf's loop radius, map px (see geometry.cloverleafShape). */
+  radius?: number;
+}
+
+/**
+ * The way of a pair keeping how they meet (see Meeting): its street, along
+ * which their junctions are counted; of two streets, or of none, the earlier
+ * drawn (of the lower id).
+ */
+export function keeperOf(a: Way, b: Way): Way {
+  const streetA = "controls" in a;
+  if (streetA !== "controls" in b) return streetA ? a : b;
+  return a.id < b.id ? a : b;
+}
+
+/** A way's meetings, of the pairs it keeps (see keeperOf): a street's, square's or fringe's; water keeps none. */
+export function meetingsOf(w: Way): Meeting[] {
+  return (w as { meetings?: Meeting[] }).meetings ?? [];
+}
+
+/** Keep the way's meetings: none, if empty. */
+export function setMeetings(w: Way, meetings: Meeting[]): void {
+  const keeper = w as { meetings?: Meeting[] };
+  if (meetings.length > 0) keeper.meetings = meetings;
+  else delete keeper.meetings;
+}
+
+/** A way of traffic: a street open to it, or a quay. */
+export function isTrafficWay(w: Way): boolean {
+  return "controls" in w ? w.type === "auto" : roadKind(w) === "fringe" && w.type === "quay";
 }
 
 /**
@@ -256,13 +313,13 @@ export type SquareType = "auto" | "pedestrian";
 
 /**
  * A square meets streets and railways as a street does. It shares the id
- * numbering of streets, so `over` lists may hold the ids of both.
+ * numbering of streets, so meetings may refer to both.
  */
 export interface Square extends Park {
   shape: ShapeKind;
   type: SquareType;
-  /** Ids of the streets this square passes over by a bridge. */
-  over: number[];
+  /** How it meets other ways at their junctions, where set and it keeps them (see Meeting). */
+  meetings?: Meeting[];
   /**
    * Drawn with a lawn in the middle: the square's shape shrunk by the map's
    * street width on each side, if the square is large enough for it.
@@ -274,8 +331,6 @@ export interface Square extends Park {
 export interface Basin extends Park {
   type: "basin";
   shape: BasinShape;
-  /** Ids of the streets this basin passes over: by a tunnel under it. */
-  over: number[];
 }
 
 /**
@@ -293,8 +348,6 @@ export interface Sea extends Park {
   clockwise: boolean;
   /** Canvas corners passed on that way; kept up to date by geometry.fitSea. */
   corners: Point[];
-  /** Ids of the streets this sea passes over: by a tunnel under it. Land: none. */
-  over: number[];
 }
 
 /**
@@ -384,8 +437,8 @@ export interface Fringe {
   labels: number[];
   /** Its label hidden or shown from its menu (see LabelMode). */
   labelMode?: LabelMode;
-  /** Ids of the ways a quay passes over by a bridge. */
-  over: number[];
+  /** How a quay meets other ways at their junctions, where set and it keeps them (see Meeting). */
+  meetings?: Meeting[];
   /** A quay that is a boulevard, as a street (see Street.boulevard). */
   boulevard?: boolean;
 }
@@ -687,30 +740,64 @@ export interface Page {
 }
 
 /**
- * Id of the street (or square, or water) on top at the junction of a and b,
- * or null for a crossing. Water meets water by a crossing, and passes under a
- * square. Unless set otherwise, a street or railway passes over water by a
- * bridge; set otherwise, the water passes over it, and it goes by a tunnel. A
- * railway always meets by a bridge: unless set otherwise, a street or square
- * passes over a railway, and the later railway (higher id) over the earlier
- * one. Ways that meet in water (wet: see wetPairs) cannot cross there: two
- * bridges cannot cross over water, nor two tunnels under it; unless set
- * otherwise the later of them passes over the earlier one, as railways do.
+ * Id of the street (or square, or water) on top at a junction of a and b
+ * where nothing is set (see Meeting), or null for a crossing. Water meets
+ * water by a crossing, and passes under a square: always. A street or
+ * railway passes over water by a bridge; set otherwise, the water passes
+ * over it, and it goes by a tunnel. A railway always meets by a bridge: a
+ * street or square passes over a railway, and the later railway (higher id)
+ * over the earlier one. Ways meeting at a junction with water (`wet`) cannot
+ * cross there: two bridges cannot cross over water, nor two tunnels under
+ * it; the later of them passes over the earlier one, as railways do.
  */
-export function upperStreet(a: Way, b: Way, wet = false): number | null {
+export function defaultUpper(a: Way, b: Way, wet = false): number | null {
   if (fixedJunction(a, b)) return fixedUpper(a, b);
-  const waterA = isWater(a);
-  const waterB = isWater(b);
-  if (a.over.includes(b.id)) return a.id;
-  if (b.over.includes(a.id)) return b.id;
-  if (waterA) return b.id;
-  if (waterB) return a.id;
+  if (isWater(a)) return b.id;
+  if (isWater(b)) return a.id;
   const railA = a.type === "railway";
   const railB = b.type === "railway";
   if ((railA && railB) || wet) return Math.max(a.id, b.id);
   if (railA) return b.id;
   if (railB) return a.id;
   return null;
+}
+
+/** The meeting set for the pair at their junction `at` (see Meeting), if any. */
+export function findMeeting(a: Way, b: Way, at: number): Meeting | undefined {
+  const keeper = keeperOf(a, b);
+  const other = keeper === a ? b : a;
+  return meetingsOf(keeper).find((m) => m.with === other.id && m.at === at);
+}
+
+/**
+ * How a and b meet at their junction `at` (see Meeting): the id of the way
+ * on top, or null for a crossing; as set there, else by default (see
+ * defaultUpper; `wet`: the junction has water). A fixed pair always meets
+ * as it must.
+ */
+export function upperAt(a: Way, b: Way, at: number, wet = false): number | null {
+  if (fixedJunction(a, b)) return fixedUpper(a, b);
+  const meeting = findMeeting(a, b, at);
+  return meeting ? meeting.upper : defaultUpper(a, b, wet);
+}
+
+/**
+ * Set how a and b meet at their junction `at`: the way on top (null: a
+ * crossing), and an interchange, if any; a cloverleaf's radius is kept
+ * while it stays one. Only what differs from the default is kept.
+ */
+export function setMeeting(
+  a: Way, b: Way, at: number, upper: number | null, wet: boolean, interchange: InterchangeType | null = null,
+): void {
+  const keeper = keeperOf(a, b);
+  const other = keeper === a ? b : a;
+  const old = findMeeting(a, b, at);
+  const kept = meetingsOf(keeper).filter((m) => m !== old);
+  if (interchange || upper !== defaultUpper(a, b, wet)) {
+    const radius = interchange === "cloverleaf" && old?.radius ? { radius: old.radius } : {};
+    kept.push({ with: other.id, at, upper, ...(interchange ? { interchange } : {}), ...radius });
+  }
+  setMeetings(keeper, kept);
 }
 
 /** A pair of ways as one string, the same either way round: "3-7". */
@@ -728,14 +815,6 @@ export function wayName(r: Way): string {
 function fixedUpper(a: Way, b: Way): number | null {
   if (isWater(a) && isWater(b)) return null;
   return isWater(a) ? b.id : a.id;
-}
-
-/** Make the junction of a and b a crossing (upperId null) or a bridge of upperId. */
-export function setUpperStreet(a: Way, b: Way, upperId: number | null): void {
-  a.over = a.over.filter((id) => id !== b.id);
-  b.over = b.over.filter((id) => id !== a.id);
-  if (upperId === a.id) a.over.push(b.id);
-  else if (upperId === b.id) b.over.push(a.id);
 }
 
 // ---------- layers of a junction ----------
@@ -921,7 +1000,7 @@ export class CityMap {
     if (seaBackground) {
       this.openSea = {
         id: 0, name: "", type: "sea", points: [], clockwise: true,
-        corners: [[0, 0], [width, 0], [width, height], [0, height]], labelDx: 0, labelDy: 0, over: [],
+        corners: [[0, 0], [width, 0], [width, height], [0, height]], labelDx: 0, labelDy: 0,
       };
     }
   }
@@ -1025,7 +1104,7 @@ export class CityMap {
     const street: Street = {
       id, name: `Street #${id}`, type: mustBePedestrian(width, this.style) ? "pedestrian" : "auto",
       points, controls, ring: false, width,
-      labels: [0.5], over: [],
+      labels: [0.5],
     };
     this.streets.push(street);
     return street;
@@ -1063,12 +1142,12 @@ export class CityMap {
     return street;
   }
 
-  /** Add a copy of the object with a new id; a street or square copy passes over nothing. */
+  /** Add a copy of the object with a new id; a street's, square's or fringe's copy meets others by default (no meetings). */
   addCopy<K extends ObjectKind>(kind: K, obj: MapObjects[K]): MapObjects[K] {
     const items = this.items(kind);
     const id = STREET_NUMBERED.includes(kind) ? this.nextStreetId() : nextId(items);
     const copy = { ...structuredClone(obj), id };
-    if ("over" in copy) copy.over = [];
+    if ("meetings" in copy) delete copy.meetings;
     items.push(copy);
     return copy;
   }
@@ -1131,7 +1210,7 @@ export class CityMap {
     const number = this.squares.length + 1;
     const square: Square = {
       id: this.nextStreetId(), name: `Square #${number}`, shape, points,
-      labelDx: 0, labelDy: 0, type: "auto", over: [], lawn: false,
+      labelDx: 0, labelDy: 0, type: "auto", lawn: false,
     };
     this.squares.push(square);
     return square;
@@ -1144,7 +1223,7 @@ export class CityMap {
   addBasin(shape: BasinShape, points: Point[], bay = false): Basin {
     const basin: Basin = {
       id: this.nextStreetId(), name: this.basinName(bay), type: "basin", shape, points,
-      labelDx: 0, labelDy: 0, over: [],
+      labelDx: 0, labelDy: 0,
     };
     this.basins.push(basin);
     return basin;
@@ -1188,7 +1267,7 @@ export class CityMap {
     const sea: Sea = {
       id: this.nextStreetId(), name: `${type === "land" ? "Land" : "Sea"} #${number}`, type, points,
       clockwise, corners,
-      labelDx: 0, labelDy: 0, over: [],
+      labelDx: 0, labelDy: 0,
     };
     this.seas.push(sea);
     return sea;
@@ -1204,7 +1283,7 @@ export class CityMap {
       id: this.nextStreetId(),
       name: type === "thicket" ? "" : `${type === "quay" ? "Quay" : "Beach"} #${number}`,
       type, from: course.from, to: course.to, via: course.via,
-      width: this.style.streetWidth, labels: [0.5], over: [],
+      width: this.style.streetWidth, labels: [0.5],
     };
     this.fringes.push(fringe);
     return fringe;
@@ -1279,8 +1358,8 @@ export class CityMap {
   }
 
   /**
-   * Remove the street, square, water, island or fringe, and the bridges and
-   * tunnels others have over it. Removing water or an island removes the
+   * Remove the street, square, water, island or fringe, and how others meet
+   * it (see dropMeetings). Removing water or an island removes the
    * fringes with an end on its shoreline; fringes running along it between
    * their ends lose that stretch.
    */
@@ -1288,9 +1367,16 @@ export class CityMap {
     for (const kind of STREET_NUMBERED) this.remove(kind, (o) => o.id === id);
     this.remove("fringe", (f) => f.from.water === id || f.to.water === id);
     for (const f of this.fringes) f.via = f.via.filter(([w]) => w !== id);
-    for (const r of [...this.roads(), ...this.fringes]) {
-      r.over = r.over.filter((other) => other !== id);
-    }
     for (const g of this.grids) g.streets = g.streets.filter((s) => s !== id);
+    this.dropMeetings([id]);
+  }
+
+  /** Remove the meetings of the ways of the ids (see Meeting): those they keep and those others keep with them. */
+  dropMeetings(ids: number[]): void {
+    for (const w of [...this.roads(), ...this.fringes]) {
+      const all = meetingsOf(w);
+      if (all.length === 0) continue;
+      setMeetings(w, ids.includes(w.id) ? [] : all.filter((m) => !ids.includes(m.with)));
+    }
   }
 }

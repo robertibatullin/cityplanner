@@ -23,7 +23,7 @@
     </ul>
     <p>The background cannot be changed later.</p>
     <p>A part of the map is made a map of its own as a page: see <a href="pages.html">Layout and pages</a>
-      (Layout &gt; New page from selection; Export page… in the page's right-click menu).</p>
+      (Layout &gt; New page from selection), saved as a file of its own by Export….</p>
 
     <h2>Open… <span class="shortcut">Ctrl+O</span></h2>
     <p>Opens a map saved by CityPlanner, of this version or an older one. The map is shown at 100 %. Only what
@@ -37,5 +37,21 @@
       back to that file. Other browsers download the file instead (named map.svg, or as the opened file).</p>
     <p>The file holds the whole map: all its pages, and all labels that fit on the canvas, as the whole-canvas
       page shows them.</p>
+
+    <h2>Export…</h2>
+    <p>Enabled in Layout only. Saves pages (see <a href="pages.html">Layout and pages</a>) as files of their own;
+      the map's own file is not changed. It asks:</p>
+    <ul>
+      <li><b>Pages</b>: <b>Active page</b>, or <b>All pages</b>, the whole canvas included.</li>
+      <li><b>File type</b>: <b>SVG</b>, a map file CityPlanner opens again, or <b>PNG</b>, a picture.</li>
+      <li><b>Size</b>: <b>100 %</b>, the page's size as the editor shows it at 100 % (a page shown
+        1000 × 500 px there is saved 1000 × 500), with its labels as the file at 100 % shows them; or <b>Visible size</b>, the size the page has on
+        screen at the current zoom (at 50 %, 500 × 250), with the labels and shapes the screen shows: labels in the
+        size they have on screen, shapes too small to see left out.</li>
+    </ul>
+    <p>The active page is saved where you choose, the name suggested being the map's and the page's number,
+      e.g. town_2.png. All pages are saved into a folder you choose, each named so: the whole canvas is 1, the
+      other pages follow in the order of the Layout menu. Browsers other than Chrome and Edge download the files
+      instead.</p>
   </body>
 </html>

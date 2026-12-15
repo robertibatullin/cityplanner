@@ -2,10 +2,9 @@
 
 import { type MenuItem, showContextMenu } from "./contextMenu";
 import { askValue, type FormField, showChoice, showForm, showMessage } from "./dialogs";
-import { pageMap } from "./edits";
 import { Editor, MAX_STATION_RAILWAYS, type Mode, type Tool } from "./editor";
 import {
-  canChooseSaveTarget, chooseFolder, chooseSaveTarget, downloadFile, openFile, writeFile, writeFileIn,
+  canChooseSaveTarget, chooseFolder, chooseSaveTarget, downloadFile, type FileType, openFile, writeFile, writeFileIn,
 } from "./files";
 import { TOOL_ICONS } from "./icons";
 import {
@@ -14,7 +13,7 @@ import {
   MIN_STREET_METERS, minStreetWidth, type Page, type ScaleBar, type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
 } from "./model";
 import { type MapStyle, PT_PER_PX, toMeters, toPixels, toPoints } from "./style";
-import { parseMap, serializeMap } from "./svgio";
+import { parseMap, serializeMap, svgText } from "./svgio";
 import { version } from "../package.json";
 
 const APP_NAME = "CityPlanner";
@@ -304,7 +303,6 @@ export class App {
     this.editor.ask = askValue;
     this.editor.askForm = showForm;
     this.editor.tell = (message) => this.notify(message);
-    this.editor.exportPage = (page) => void this.exportPage(page);
     this.editor.askLevels = async (ways) => {
       const values = await showForm("Arrange layers: 1 = top, same number = crossing",
         ways.map(({ name, level }) => (
@@ -425,6 +423,8 @@ export class App {
         { label: "Open…", shortcut: "Ctrl+O", action: () => void this.open() },
         { label: "Save", shortcut: "Ctrl+S", action: () => void this.save() },
         { label: "Save As…", shortcut: "Ctrl+Shift+S", action: () => void this.saveAs() },
+        // Of pages: in Layout only.
+        { label: "Export…", disabled: !layout, action: () => void this.exportPages() },
       ];
     }
     if (name === "Edit") {
@@ -516,9 +516,8 @@ export class App {
   /**
    * The Layout menu, in Layout: the pages, the active one checked, the
    * whole-canvas page first, the others by name (see Editor.pages); New page
-   * from selection (see Editor.newPage); Export all pages… (see
-   * exportAllPages). Delete page and Export page… are in the page's own
-   * right-click menu (see Editor.layoutMenu).
+   * from selection (see Editor.newPage). Delete page is in the page's own
+   * right-click menu (see Editor.layoutMenu); exporting, in File (see exportPages).
    */
   private pageItems(): MenuItem[] {
     const ed = this.editor;
@@ -527,7 +526,6 @@ export class App {
       { label: WHOLE_CANVAS, checked: active === null, action: () => ed.setPage(null) },
       ...ed.pages.map((p): MenuItem => ({ label: p.name, checked: p === active, action: () => ed.setPage(p.id) })),
       { label: "New page from selection", shortcut: "Alt+S", disabled: !ed.selectionBox, action: () => ed.newPage() },
-      { label: "Export all pages…", action: () => void this.exportAllPages() },
     ];
   }
 
@@ -964,60 +962,94 @@ export class App {
   // ---------- exporting pages ----------
 
   /**
-   * A page's picture as a map file of its own, with no pages (see
-   * edits.pageMap); of the whole-canvas page (null), the map without its pages.
+   * A page's file (see Editor.exportPicture): as SVG, a map file of its own,
+   * with no pages; as PNG, its picture.
    */
-  private pageFile(page: Page | null): string {
-    const map = this.editor.map;
-    if (page) return serializeMap(pageMap(map, page));
-    const whole = map.clone();
-    whole.pages = [];
-    return serializeMap(whole);
+  private async pageFile(page: Page | null, type: FileType, visible: boolean): Promise<string | Blob> {
+    const svg = this.editor.exportPicture(page, visible);
+    const text = svgText(svg);
+    return type === "svg" ? text
+      : pngOf(text, Number(svg.getAttribute("width")), Number(svg.getAttribute("height")));
   }
 
-  /** A page's file name: the map's, without ".svg", and the page's name, e.g. "town-Page 2.svg". */
-  private pageFileName(page: Page | null): string {
+  /**
+   * A page's file name: the map's, without ".svg", and the page's number,
+   * its place in the Layout menu (the whole-canvas page 1), e.g. "town_2.png".
+   */
+  private pageFileName(page: Page | null, type: FileType): string {
     const base = (this.fileName ?? "map.svg").replace(/\.svg$/i, "");
-    return `${base}-${page?.name ?? WHOLE_CANVAS}.svg`.replace(/[\\/:*?"<>|]/g, "_");
+    const number = page ? this.editor.pages.indexOf(page) + 2 : 1;
+    return `${base}_${number}.${type}`;
   }
 
   /**
-   * Export page… (the page's right-click menu): the page's picture saved as a map file of its own
-   * (see pageFile), where the user chooses, or downloaded. The map's own file
-   * is not changed.
+   * File > Export…, in Layout: asks which pages (the active one, or all,
+   * the whole-canvas page included), the file type (SVG, PNG) and the size:
+   * 100 %, the canvas size as the file is drawn, or the visible size, scaled
+   * by the zoom, drawn as the view shows it (see Editor.exportPicture). The
+   * active page is saved where the user chooses, all pages into a folder the
+   * user chooses (see pageFileName); where the browser cannot ask, downloaded.
+   * The map's own file is not changed.
    */
-  private async exportPage(page: Page | null): Promise<void> {
-    const name = this.pageFileName(page);
+  private async exportPages(): Promise<void> {
+    const values = await showForm("Export", [
+      { label: "Pages", type: "select", value: ACTIVE_PAGE, options: [ACTIVE_PAGE, ALL_PAGES] },
+      { label: "File type", type: "select", value: "SVG", options: ["SVG", "PNG"] },
+      { label: "Size", type: "select", value: FULL_SIZE, options: [FULL_SIZE, VISIBLE_SIZE] },
+    ]);
+    if (!values) return;
+    const type = values[1].toLowerCase() as FileType;
+    const visible = values[2] === VISIBLE_SIZE;
+    const file = (p: Page | null) => this.pageFile(p, type, visible);
     try {
-      if (!canChooseSaveTarget()) {
-        downloadFile(name, this.pageFile(page));
+      if (values[0] === ACTIVE_PAGE) {
+        const page = this.editor.page;
+        const name = this.pageFileName(page, type);
+        if (!canChooseSaveTarget()) {
+          downloadFile(name, await file(page));
+          return;
+        }
+        const handle = await chooseSaveTarget(name, type);
+        if (handle) await writeFile(handle, await file(page));
         return;
       }
-      const handle = await chooseSaveTarget(name);
-      if (handle) await writeFile(handle, this.pageFile(page));
-    } catch (err) {
-      showMessage(`Cannot export the page:\n${(err as Error).message}`);
-    }
-  }
-
-  /**
-   * Layout > Export all pages…: every page, the whole-canvas page included,
-   * saved as a map file of its own (see pageFile, pageFileName) into a
-   * folder the user chooses; where the browser cannot ask for a folder,
-   * downloaded one by one.
-   */
-  private async exportAllPages(): Promise<void> {
-    const pages = [null, ...this.editor.pages];
-    try {
+      const pages = [null, ...this.editor.pages];
       const folder = await chooseFolder();
-      if (folder === undefined) {
-        for (const p of pages) downloadFile(this.pageFileName(p), this.pageFile(p));
-        return;
+      if (folder === null) return;
+      for (const p of pages) {
+        const name = this.pageFileName(p, type);
+        if (folder) await writeFileIn(folder, name, await file(p));
+        else downloadFile(name, await file(p));
       }
-      if (!folder) return;
-      for (const p of pages) await writeFileIn(folder, this.pageFileName(p), this.pageFile(p));
     } catch (err) {
-      showMessage(`Cannot export the pages:\n${(err as Error).message}`);
+      showMessage(`Cannot export:\n${(err as Error).message}`);
     }
   }
+}
+
+/** Export's choices (see App.exportPages). */
+const ACTIVE_PAGE = "Active page";
+const ALL_PAGES = "All pages";
+const FULL_SIZE = "100 %";
+const VISIBLE_SIZE = "Visible size";
+
+/** The SVG picture of the text drawn as a PNG of the size, in px. */
+function pngOf(svgText: string, width: number, height: number): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(new Blob([svgText], { type: "image/svg+xml" }));
+    const image = new Image();
+    image.onload = () => {
+      URL.revokeObjectURL(url);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(width);
+      canvas.height = Math.round(height);
+      canvas.getContext("2d")!.drawImage(image, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("The picture is too large"))), "image/png");
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("The picture cannot be drawn"));
+    };
+    image.src = url;
+  });
 }

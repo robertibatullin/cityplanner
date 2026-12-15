@@ -186,6 +186,16 @@ body {
   fill: #f6d32d;
 }
 
+/* A cloverleaf's handle: resizes its loops. */
+.workspace .handle.interchange-handle {
+  cursor: nwse-resize;
+}
+
+/* A cloverleaf is selected by a click on its ramps. */
+.workspace[data-tool="select"] [data-interchange] {
+  cursor: pointer;
+}
+
 /* Invisible halo so narrow streets are easy to right-click. */
 .workspace g.street polygon {
   stroke: transparent;
@@ -197,6 +207,7 @@ body {
 }
 
 .workspace g.street polygon.selected,
+.workspace polygon[data-interchange].selected,
 .workspace g.fringe > .hit.selected {
   stroke: #1a5fb4;
   stroke-width: 3px;

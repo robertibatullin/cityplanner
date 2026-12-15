@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  CityMap, LANDMARK_LABEL_OFFSET, possibleLayers, RAILWAY_WIDTH, type Road, setUpperStreet,
-  upperIn, upperStreet, validLayers, type Way, wayLevels,
+  CityMap, defaultUpper, keeperOf, LANDMARK_LABEL_OFFSET, possibleLayers, RAILWAY_WIDTH, type Road, setMeeting,
+  upperAt, upperIn, validLayers, type Way, wayLevels,
 } from "../src/model";
 import { DEFAULT_STYLE, DISTRICT_COLORS } from "../src/style";
 describe("Water", () => {
@@ -23,12 +23,10 @@ describe("Water", () => {
     const sea = m.addSea([[0, 100], [200, 0]], true, []);
     expect([b.id, b.name, sea.id, sea.name]).toEqual([2, "Basin #1", 3, "Sea #1"]);
     expect(m.getRoad(3)).toBe(sea);
-    setUpperStreet(s, b, b.id);
-    expect(b.over).toEqual([s.id]);
+    setMeeting(s, b, 0, b.id, false); // kept by the street
+    expect(s.meetings).toEqual([{ with: b.id, at: 0, upper: b.id }]);
     m.delete({ kind: "basin", id: b.id });
-    expect(m.basins).toEqual([]);
-    m.delete({ kind: "street", id: s.id });
-    expect(sea.over).toEqual([]);
+    expect([m.basins, s.meetings]).toEqual([[], undefined]);
   });
 
   it("meets streets by a bridge unless set to a tunnel, water by a crossing, squares below", () => {
@@ -38,16 +36,13 @@ describe("Water", () => {
     const river = m.addWaterway([[50, -50], [50, 50]]);
     const basin = m.addBasin("rectangle", [[0, 0], [10, 0], [10, 10], [0, 10]]);
     const q = m.addSquare("rectangle", [[0, 0], [10, 0], [10, 10], [0, 10]]);
-    expect(upperStreet(s, river)).toBe(s.id);
-    expect(upperStreet(river, rail)).toBe(rail.id);
-    setUpperStreet(s, river, river.id);
-    expect(upperStreet(s, river)).toBe(river.id);
-    expect(upperStreet(river, basin)).toBeNull();
-    river.over = [basin.id];
-    expect(upperStreet(river, basin)).toBeNull();
-    expect(upperStreet(basin, q)).toBe(q.id);
-    basin.over = [q.id];
-    expect(upperStreet(q, basin)).toBe(q.id);
+    expect(upperAt(s, river, 0)).toBe(s.id);
+    expect(upperAt(river, rail, 0)).toBe(rail.id);
+    setMeeting(s, river, 0, river.id, false);
+    expect(upperAt(s, river, 0)).toBe(river.id);
+    expect(upperAt(s, river, 1)).toBe(s.id); // another junction of theirs: as by default
+    expect(upperAt(river, basin, 0)).toBeNull(); // fixed
+    expect(upperAt(basin, q, 0)).toBe(q.id);
   });
 });
 
@@ -72,15 +67,16 @@ describe("Layers of a junction", () => {
   });
 
   it("put the later of two ways meeting in water over the earlier one by default", () => {
-    expect(upperStreet(down, up)).toBeNull();
-    expect(upperStreet(down, up, true)).toBe(up.id);
-    setUpperStreet(down, up, down.id);
-    expect(upperStreet(down, up, true)).toBe(down.id);
-    setUpperStreet(down, up, null);
+    expect(upperAt(down, up, 0)).toBeNull();
+    expect(upperAt(down, up, 0, true)).toBe(up.id);
+    setMeeting(down, up, 0, down.id, true);
+    expect(upperAt(down, up, 0, true)).toBe(down.id);
+    setMeeting(down, up, 0, up.id, true); // the default: nothing kept
+    expect(down.meetings).toBeUndefined();
   });
 
   it("are found from how each pair meets, unless they contradict", () => {
-    expect(wayLevels(ways, pairs, upperStreet)).toEqual(new Map([[1, 0], [2, 0], [3, 1]]));
+    expect(wayLevels(ways, pairs, (a, b) => defaultUpper(a, b))).toEqual(new Map([[1, 0], [2, 0], [3, 1]]));
     // Down over Up, Up over the river, the river over Down: a cycle.
     const cycle = (a: Way, b: Way) =>
       (a === down && b === up ? down.id : a === down && b === river ? river.id : up.id);
@@ -110,14 +106,16 @@ describe("CityMap", () => {
     expect(() => new CityMap().addStreet([[5, 5], [5, 5]])).toThrow();
   });
 
-  it("deletes a street and the bridges over it", () => {
+  it("deletes a street and how others meet it", () => {
     const m = new CityMap();
     const a = m.addStreet([[0, 0], [100, 0]]);
     const b = m.addStreet([[50, -50], [50, 50]]);
-    b.over = [a.id];
-    m.deleteStreet(a.id);
-    expect(m.streets).toEqual([b]);
-    expect(b.over).toEqual([]);
+    const c = m.addStreet([[60, -50], [60, 50]]);
+    setMeeting(a, c, 0, c.id, false); // kept by a
+    setMeeting(b, c, 0, b.id, false); // kept by b
+    m.deleteStreet(c.id);
+    expect(m.streets).toEqual([a, b]);
+    expect([a.meetings, b.meetings]).toEqual([undefined, undefined]);
   });
 
   it("numbers squares with streets, names buildings and squares apart", () => {
@@ -133,17 +131,13 @@ describe("CityMap", () => {
     expect(m.addCopy("square", q).id).toBe(4);
   });
 
-  it("deletes a square and the bridges over it, and a street under a square", () => {
+  it("deletes a square and how a street meets it", () => {
     const m = new CityMap();
     const s = m.addStreet([[0, 0], [100, 0]]);
     const q = m.addSquare("rectangle", [[0, 0], [10, 0], [10, 10], [0, 10]]);
-    s.over = [q.id];
+    setMeeting(s, q, 0, s.id, false);
     m.delete({ kind: "square", id: q.id });
-    expect([m.squares, s.over]).toEqual([[], []]);
-    const q2 = m.addSquare("rectangle", [[0, 0], [10, 0], [10, 10], [0, 10]]);
-    q2.over = [s.id];
-    m.delete({ kind: "street", id: s.id });
-    expect(q2.over).toEqual([]);
+    expect([m.squares, s.meetings]).toEqual([[], undefined]);
   });
 
   it("puts a square over a railway by default, meets a street by a crossing", () => {
@@ -151,8 +145,9 @@ describe("CityMap", () => {
     const q = m.addSquare("rectangle", [[0, 0], [10, 0], [10, 10], [0, 10]]);
     const rail = m.addRailway([[0, 0], [100, 0]]);
     const s = m.addStreet([[0, 0], [100, 50]]);
-    expect(upperStreet(q, rail)).toBe(q.id);
-    expect(upperStreet(q, s)).toBeNull();
+    expect(upperAt(q, rail, 0)).toBe(q.id);
+    expect(upperAt(q, s, 0)).toBeNull();
+    expect(keeperOf(q, s)).toBe(s); // the street keeps how they meet
   });
 
   it("names landmarks per kind, places their labels below them", () => {
@@ -192,17 +187,18 @@ describe("CityMap", () => {
     expect(m.style.fontSize).toBe(DEFAULT_STYLE.fontSize);
   });
 
-  it("switches a junction between crossing and either bridge", () => {
+  it("switches each junction of a pair between crossing and either bridge, kept by the earlier street", () => {
     const m = new CityMap();
     const a = m.addStreet([[0, 0], [100, 0]]);
     const b = m.addStreet([[50, -50], [50, 50]]);
-    expect(upperStreet(a, b)).toBeNull();
-    setUpperStreet(a, b, a.id);
-    expect([upperStreet(a, b), upperStreet(b, a)]).toEqual([a.id, a.id]);
-    setUpperStreet(a, b, b.id);
-    expect([a.over, b.over]).toEqual([[], [a.id]]);
-    setUpperStreet(b, a, null);
-    expect([a.over, b.over]).toEqual([[], []]);
+    expect(upperAt(a, b, 0)).toBeNull();
+    setMeeting(a, b, 0, a.id, false);
+    expect([upperAt(a, b, 0), upperAt(b, a, 0), upperAt(a, b, 1)]).toEqual([a.id, a.id, null]);
+    setMeeting(b, a, 1, b.id, false);
+    expect(a.meetings).toEqual([{ with: b.id, at: 0, upper: a.id }, { with: b.id, at: 1, upper: b.id }]);
+    expect(b.meetings).toBeUndefined();
+    setMeeting(b, a, 0, null, false, "roundabout");
+    expect(a.meetings).toContainEqual({ with: b.id, at: 0, upper: null, interchange: "roundabout" });
   });
 
   it("makes railways unnamed, fixed-width and curved, met by bridges", () => {
@@ -211,19 +207,20 @@ describe("CityMap", () => {
     const r1 = m.addRailway([[50, -50], [50, 50]]);
     const r2 = m.addRailway([[0, -10], [100, 10]]);
     expect(r1).toMatchObject({ type: "railway", name: "", width: RAILWAY_WIDTH });
-    expect(upperStreet(street, r1)).toBe(street.id); // street above by default
-    expect(upperStreet(r1, r2)).toBe(r2.id); // the later railway above by default
-    setUpperStreet(r1, r2, r1.id);
-    expect(upperStreet(r2, r1)).toBe(r1.id);
+    expect(upperAt(street, r1, 0)).toBe(street.id); // street above by default
+    expect(upperAt(r1, r2, 0)).toBe(r2.id); // the later railway above by default
+    setMeeting(r1, r2, 0, r1.id, false);
+    expect(upperAt(r2, r1, 0)).toBe(r1.id);
   });
 
-  it("adds a copy with a new id, passing over nothing", () => {
+  it("adds a copy with a new id, meeting others by default", () => {
     const m = new CityMap();
     const a = m.addStreet([[0, 0], [100, 0]]);
-    a.over = [5];
+    a.meetings = [{ with: 5, at: 0, upper: 5 }];
     const copy = m.addCopy("street", a);
-    expect(copy).toMatchObject({ id: 2, name: "Street #1", over: [] });
+    expect(copy).toMatchObject({ id: 2, name: "Street #1" });
+    expect(copy.meetings).toBeUndefined();
     expect(copy.points).not.toBe(a.points);
-    expect(a.over).toEqual([5]);
+    expect(a.meetings).toHaveLength(1);
   });
 });

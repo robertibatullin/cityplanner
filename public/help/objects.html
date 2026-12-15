@@ -116,7 +116,30 @@
     <h3>Arrange layers</h3>
     <p>How its ways meet, top to bottom: all crossing at the same level, or one over another, by a bridge or a
       tunnel. Arrangements that are not possible are greyed out: water and railways never cross other ways on the
-      level, water stays below squares, and two ways meet the same way everywhere they meet. A junction of many
+      level, and water stays below squares. Each junction is arranged on its own: two ways meeting at several
+      places (a curve crossing a street twice) may cross at one and pass over each other at another. A junction of many
       ways opens a dialog instead, a level number per way (1 on top, ways of the same number crossing).</p>
+    <h3>Interchanges</h3>
+    <p>Where only two ways meet, both open to traffic (two streets that are not pedestrian, or such a street and a
+      quay), Arrange layers also lists interchanges, last. Each junction has its own: a street crossing another
+      twice may have a roundabout at one crossing and none at the other. Choosing any other item of Arrange layers
+      takes the interchange away.</p>
+    <ul>
+      <li><b>Roundabout</b>: the ways cross on the level, round a ring road with a lawn inside it. The ring road's
+        middle is 2 widths of the wider way from the junction's middle, and the ring road is half that width wide.
+        Where two streets cross, each running on past the junction, it is a whole circle round their crossing. Where
+        a street ends at the junction and the other runs on, or a street ends at a quay, it is a half circle on the
+        side the ending street comes from. Where both streets end there (a corner), it is greyed out.</li>
+      <li><b>Cloverleaf: A over B</b>, <b>Cloverleaf: B over A</b>: for two streets crossing, each running on past
+        the junction: one passes over the other by a bridge, and in each quarter between them a loop and an outer
+        ramp join them, a quarter of the wider street wide, branching off the streets' sides smoothly. Greyed out
+        where a street ends at the junction, or where the streets cross at an angle sharper than 30°.</li>
+    </ul>
+    <p>A roundabout is a part of its junction: clicking its ring selects the junction, right-clicking it opens the
+      junction's menu. A cloverleaf is selected by clicking one of its ramps; it is unnamed. Drag its handle, at the
+      far point of one loop, to make all four loops larger or smaller; a loop's radius is at least 2 widths of the
+      wider street. Right-clicking a ramp opens the junction's menu.</p>
+    <p>When a way is split or merged with another, its junctions keep how they were arranged, interchanges
+      included; when either of its ways is deleted, an interchange goes with it.</p>
   </body>
 </html>

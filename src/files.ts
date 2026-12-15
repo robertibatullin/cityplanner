@@ -6,6 +6,10 @@
  */
 
 const SVG_TYPES = [{ description: "SVG map", accept: { "image/svg+xml": [".svg"] } }];
+const PNG_TYPES = [{ description: "PNG picture", accept: { "image/png": [".png"] } }];
+
+/** The kinds of file written: a map (or a picture of one) as SVG, a picture as PNG. */
+export type FileType = "svg" | "png";
 
 export interface OpenedFile {
   name: string;
@@ -45,11 +49,11 @@ function pickWithInput(): Promise<File | null> {
   });
 }
 
-/** Ask where to save. Returns null if cancelled or the browser cannot ask. */
-export async function chooseSaveTarget(suggestedName: string): Promise<FileSystemFileHandle | null> {
+/** Ask where to save a file of the type. Returns null if cancelled or the browser cannot ask. */
+export async function chooseSaveTarget(suggestedName: string, type: FileType = "svg"): Promise<FileSystemFileHandle | null> {
   if (!window.showSaveFilePicker) return null;
   try {
-    return await window.showSaveFilePicker({ suggestedName, types: SVG_TYPES });
+    return await window.showSaveFilePicker({ suggestedName, types: type === "png" ? PNG_TYPES : SVG_TYPES });
   } catch (err) {
     if (isAbort(err)) return null;
     throw err;
@@ -60,9 +64,9 @@ export function canChooseSaveTarget(): boolean {
   return Boolean(window.showSaveFilePicker);
 }
 
-export async function writeFile(handle: FileSystemFileHandle, text: string): Promise<void> {
+export async function writeFile(handle: FileSystemFileHandle, content: string | Blob): Promise<void> {
   const writable = await handle.createWritable();
-  await writable.write(text);
+  await writable.write(content);
   await writable.close();
 }
 
@@ -81,13 +85,14 @@ export async function chooseFolder(): Promise<FileSystemDirectoryHandle | null |
 }
 
 /** Write a file of the name into the folder, replacing one of that name. */
-export async function writeFileIn(folder: FileSystemDirectoryHandle, name: string, text: string): Promise<void> {
-  await writeFile(await folder.getFileHandle(name, { create: true }), text);
+export async function writeFileIn(folder: FileSystemDirectoryHandle, name: string, content: string | Blob): Promise<void> {
+  await writeFile(await folder.getFileHandle(name, { create: true }), content);
 }
 
-/** Fallback save: the browser downloads the file. */
-export function downloadFile(name: string, text: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type: "image/svg+xml" }));
+/** Fallback save: the browser downloads the file (text: an SVG map). */
+export function downloadFile(name: string, content: string | Blob): void {
+  const blob = typeof content === "string" ? new Blob([content], { type: "image/svg+xml" }) : content;
+  const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
   a.download = name;

@@ -1,6 +1,6 @@
 /** Converting maps to and from SVG file text. */
 
-import { fitSea, type Point } from "./geometry";
+import { fitSea, isWet, type Point } from "./geometry";
 import { fringeCourse, shoreRuns } from "./shores";
 import {
   type AnyShape, type Basin, BASIN_SHAPES, type BasinShape, type Block, BLOCK_OFFSET, BLOCK_PATTERNS,
@@ -13,14 +13,20 @@ import {
   type ShapeKind, type ShoreEnd, type Square, type Station, STREET_TYPES, type Street, type StreetType,
   ICONLESS_KINDS, type IconlessKind, DEFAULT_TITLE, type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
   type LabelMode, type LabelOverride, OBJECT_KINDS, type ObjectKind, type ObjectRef, type Page,
+  INTERCHANGE_TYPES, type InterchangeType, type Meeting, fixedJunction, setMeeting, type Way,
 } from "./model";
-import { renderMap, renderPages, styleAttr, SVG_NS } from "./render";
+import { mapLayout, renderMap, renderPages, styleAttr, SVG_NS } from "./render";
 import { DEFAULT_STYLE, DISTRICT_COLORS, type MapStyle } from "./style";
 
 export function serializeMap(map: CityMap): string {
   const svg = renderMap(document, map);
   const pages = renderPages(document, map);
   if (pages) svg.append(pages);
+  return svgText(svg);
+}
+
+/** The file text of a rendered picture (see serializeMap), each element on its own line. */
+export function svgText(svg: SVGSVGElement): string {
   indent(svg, 0);
   const body = new XMLSerializer().serializeToString(svg);
   return `<?xml version="1.0" encoding="UTF-8"?>\n${body}\n`;
@@ -58,7 +64,6 @@ export function parseMap(text: string): CityMap {
     optionalNumber(root, "height", DEFAULT_MAP_HEIGHT),
     openSea !== null,
   );
-  if (openSea && map.openSea) map.openSea.over = parseIds(openSea, "data-over");
   map.style = parseStyle(root);
   // Files of older versions show both.
   map.districtsShown = root.getAttribute("data-districts-shown") !== "false";
@@ -113,11 +118,32 @@ export function parseMap(text: string): CityMap {
     }
   }
   map.blocks = all("polygon.block").map(parseBlock);
+  adoptOver(map, all("[data-over]"));
   Object.assign(map, parseFrame(root));
   // Files of older versions have no pages.
   map.pages = pages ? Array.from(pages.querySelectorAll("g.page")).map(parsePage) : [];
   map.prunePages();
   return map;
+}
+
+/**
+ * Files of older versions keep how a pair of ways meets once for all their
+ * junctions, in data-over: the ids of the ways each passes over. Kept as
+ * meetings at each of the pair's junctions (see Meeting).
+ */
+function adoptOver(map: CityMap, elements: Element[]): void {
+  if (elements.length === 0) return;
+  const over = new Map(elements.map((el): [number, number[]] => [
+    el.matches("polygon.open-sea") ? 0 : requiredNumber(el, "data-id"), parseIds(el, "data-over"),
+  ]));
+  const passes = (a: Way, b: Way) => over.get(a.id)?.includes(b.id) ?? false;
+  const layout = mapLayout(map);
+  for (const j of layout.junctions) {
+    for (const [a, b] of j.pairs) {
+      const upper = passes(a, b) ? a.id : passes(b, a) ? b.id : null;
+      if (upper !== null && !fixedJunction(a, b)) setMeeting(a, b, layout.at(j, a, b), upper, isWet(j));
+    }
+  }
 }
 
 /** The border, title and scale bar of the map or a page, each null if missing. */
@@ -289,7 +315,7 @@ function parseFringe(g: Element): Fringe {
     width: requiredNumber(g, "data-width"),
     labels: parseLabelPositions(g),
     ...parseLabelMode(g),
-    over: parseIds(g, "data-over"),
+    ...parseMeetings(g),
     ...(g.getAttribute("data-boulevard") === "true" ? { boulevard: true } : {}),
   };
 }
@@ -354,7 +380,32 @@ function parseStreet(g: Element): Street {
     width: requiredNumber(g, "data-width"),
     labels: parseLabelPositions(g),
     ...parseLabelMode(g),
-    over: parseIds(g, "data-over"),
+    ...parseMeetings(g),
+  };
+}
+
+/**
+ * How a street, square or quay meets others at their junctions, where it
+ * keeps that (see Meeting; none in older files: see adoptOver):
+ * "other,at,upper[,interchange[,radius]]" each, upper "-" for a crossing.
+ */
+function parseMeetings(el: Element): { meetings?: Meeting[] } {
+  const raw = el.getAttribute("data-meetings");
+  if (!raw) return {};
+  const whole = (s: string | undefined) => s !== undefined && /^\d+$/.test(s);
+  return {
+    meetings: raw.split(/\s+/).filter((p) => p !== "").map((part): Meeting => {
+      const [other, at, upper, interchange, radius] = part.split(",");
+      const valid = whole(other) && whole(at) && (upper === "-" || whole(upper))
+        && (interchange === undefined || (INTERCHANGE_TYPES as readonly string[]).includes(interchange))
+        && (radius === undefined || Number(radius) > 0);
+      if (!valid) malformed("data-meetings", part);
+      return {
+        with: Number(other), at: Number(at), upper: upper === "-" ? null : Number(upper),
+        ...(interchange ? { interchange: interchange as InterchangeType } : {}),
+        ...(radius === undefined ? {} : { radius: Number(radius) }),
+      };
+    }),
   };
 }
 
@@ -430,16 +481,13 @@ function parseCastle(el: Element): Castle {
 function parseSquare(el: Element): Square {
   const type = parseEnum(el, "data-type", ["auto", "pedestrian"], "auto");
   return {
-    ...parseShaped<ShapeKind>(el, "square", SHAPE_KINDS), type, over: parseIds(el, "data-over"),
+    ...parseShaped<ShapeKind>(el, "square", SHAPE_KINDS), type, ...parseMeetings(el),
     lawn: el.getAttribute("data-lawn") === "true",
   };
 }
 
 function parseBasin(el: Element): Basin {
-  return {
-    ...parseShaped<BasinShape>(el, "basin", BASIN_SHAPES), type: "basin",
-    over: parseIds(el, "data-over"),
-  };
+  return { ...parseShaped<BasinShape>(el, "basin", BASIN_SHAPES), type: "basin" };
 }
 
 /** An island; of files of older versions, with no type: an island. */
@@ -457,7 +505,6 @@ function parseSea(el: Element): Sea {
     points: parsePoints(el, "data-points", 2),
     clockwise: el.getAttribute("data-clockwise") === "true",
     corners: [],
-    over: parseIds(el, "data-over"),
   };
 }
 

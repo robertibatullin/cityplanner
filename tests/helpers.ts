@@ -1,8 +1,17 @@
 /** Helpers shared by the tests: streets of given shapes, and point comparison. */
 
 import { expect } from "vitest";
-import { boxFromDiagonal, type Point } from "../src/geometry";
-import { innerIndexes, type Street } from "../src/model";
+import { boxFromDiagonal, isWet, type Point } from "../src/geometry";
+import { type CityMap, innerIndexes, pairKey, setMeeting, type Street, type Way } from "../src/model";
+import { mapLayout } from "../src/render";
+
+/** Make way a pass over way b (b in a tunnel, if a is water) at every junction of theirs on the map. */
+export function passOver(map: CityMap, a: Way, b: Way): void {
+  const layout = mapLayout(map);
+  for (const j of layout.junctions) {
+    if (j.pairs.some(([x, y]) => pairKey(x, y) === pairKey(a, b))) setMeeting(a, b, layout.at(j, a, b), a.id, isWet(j));
+  }
+}
 
 /** A label font size, px. */
 export const FONT = 12;
@@ -10,7 +19,7 @@ export const FONT = 12;
 export function street(x1: number, y1: number, x2: number, y2: number, width = 20, id = 1): Street {
   return {
     id, name: "S", type: "auto", points: [[x1, y1], [x2, y2]], controls: [], ring: false, width,
-    labels: [0.5], over: [],
+    labels: [0.5],
   };
 }
 

@@ -9,7 +9,7 @@ import {
   minWidth, narrowestPart, nearestEdgePoint, pathLength, type Point, pointInPolygon, pointOnPath, polygonCenter,
   projectOnPath, resizeBox, roadOutline, roadSides, rotatePoint, seaOutline, shapeBox,
   shapeFits, shapeOutline, sharedAreas, signedArea, splitLine, squareCorner, stationEnds, symmetricShape,
-  turnRadius, withShapeCache,
+  turnRadius, withShapeCache, loopRadius, MIN_LOOP_RADIUS, isWet, junctionMiddle,
 } from "./geometry";
 import { blockBuildings, blockFrame, blockMoveAllowed, suburbanPlots } from "./blocks";
 import {
@@ -28,14 +28,16 @@ import {
   type FringeType, type IslandType, isAutoName, ISLAND_NAME_KINDS,
   type Grid, type GridType, innerIndexes, isBoxShape, type Island, isWater,
   LANDMARK_LABEL_OFFSET, LANDMARK_LABEL_RANGE, type LandmarkKind, type Layers,
-  type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, type Page, pairKey,
+  type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, type Page,
   type Park, type Road, type Sea, type ShoreEnd,
-  setUpperStreet, type ShapeKind, type Square, type SquareType, type Station, type Street,
-  type IconlessKind, isIconless, upperIn, type LabelMode,
-  type UpperOf, upperStreet, MIN_BUILDING_METERS, MIN_STREET_METERS, minBuildingWidth, minStreetWidth,
-  mayBeBoulevard, mustBePedestrian,
+  setMeeting, type ShapeKind, type Square, type SquareType, type Station, type Street,
+  type IconlessKind, isIconless, upperIn, type LabelMode, defaultUpper, findMeeting, type Way,
+  MIN_BUILDING_METERS, MIN_STREET_METERS, minBuildingWidth, minStreetWidth,
+  mayBeBoulevard, mustBePedestrian, type InterchangeType,
 } from "./model";
-import { type MapLayout, mapLayout, pointsAttr, renderMap, svgEl } from "./render";
+import {
+  interchangeKey, type JunctionInterchange, junctionInterchange, type MapLayout, mapLayout, pointsAttr, renderMap, svgEl,
+} from "./render";
 import { type MapStyle } from "./style";
 
 /**
@@ -215,6 +217,8 @@ export type Selection =
   | { kind: "label"; of: ObjectKind; id: number; index?: number }
   /** A junction, by the ids of its ways, ascending. */
   | { kind: "junction"; ids: number[] }
+  /** A cloverleaf, by its key (see render.interchangeKey): resized by its handle. */
+  | { kind: "interchange"; key: string }
   /** Streets, railways, waterways and fringes picked by Ctrl+click, in that order. */
   | { kind: "multi"; refs: ObjectRef[] }
   /** Objects selected by Select all or a box, to be moved together; nothing else (see movableRefs). */
@@ -384,11 +388,6 @@ export class Editor {
   askTitle: (title: Title) => Promise<Title | null> = async () => null;
   /** Asks the scale bar's settings, starting from these; null if cancelled. Set by the application. */
   askScaleBar: (scaleBar: ScaleBar) => Promise<ScaleBar | null> = async () => null;
-  /**
-   * Exports the page (null: the whole-canvas page) as a map file of its own
-   * (Export page… in the page's menu). Set by the application.
-   */
-  exportPage: (page: Page | null) => void = () => {};
   /** Asks what the population tool needs; null if cancelled. Set by the application. */
   askPopulation: () => Promise<PopulationInputs | null> = async () => null;
   /**
@@ -454,12 +453,15 @@ export class Editor {
   private hovered: { ref: ObjectRef; index: number } | null = null;
   /** The junctions of the map as drawn. */
   junctions: Junction[] = [];
+  /** The map as last laid out (see render.mapLayout): how its ways meet at its junctions, their interchanges. */
+  private layout: MapLayout | null = null;
   /** The runs of the merged shorelines of the map as drawn (see shoreRuns). */
   private runs: ShoreRun[] = [];
-  /** Pairs of ways meeting in water there (see wetPairs). */
-  private wet = new Set<string>();
-  /** How a pair of ways meets on the map as drawn (see upperStreet). */
-  readonly upper: UpperOf = (a, b) => upperStreet(a, b, this.wet.has(pairKey(a, b)));
+
+  /** How a and b meet at the junction, of the map as drawn (see MapLayout.upper). */
+  upperAt(j: Junction, a: Way, b: Way): number | null {
+    return this.layout ? this.layout.upper(j, a, b) : defaultUpper(a, b, isWet(j));
+  }
   /** A step of the current drag was refused because buildings or squares would overlap. */
   private clashed: Shaped | null = null;
   /** Copies of the objects copied last: one object, or a group. */
@@ -964,6 +966,25 @@ export class Editor {
   }
 
   /**
+   * The picture of a page (null: the whole-canvas page) as a map file of its
+   * own, with no pages (see edits.pageMap), for File > Export…. At 100 %
+   * (`visible` false) of the canvas size, drawn as the file is; at the
+   * visible size, scaled by the zoom and drawn as the view shows it (see
+   * viewMap): the same labels, shapes too small left out, icons kept at their
+   * size on screen.
+   */
+  exportPicture(page: Page | null, visible: boolean): SVGSVGElement {
+    const source = page ? pageMap(this.map, page) : this.map.clone();
+    source.pages = [];
+    if (!visible) return renderMap(document, source);
+    const svg = renderMap(document, this.viewMap(undefined, source), this.zoom);
+    svg.setAttribute("width", String(source.width * this.zoom));
+    svg.setAttribute("height", String(source.height * this.zoom));
+    this.scaleIcons(svg);
+    return svg;
+  }
+
+  /**
    * Show the view at the zoom (see viewMap): shapes scale, icons keep their
    * size. Only the view changes, not the map or its file.
    */
@@ -1094,9 +1115,9 @@ export class Editor {
    * any in Layout, where junctions are not changed.
    */
   private addJunctionAreas(layout: MapLayout): void {
+    this.layout = layout;
     this.junctions = layout.junctions;
     this.runs = layout.fringes.runs;
-    this.wet = layout.wet;
     if (this.currentMode === "layout") return;
     const areas = this.junctions
       .filter((j) => j.pairs.some(([a, b]) => !fixedJunction(a, b)))
@@ -1118,6 +1139,8 @@ export class Editor {
       // A curve may meet a street more than once: all these junctions are one.
       this.svg.querySelectorAll(`.junction[data-ways="${sel.ids.join(" ")}"]`)
         .forEach((j) => j.classList.add("selected"));
+    } else if (sel?.kind === "interchange") {
+      this.svg.querySelectorAll(`polygon[data-interchange="${sel.key}"]`).forEach((p) => p.classList.add("selected"));
     } else if (sel?.kind === "multi" || sel?.kind === "group") {
       for (const ref of sel.refs) {
         this.svg.querySelector(this.markedSelector(ref))?.classList.add("selected");
@@ -1140,8 +1163,17 @@ export class Editor {
   /** Editor-only circles at the control points of a selected object other than a landmark; in Draw only. */
   private addHandles(): void {
     const sel = this.selection;
+    if (sel?.kind === "interchange" && this.currentMode === "draw") {
+      const shape = this.selectedCloverleaf()?.cloverleaf;
+      if (shape) {
+        this.marks!.append(svgEl(document, "circle", {
+          class: "handle interchange-handle", cx: shape.handle[0], cy: shape.handle[1], r: HANDLE_RADIUS / this.zoom,
+        }));
+      }
+      return;
+    }
     if (this.currentMode === "layout" || !sel || sel.kind === "label" || sel.kind === "junction" || sel.kind === "multi"
-      || sel.kind === "group" || sel.kind === "landmark") {
+      || sel.kind === "group" || sel.kind === "landmark" || sel.kind === "interchange") {
       return;
     }
     const points = this.controlPoints(sel);
@@ -2100,12 +2132,55 @@ export class Editor {
     return undefined;
   }
 
-  /** The junction drawn by the element, if any. */
+  /** The junction drawn by the element, or of the interchange it is a part of (see interchangePartAt), if any. */
   junctionAt(target: EventTarget | null): Junction | undefined {
+    const part = this.interchangePartAt(target);
+    if (part) return part.junction;
     const el = target instanceof Element ? target.closest(".junction") : null;
     if (!el) return undefined;
     const key = el.getAttribute("data-ways");
     return this.junctions.find((j) => junctionKey(j) === key);
+  }
+
+  /** The interchange drawn, of which the element is a part, if any. */
+  private interchangePartAt(target: EventTarget | null): JunctionInterchange | undefined {
+    const el = target instanceof Element ? target.closest("[data-interchange]") : null;
+    const key = el?.getAttribute("data-interchange");
+    return key ? this.layout?.interchanges.find((i) => interchangeKey(i) === key) : undefined;
+  }
+
+  /**
+   * Of a junction that may have an interchange (see render.junctionInterchange),
+   * the interchanges it may have and the one kept for it, `drawn` if it is (see
+   * render.mapLayout); null for any other junction.
+   */
+  interchangeAt(j: Junction): (JunctionInterchange & { drawn: boolean }) | null {
+    const exchange = this.layout ? junctionInterchange(j, this.layout) : null;
+    if (!exchange) return null;
+    const key = interchangeKey(exchange);
+    return { ...exchange, drawn: this.layout!.interchanges.some((i) => interchangeKey(i) === key) };
+  }
+
+  /** The cloverleaf selected, as drawn. */
+  private selectedCloverleaf(): JunctionInterchange | undefined {
+    const sel = this.selection;
+    if (sel?.kind !== "interchange") return undefined;
+    return this.layout?.interchanges.find((i) => interchangeKey(i) === sel.key && i.meeting?.interchange === "cloverleaf");
+  }
+
+  /**
+   * A drag of the selected cloverleaf's handle: its loops as large as reach
+   * the mouse, MIN_LOOP_RADIUS widths of the wider street at least (see
+   * geometry.cloverleafShape); drawn anew at each step.
+   */
+  private resizeCloverleaf(to: Point): boolean {
+    const placed = this.selectedCloverleaf();
+    if (!placed) return false;
+    const least = MIN_LOOP_RADIUS * Math.max(placed.street.width, (placed.other as Street).width);
+    placed.meeting!.radius = Math.max(least, loopRadius(placed.cloverleaf!, to));
+    this.dirty = true;
+    this.redraw();
+    return true;
   }
 
   /** The control point clicked, of the selected object, if any. */
@@ -2113,7 +2188,7 @@ export class Editor {
     const handle = target instanceof Element ? target.closest("circle.handle") : null;
     const sel = this.selection;
     if (!handle || !sel || sel.kind === "label" || sel.kind === "junction" || sel.kind === "multi"
-      || sel.kind === "group") {
+      || sel.kind === "group" || sel.kind === "interchange") {
       return undefined;
     }
     return { ref: sel, index: Number(handle.getAttribute("data-handle")) };
@@ -2149,6 +2224,16 @@ export class Editor {
     }
     if (e.button !== 0) return;
     const target = e.target instanceof Element ? e.target : null;
+    if (target?.closest("circle.interchange-handle")) {
+      this.startDrag(e, (_, to) => this.resizeCloverleaf(to));
+      return;
+    }
+    // A cloverleaf is selected by its ramps; a roundabout's parts select its junction (see junctionAt).
+    const part = this.interchangePartAt(target);
+    if (part?.meeting?.interchange === "cloverleaf") {
+      this.select({ kind: "interchange", key: interchangeKey(part) });
+      return;
+    }
     // A double click on a label renames its object.
     const named = e.detail >= 2 && !e.ctrlKey && !handle && target?.closest("text.label")
       ? this.objectAt(target) : undefined;
@@ -2749,8 +2834,8 @@ export class Editor {
    * scale bar: their own menus. On a label: its label items only (see
    * menus.objectMenu). Elsewhere in the active page: the label items of
    * the object there, if any (one whose label is hidden has none to click), then the
-   * page's Border…, Title… and Scale bar…, adding or changing them, Delete
-   * page (a partial page) and Export page… (see exportPage).
+   * page's Border…, Title… and Scale bar…, adding or changing them, and
+   * Delete page (a partial page).
    */
   private layoutMenu(e: MouseEvent): void {
     const at = this.toMapPoint(e.clientX, e.clientY);
@@ -2776,7 +2861,6 @@ export class Editor {
           { label: "Title…", action: () => void this.editTitle() },
           { label: "Scale bar…", action: () => void this.editScaleBar() },
           ...(this.page ? [{ label: "Delete page", action: () => this.deletePage() }] : []),
-          { label: "Export page…", action: () => this.exportPage(this.page) },
         );
       }
       if (items.length > 0) showContextMenu(e.clientX, e.clientY, items);
@@ -3155,7 +3239,7 @@ export class Editor {
   private toggleInSelection(ref: ObjectRef): void {
     const sel = this.selection;
     const refs = sel?.kind === "multi" ? sel.refs.slice()
-      : sel && sel.kind !== "label" && sel.kind !== "junction" && sel.kind !== "group"
+      : sel && sel.kind !== "label" && sel.kind !== "junction" && sel.kind !== "group" && sel.kind !== "interchange"
         && this.family(sel) ? [sel] : [];
     const i = refs.findIndex((r) => sameRef(r, ref));
     if (i >= 0) refs.splice(i, 1);
@@ -3214,9 +3298,9 @@ export class Editor {
    * their names for it, in a menu at window point `at`. Streets, railways and
    * waterways are joined end to end (see geometry.joinLines), ends that
    * nearly meet by shifting a line, never turning it; fringes run on
-   * along their shoreline from end to end, over the gaps between them. The
-   * merged way passes over all those its parts passed over, and under all
-   * those that passed over its parts. Merged with a railway of a railway
+   * along their shoreline from end to end, over the gaps between them. At
+   * each junction, the merged way meets others as its part did there, its
+   * interchanges kept (see meetingsAt). Merged with a railway of a railway
    * network, a railway takes its place in the network, starting at the station.
    */
   merge(refs: ObjectRef[], at: Point = [0, 0]): void {
@@ -3232,6 +3316,7 @@ export class Editor {
     const networked = station && ways.find((w) => station.railways.includes(w.id)) as Street;
     const attached = networked?.points[0];
     const shores = this.fringesAlong(ways.filter(isWater).map((w) => w.id));
+    const meetings = this.meetingsAt(ways.map((w) => w.id));
     this.saveUndo();
     if (course) Object.assign(kept, { from: course.from, to: course.to, via: course.via });
     else {
@@ -3251,15 +3336,10 @@ export class Editor {
     }
     (kept as Street | Fringe).labels = [0.5];
     this.map.dropPageLabelPositions({ kind: refs[0].kind, id: kept.id });
-    const gone = new Set(others.map((o) => o.id));
-    for (const w of [...this.map.roads(), ...this.map.fringes]) {
-      if (w === kept || !w.over.some((id) => gone.has(id))) continue;
-      w.over = [...new Set([...w.over.filter((id) => !gone.has(id)), kept.id])];
-    }
-    kept.over = [...new Set([...kept.over, ...others.flatMap((o) => o.over)])]
-      .filter((id) => id !== kept.id && !gone.has(id) && !this.map.getWay(id)?.over.includes(kept.id));
     others.forEach((o) => this.map.deleteStreet(o.id));
     shores.relay();
+    const gone = new Set(others.map((o) => o.id));
+    meetings.put((id) => (gone.has(id) ? [kept.id] : [id]));
     this.selection = this.ownerOf({ kind: refs[0].kind, id: kept.id });
     this.changed();
     const names = [...new Set(ways.map((w) => w.name).filter((n) => n !== ""))];
@@ -3269,27 +3349,26 @@ export class Editor {
   /**
    * Split the street, railway or waterway into its pieces (see
    * geometry.splitLine), each a way of its own, of its name, type and width;
-   * the first keeps its id. Each piece passes over all it passed over, and
-   * under all that passed over it. Quays and beaches along a waterway stay
-   * in place, on the pieces.
+   * the first keeps its id. At each junction, a piece meets others as the
+   * way did there, its interchanges kept (see meetingsAt). Quays and beaches
+   * along a waterway stay in place, on the pieces.
    */
   split(s: Street): void {
     const pieces = splitLine(s);
     if (pieces.length < 2) return;
     const shores = this.fringesAlong(isWater(s) ? [s.id] : []);
+    const meetings = this.meetingsAt([s.id]);
     this.saveUndo();
     const parts = [s, ...pieces.slice(1).map(() => this.map.addCopy("street", s))];
     parts.forEach((p, i) => {
-      Object.assign(p, pieces[i], { labels: [0.5], over: s.over.slice() });
+      Object.assign(p, pieces[i], { labels: [0.5] });
       delete p.closed; // the pieces of a closed line are open
     });
     this.map.dropPageLabelPositions({ kind: "street", id: s.id });
     const ids = parts.map((p) => p.id);
-    for (const w of [...this.map.roads(), ...this.map.fringes]) {
-      if (w.over.includes(s.id)) w.over = [...new Set([...w.over, ...ids])];
-    }
     shores.moveTo(parts);
     shores.relay();
+    meetings.put((id) => (id === s.id ? ids : [id]));
     this.selection = { kind: "street", id: s.id };
     this.changed();
   }
@@ -3420,13 +3499,63 @@ export class Editor {
     ];
   }
 
-  /** Lay the junction's ways in the layers: set how each pair of them meets. */
-  setLayers(j: Junction, layers: Layers): void {
+  /**
+   * Lay the junction's ways in the layers: set how each pair of them meets
+   * there, other junctions of the same ways keeping theirs (see Meeting). A
+   * junction that may have an interchange (see interchangeAt) gets the one of
+   * the type, or none. One undo step.
+   */
+  setLayers(j: Junction, layers: Layers, interchange: InterchangeType | null = null): void {
+    const exchange = interchange ? this.interchangeAt(j) : null;
+    const at = j.pairs.map(([a, b]) => this.layout!.at(j, a, b));
     this.saveUndo();
-    for (const [a, b] of j.pairs) {
-      if (!fixedJunction(a, b)) setUpperStreet(a, b, upperIn(layers, a, b));
-    }
+    j.pairs.forEach(([a, b], i) => {
+      if (fixedJunction(a, b)) return;
+      setMeeting(a, b, at[i], upperIn(layers, a, b), isWet(j), exchange ? interchange : null);
+    });
     this.changed();
+  }
+
+  /**
+   * How the ways of the ids meet others at their junctions, as drawn now, to
+   * be set again after they change (see merge, split), as each junction's
+   * number may (see Meeting.at): `put` finds each junction again by its
+   * middle, of the ways the ids become (`rename`; a split way's pieces at a
+   * junction each), and sets how they meet
+   * there, its interchange and a cloverleaf's size too. The ways' meetings
+   * are dropped first: those of junctions not found again are lost.
+   */
+  private meetingsAt(ids: number[]): { put: (rename: (id: number) => number[]) => void } {
+    const before = mapLayout(this.map);
+    const kept = before.junctions.flatMap((j) => j.pairs
+      .filter(([a, b]) => !fixedJunction(a, b) && (ids.includes(a.id) || ids.includes(b.id)))
+      .map(([a, b]) => {
+        const at = before.at(j, a, b);
+        const meeting = findMeeting(a, b, at);
+        return { middle: junctionMiddle(j), a: a.id, b: b.id, upper: before.upper(j, a, b), meeting };
+      }));
+    return {
+      put: (rename) => {
+        this.map.dropMeetings(ids);
+        const after = mapLayout(this.map);
+        for (const { middle, a, b, upper, meeting } of kept) {
+          const [as, bs] = [rename(a), rename(b)];
+          // Each pair of the ways it became meeting where it was: a split way's pieces may both meet there.
+          for (const j of after.junctions) {
+            const [x1, y1, x2, y2] = boundingBox(j.areas.flat());
+            if (middle[0] < x1 - 1 || middle[0] > x2 + 1 || middle[1] < y1 - 1 || middle[1] > y2 + 1) continue;
+            for (const pair of j.pairs) {
+              const [x, y] = as.includes(pair[0].id) ? pair : [pair[1], pair[0]];
+              if (!as.includes(x.id) || !bs.includes(y.id)) continue;
+              const at = after.at(j, x, y);
+              setMeeting(x, y, at, upper === a ? x.id : upper === b ? y.id : null, isWet(j), meeting?.interchange ?? null);
+              const set = findMeeting(x, y, at);
+              if (set && meeting?.radius) set.radius = meeting.radius;
+            }
+          }
+        }
+      },
+    };
   }
 
   /** Name the object; a name emptied takes its label's mode away, so a new name shows as any. */
@@ -3537,7 +3666,10 @@ export class Editor {
    */
   deleteSelected(): void {
     const sel = this.selection;
-    if (this.currentMode !== "draw" || !sel || sel.kind === "label" || sel.kind === "junction") return;
+    if (this.currentMode !== "draw" || !sel || sel.kind === "label" || sel.kind === "junction"
+      || sel.kind === "interchange") {
+      return;
+    }
     const refs = (sel.kind === "multi" || sel.kind === "group" ? sel.refs : [sel])
       .filter((r) => r.kind !== "street" || !this.map.stationOf(r.id));
     if (refs.length === 0) return;
@@ -3552,7 +3684,7 @@ export class Editor {
   /** The objects Copy takes: the group selected, the object selected, or the object of the label selected. */
   private copiedRefs(): ObjectRef[] {
     const sel = this.selection;
-    if (!sel || sel.kind === "junction" || sel.kind === "multi") return [];
+    if (!sel || sel.kind === "junction" || sel.kind === "multi" || sel.kind === "interchange") return [];
     if (sel.kind === "group") return sel.refs;
     return [sel.kind === "label" ? { kind: sel.of, id: sel.id } : sel];
   }

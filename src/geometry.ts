@@ -12,7 +12,7 @@
 
 import {
   type AnyShape, type BasinShape, type Castle, type Fringe, innerCorners,
-  isBoxShape, isWater,
+  isBoxShape, isWater, keeperOf,
   pairKey, type Park, type Road, roadKind, type Sea, type Shore, type Street, type Way,
 } from "./model";
 
@@ -1394,15 +1394,9 @@ export interface Junction {
   areas: Point[][];
 }
 
-/**
- * Pairs of ways (by pairKey) other than water that meet at a junction with
- * water: they cannot cross there (see upperStreet).
- */
-export function wetPairs(junctions: Junction[]): Set<string> {
-  return new Set(junctions
-    .filter((j) => j.ways.some(isWater))
-    .flatMap((j) => j.pairs.filter(([a, b]) => !isWater(a) && !isWater(b)))
-    .map(([a, b]) => pairKey(a, b)));
+/** The junction has water: its other ways cannot cross there (see model.defaultUpper). */
+export function isWet(j: Junction): boolean {
+  return j.ways.some(isWater);
 }
 
 /** The ids of a junction's ways, as one string: "1 4 7". */
@@ -1697,6 +1691,303 @@ export function densify(path: Point[], step: number): Point[] {
     const n = Math.ceil(dist(p, q) / step);
     return Array.from({ length: n }, (_, k): Point => lerp(p, q, (k + 1) / n));
   });
+}
+
+// ---------- interchanges ----------
+
+/** Radius of a roundabout's ring road, to its centre line, in widths of the wider way. */
+export const ROUNDABOUT_RADIUS = 2;
+/** Width of a roundabout's ring road, in widths of the wider way. */
+export const ROUNDABOUT_WIDTH = 0.5;
+/** Width of a cloverleaf's ramps, in widths of the wider street. */
+export const RAMP_WIDTH = 0.25;
+/** Least radius of a cloverleaf's loops (to their centre lines), in widths of the wider street. */
+export const MIN_LOOP_RADIUS = 2;
+/**
+ * Where a cloverleaf's ramp joins its street, its outer side lies this
+ * share of the ramp's width outside the street's side: just outside, so the
+ * street's side line is hidden under the ramp and the ramp's side line drawn
+ * on, the one running smoothly into the other.
+ */
+const BRANCH_OUTSIDE = 0.02;
+/** Room between a cloverleaf's loop and its outer ramp, in ramp widths. */
+const RAMP_GAP = 2;
+/** Angle (radians) of each end of a cloverleaf's outer ramp bent into a smooth merge with its street. */
+const MERGE_ANGLE = Math.PI / 6;
+/** Streets crossing at an angle sharper than this (radians) have no room for a cloverleaf. */
+const MIN_CLOVERLEAF_ANGLE = Math.PI / 6;
+/** Length (map px) of the segments an interchange's arcs are drawn with, at most. */
+const ARC_STEP = 4;
+
+/**
+ * A way of an interchange as it meets the other: its width; a street's
+ * centre line, or null for a quay, which only passes by; the lines of its
+ * sides (a quay's: its land side); its convex pieces.
+ */
+export interface InterchangeWay {
+  width: number;
+  center: Point[] | null;
+  sides: Point[][];
+  pieces: Point[][];
+}
+
+/** A street as a way of an interchange (see InterchangeWay). */
+export function streetWay(s: Street): InterchangeWay {
+  return { width: s.width, center: streetPath(s), sides: streetSides(s), pieces: roadPieces(s) };
+}
+
+/**
+ * A roundabout: a ring road round a lawn, a whole circle where two streets
+ * cross, a half circle on one side of the way another ends at (see
+ * roundaboutShape).
+ */
+export interface RoundaboutShape {
+  /** The ring road's outer side, closed: the ring road and its lawn. */
+  outline: Point[];
+  /** The lawn inside the ring road. */
+  lawn: Point[];
+  /** The ring road's outer side line, open; the ways entering it are cut out where drawn. */
+  side: Point[];
+  /** Under it, the ways' side lines are hidden: convex. */
+  hides: Point[];
+}
+
+/** A cloverleaf: in each quarter between the streets, a loop and an outer ramp (see cloverleafShape). */
+export interface CloverleafShape {
+  /** The ramps' centre lines: loop, outer ramp, quarter by quarter. */
+  ramps: Point[][];
+  /** The ramps' width, map px. */
+  width: number;
+  /** Its handle, resizing the loops (see loopRadius): the far point of the first loop. */
+  handle: Point;
+  /** The first quarter's corner, the direction of its middle away from it, and the sine of half its angle. */
+  corner: Point;
+  axis: Point;
+  spread: number;
+}
+
+/** The point is in one of the junction's areas, or on its edge. */
+function inJunction(p: Point, j: Junction): boolean {
+  return j.areas.some((area) => pointInPolygon(p, area)
+    || area.some((q, i) => nearestOnPath([q, area[(i + 1) % area.length]], p).dist < 1e-6));
+}
+
+/** Of a street meeting at the junction, the end lying in it, if one does (a ring has none). */
+function endInJunction(center: Point[], j: Junction): { end: Point; prev: Point } | null {
+  const n = center.length;
+  if (n < 2 || dist(center[0], center[n - 1]) < 1e-9) return null;
+  if (inJunction(center[n - 1], j)) return { end: center[n - 1], prev: center[n - 2] };
+  if (inJunction(center[0], j)) return { end: center[0], prev: center[1] };
+  return null;
+}
+
+function unit([x, y]: Point): Point {
+  const length = Math.hypot(x, y) || 1;
+  return [x / length, y / length];
+}
+
+const plus = (p: Point, [dx, dy]: Point, k = 1): Point => [p[0] + dx * k, p[1] + dy * k];
+const dot = (a: Point, b: Point) => a[0] * b[0] + a[1] * b[1];
+
+/** The middle of the junction: of the box of its areas. */
+export function junctionMiddle(j: Junction): Point {
+  const [x1, y1, x2, y2] = boundingBox(j.areas.flat());
+  return [(x1 + x2) / 2, (y1 + y2) / 2];
+}
+
+/**
+ * Where two centre lines cross nearest to the point: the crossing, and the
+ * directions of both lines there; null if they do not cross.
+ */
+function centreCrossing(a: Point[], b: Point[], near: Point): { at: Point; u: Point; v: Point } | null {
+  let best: { at: Point; u: Point; v: Point } | null = null;
+  for (let i = 0; i + 1 < a.length; i++) {
+    for (let k = 0; k + 1 < b.length; k++) {
+      const at = segmentCrossing(a[i], a[i + 1], b[k], b[k + 1]);
+      if (!at || (best && dist(at, near) >= dist(best.at, near))) continue;
+      best = {
+        at,
+        u: unit([a[i + 1][0] - a[i][0], a[i + 1][1] - a[i][1]]),
+        v: unit([b[k + 1][0] - b[k][0], b[k + 1][1] - b[k][1]]),
+      };
+    }
+  }
+  return best;
+}
+
+/**
+ * Points of the arc of the circle from angle a0 to a1 (radians, clockwise
+ * on screen), going the way that passes angle `via`; both ends included.
+ */
+function arcThrough(center: Point, r: number, a0: number, a1: number, via: number): Point[] {
+  const turn = (x: number) => ((x % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+  let span = turn(a1 - a0);
+  if (turn(via - a0) > span) span -= 2 * Math.PI; // the other way round
+  const steps = Math.max(8, Math.ceil((Math.abs(span) * r) / ARC_STEP));
+  return Array.from({ length: steps + 1 }, (_, i): Point => {
+    const t = a0 + (span * i) / steps;
+    return [center[0] + r * Math.cos(t), center[1] + r * Math.sin(t)];
+  });
+}
+
+const angleOf = ([x, y]: Point) => Math.atan2(y, x);
+
+/** Points of the quadratic Bezier from p to q controlled by c, both ends included. */
+function quadratic(p: Point, c: Point, q: Point): Point[] {
+  const steps = Math.max(4, Math.ceil((dist(p, c) + dist(c, q)) / ARC_STEP));
+  return Array.from({ length: steps + 1 }, (_, i): Point => {
+    const t = i / steps;
+    const s = 1 - t;
+    return [s * s * p[0] + 2 * s * t * c[0] + t * t * q[0], s * s * p[1] + 2 * s * t * c[1] + t * t * q[1]];
+  });
+}
+
+/**
+ * The roundabout at the junction of the two ways, its ring road's centre
+ * line ROUNDABOUT_RADIUS widths of the wider way from its middle, the ring
+ * road ROUNDABOUT_WIDTH widths wide, a lawn inside. Where two streets cross,
+ * each running on past the junction, it is a whole circle round their
+ * crossing. Where one street ends at the junction and the other runs on, or
+ * a street ends at a quay, it is a half circle on the ending street's side,
+ * its middle where that street's centre line meets the side of the other way
+ * it comes from. None where both streets end there (a corner), where the
+ * lines do not meet, or where a street running past a quay does not end at it.
+ */
+export function roundaboutShape(j: Junction, a: InterchangeWay, b: InterchangeWay): RoundaboutShape | null {
+  const ends = [a, b].map((w) => (w.center ? endInJunction(w.center, j) : null));
+  const w = Math.max(a.width, b.width);
+  const outer = (ROUNDABOUT_RADIUS + ROUNDABOUT_WIDTH / 2) * w;
+  const inner = (ROUNDABOUT_RADIUS - ROUNDABOUT_WIDTH / 2) * w;
+  const quay = !a.center || !b.center;
+  if (!quay && !ends[0] && !ends[1]) {
+    const crossing = centreCrossing(a.center!, b.center!, junctionMiddle(j));
+    if (!crossing) return null;
+    const c = crossing.at;
+    const circle = (r: number) => arcThrough(c, r, 0, 2 * Math.PI, Math.PI).slice(0, -1);
+    const outline = circle(outer);
+    return { outline, lawn: circle(inner), side: [...outline, outline[0]], hides: outline };
+  }
+  // A half circle: the way ending there (a quay never does) and the way it ends at.
+  const stemIndex = ends[0] ? 0 : 1;
+  const stemEnd = ends[stemIndex];
+  if (!stemEnd || (!quay && ends[1 - stemIndex])) return null;
+  const through = stemIndex === 0 ? b : a;
+  const dir = unit([stemEnd.end[0] - stemEnd.prev[0], stemEnd.end[1] - stemEnd.prev[1]]);
+  const reach = 10 * through.width;
+  const from = plus(stemEnd.end, dir, -reach);
+  const to = plus(stemEnd.end, dir, reach);
+  // The side met first coming along the ending street: the side it comes from.
+  let best: { at: Point; along: Point; t: number } | null = null;
+  for (const side of through.sides) {
+    for (let i = 0; i + 1 < side.length; i++) {
+      const at = segmentCrossing(from, to, side[i], side[i + 1]);
+      if (!at || dist(at, stemEnd.end) > 4 * through.width) continue;
+      const t = dot([at[0] - stemEnd.end[0], at[1] - stemEnd.end[1]], dir);
+      if (!best || t < best.t) {
+        best = { at, along: unit([side[i + 1][0] - side[i][0], side[i + 1][1] - side[i][1]]), t };
+      }
+    }
+  }
+  if (!best) return null;
+  const c = best.at;
+  // Along the side, turned so that the half circle lies toward where the ending street comes from.
+  let d = best.along;
+  if (dot([-d[1], d[0]], dir) > 0) d = [-d[0], -d[1]];
+  const start = angleOf(d);
+  const half = (r: number) => arcThrough(c, r, start, start + Math.PI, start + Math.PI / 2);
+  const side = half(outer);
+  // Hiding the way's side line along the half circle's straight edge, too.
+  const back: Point = [dir[0] * w / 4, dir[1] * w / 4];
+  const hides = [...side, plus(side[side.length - 1], back), plus(side[0], back)];
+  return { outline: side, lawn: half(inner), side, hides };
+}
+
+/**
+ * The cloverleaf where two streets cross, each running on past the junction:
+ * in each quarter between them, a loop, a circle of `radius` (at least
+ * MIN_LOOP_RADIUS widths of the wider street) touching both streets, joining
+ * them three quarters round, and beyond it an outer ramp, an arc round the
+ * quarter's corner bending at its ends into the streets, which it joins
+ * along their sides. Its ramps are RAMP_WIDTH widths wide; where one joins
+ * a street, it lies in it, its outer side along the street's side, and
+ * branches off it smoothly. None where the streets do not cross, or
+ * cross at an angle sharper than MIN_CLOVERLEAF_ANGLE.
+ */
+export function cloverleafShape(j: Junction, a: Street, b: Street, radius = 0): CloverleafShape | null {
+  const [pa, pb] = [streetPath(a), streetPath(b)];
+  if (endInJunction(pa, j) || endInJunction(pb, j)) return null;
+  const crossing = centreCrossing(pa, pb, junctionMiddle(j));
+  if (!crossing) return null;
+  const { at: c, u, v } = crossing;
+  const sin = Math.abs(cross(u[0], u[1], v[0], v[1]));
+  if (sin < Math.sin(MIN_CLOVERLEAF_ANGLE)) return null;
+  const w = Math.max(a.width, b.width);
+  const width = RAMP_WIDTH * w;
+  const r = Math.max(radius, MIN_LOOP_RADIUS * w);
+  // Where a ramp joins a street it lies in it, its outer side along the street's side, from which
+  // it branches off.
+  const inset = (s: Street) => s.width / 2 - width * (0.5 - BRANCH_OUTSIDE);
+  const [ha, hb] = [inset(a), inset(b)];
+  const ramps: Point[][] = [];
+  const quarters: { corner: Point; axis: Point; spread: number }[] = [];
+  for (const [sa, sb] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) {
+    const p: Point = [u[0] * sa, u[1] * sa];
+    const q: Point = [v[0] * sb, v[1] * sb];
+    const corner = plus(plus(c, p, hb / sin), q, ha / sin);
+    const axis = unit([p[0] + q[0], p[1] + q[1]]);
+    const halfAngle = Math.acos(Math.max(-1, Math.min(1, dot(p, q)))) / 2;
+    const spread = Math.sin(halfAngle);
+    quarters.push({ corner, axis, spread });
+    // The loop: round the far side of its circle, from the first street to the second.
+    const center = plus(corner, axis, r / spread);
+    const touch = r / Math.tan(halfAngle);
+    const [ta, tb] = [plus(corner, p, touch), plus(corner, q, touch)];
+    ramps.push(arcThrough(center, r, angleOf([ta[0] - center[0], ta[1] - center[1]]),
+      angleOf([tb[0] - center[0], tb[1] - center[1]]), angleOf(axis)));
+    // The outer ramp: round the corner beyond the loop, its ends bent along the streets.
+    const far = r / spread + r + RAMP_GAP * width;
+    const bend = Math.min(MERGE_ANGLE, halfAngle * 2 / 3);
+    const turn = Math.sign(cross(p[0], p[1], q[0], q[1]));
+    const [ap, aq] = [angleOf(p) + turn * bend, angleOf(q) - turn * bend];
+    const arc = arcThrough(corner, far, ap, aq, angleOf(axis));
+    const merge = (dirn: Point, from: Point): Point[] => {
+      const control = plus(corner, dirn, far / Math.cos(bend));
+      return quadratic(plus(control, dirn, far * Math.tan(bend)), control, from);
+    };
+    ramps.push([...merge(p, arc[0]), ...arc.slice(1), ...merge(q, arc[arc.length - 1]).reverse().slice(1)]);
+  }
+  const first = quarters[0];
+  return { ramps, width, handle: plus(plus(first.corner, first.axis, r / first.spread), first.axis, r), ...first };
+}
+
+/**
+ * The loop radius of the cloverleaf whose handle (see CloverleafShape) is
+ * at the point: as far out along its quarter's middle. Not limited here.
+ */
+export function loopRadius(shape: CloverleafShape, p: Point): number {
+  const out = dot([p[0] - shape.corner[0], p[1] - shape.corner[1]], shape.axis);
+  return out / (1 / shape.spread + 1);
+}
+
+/**
+ * The junctions where the two ways meet, in their order along the pair's
+ * keeper (see model.keeperOf) from its start, by its points nearest their
+ * middles; a keeper that is no street, by their middles, left to right, top
+ * to bottom. A junction's place in it is its number (see model.Meeting.at).
+ */
+export function pairJunctions(a: Way, b: Way, junctions: Junction[]): Junction[] {
+  const key = pairKey(a, b);
+  const met = junctions.filter((j) => j.pairs.some(([x, y]) => pairKey(x, y) === key));
+  if (met.length < 2) return met; // nothing to order
+  const keeper = keeperOf(a, b);
+  const path = "controls" in keeper ? streetPath(keeper) : null;
+  return met
+    .map((j) => {
+      const middle = junctionMiddle(j);
+      return { j, at: path ? [nearestOnPath(path, middle).at, 0] : middle };
+    })
+    .sort((p, q) => p.at[0] - q.at[0] || p.at[1] - q.at[1])
+    .map(({ j }) => j);
 }
 
 /** 0 to 1 smoothly, with level ends, for t from 0 to 1. */

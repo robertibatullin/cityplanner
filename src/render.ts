@@ -29,8 +29,9 @@
  * sides are drawn as on land.
  *
  * A map of sea background has its open sea (see CityMap.openSea) filled
- * first of the water, as <polygon class="open-sea">, with the ids of what it
- * passes over in data-over. Its seashores are land, filled as islands.
+ * first of the water, as <polygon class="open-sea">. Its seashores are land,
+ * filled as islands. How ways meet at their junctions is kept by the
+ * streets, squares and quays keeping it, in data-meetings.
  *
  * A quay meets streets, railways and squares as a street does, whatever its
  * water does. At a crossing, the street's sides are hidden on the quay, and
@@ -52,11 +53,13 @@
  */
 
 import {
-  areaCenter, bandPieces, boundingBox, boxesOverlap, castleParts, castleWalls, convexPieces, findJunctions,
-  isStraight, type Junction, junctionAreas, lawnOutline, lerp, type LineLayer, offsetPolyline, partsByLayer,
+  areaCenter, bandPieces, boundingBox, boxesOverlap, castleParts, castleWalls, type CloverleafShape, cloverleafShape,
+  convexIntersection,
+  convexPieces, findJunctions, type InterchangeWay, isWet, pairJunctions, type RoundaboutShape, roundaboutShape, streetWay,
+  isStraight, type Junction, lawnOutline, lerp, type LineLayer, offsetPolyline, partsByLayer,
   pathLength, type Point, pointInPolygon, polylineOutside, type QuayPieces, roadBox, roadOutline, roadPieces,
   roadSides, seaOutline, shapeOutline, sharedAreas, sharedParts, streetOutline, streetPath, stripeOutline, subPath,
-  wetPairs, withShapeCache,
+  withShapeCache,
 } from "./geometry";
 import { LANDMARK_ICONS } from "./icons";
 import { type Band, bandOutline, fringeLabelLine, fringeLayout } from "./shores";
@@ -67,10 +70,11 @@ import {
 } from "./labels";
 import {
   type AnyShape, type Basin, type Block, type Border, type Building, type Castle, type CityMap, type Title, type District, type Fringe, type Grid,
-  hasLabel, type Island, type LabelMode, isIconless, isIsland, isSquare, type ScaleBar,
+  hasLabel, type Island, type LabelMode, isIconless, isIsland, isSquare, isTrafficWay, type ScaleBar,
+  type Way, findMeeting, keeperOf, type Meeting, meetingsOf, upperAt,
   isWater, type Landmark, pairKey, type Park, type Road, roadKind, type Sea,
-  type Shore, type ShoreEnd, type Square, type SquareType, type Station, type Street, type UpperOf,
-  upperStreet, minBuildingWidth,
+  type Shore, type ShoreEnd, type Square, type SquareType, type Station, type Street,
+  minBuildingWidth,
 } from "./model";
 import {
   AREA_FONT_SCALE, AREA_LABEL_COLOR, AREA_LETTER_SPACING, BORDER_COLOR, BORDER_FILL, BORDER_STROKE_WIDTH, TITLE_FRAME_WIDTH,
@@ -122,16 +126,108 @@ export interface MapLayout {
   fringes: ReturnType<typeof fringeLayout>;
   /** All junctions, quays' included (see findJunctions). */
   junctions: Junction[];
-  /** Pairs of ways meeting in water (see wetPairs). */
-  wet: Set<string>;
+  /** Which of the pair's junctions j is (see pairJunctions, model.Meeting.at). */
+  at: (j: Junction, a: Way, b: Way) => number;
+  /** How many junctions the pair has. */
+  count: (a: Way, b: Way) => number;
+  /** How a and b meet at junction j: the id of the way on top, null for a crossing (see model.upperAt). */
+  upper: (j: Junction, a: Way, b: Way) => number | null;
+  /** The interchanges drawn: set at junctions that may have them, and fit (see junctionInterchange). */
+  interchanges: JunctionInterchange[];
 }
 
 export function mapLayout(map: CityMap): MapLayout {
   return withShapeCache(() => {
     const fringes = fringeLayout(map.fringes, map.shores());
     const junctions = findJunctions(map.roads(), fringes.quays, map.lands());
-    return { fringes, junctions, wet: wetPairs(junctions) };
+    // Each pair's junctions, found in one pass, put in order when first asked (see pairJunctions).
+    const byPair = new Map<string, Junction[]>();
+    for (const j of junctions) {
+      for (const [a, b] of j.pairs) {
+        const key = pairKey(a, b);
+        byPair.set(key, [...(byPair.get(key) ?? []), j]);
+      }
+    }
+    const ordered = new Set<string>();
+    const order = (a: Way, b: Way) => {
+      const key = pairKey(a, b);
+      const list = byPair.get(key) ?? [];
+      if (list.length > 1 && !ordered.has(key)) {
+        byPair.set(key, pairJunctions(a, b, list));
+        ordered.add(key);
+      }
+      return byPair.get(key) ?? [];
+    };
+    const at = (j: Junction, a: Way, b: Way) => order(a, b).indexOf(j);
+    const layout: MapLayout = {
+      fringes, junctions, at, count: (a, b) => order(a, b).length,
+      upper: (j, a, b) => upperAt(a, b, at(j, a, b), isWet(j)), interchanges: [],
+    };
+    // Only junctions set to have an interchange: their shapes are not computed for others.
+    const withInterchanges = [...map.roads(), ...map.fringes].flatMap((keeper) => meetingsOf(keeper)
+      .filter((m) => m.interchange)
+      .map((m) => {
+        const other = map.getWay(m.with);
+        return other && pairJunctions(keeper, other, junctions)[m.at];
+      }));
+    for (const j of new Set(withInterchanges)) {
+      if (!j) continue;
+      const placed = junctionInterchange(j, layout);
+      const kind = placed?.meeting?.interchange;
+      // A roundabout where they cross, a cloverleaf where one passes over the other.
+      const crossing = placed?.meeting?.upper === null;
+      if (kind === "roundabout" ? crossing && placed!.roundabout : kind === "cloverleaf" && !crossing && placed!.cloverleaf) {
+        layout.interchanges.push(placed!);
+      }
+    }
+    return layout;
   });
+}
+
+/**
+ * A junction that may have an interchange: of two ways of traffic only (see
+ * isTrafficWay), two streets or a street and a quay; the street keeping how
+ * they meet (see model.keeperOf) and the other way; which of their
+ * junctions it is (see MapLayout.at); how they meet there, as set, if it
+ * is; and the shapes it may have by where they lie (a roundabout is drawn
+ * where set and they cross, a cloverleaf where set and one passes over the
+ * other: see mapLayout). Null for any other junction.
+ */
+export interface JunctionInterchange {
+  junction: Junction;
+  street: Street;
+  other: Way;
+  at: number;
+  meeting: Meeting | undefined;
+  /** Its roundabout, if it may have one (see geometry.roundaboutShape). */
+  roundabout: RoundaboutShape | null;
+  /** Its cloverleaf, of the kept radius if it has one (see geometry.cloverleafShape). */
+  cloverleaf: CloverleafShape | null;
+}
+
+/** An interchange's elements carry data-interchange: "street:other:at" (see JunctionInterchange). */
+export function interchangeKey(i: Pick<JunctionInterchange, "street" | "other" | "at">): string {
+  return `${i.street.id}:${i.other.id}:${i.at}`;
+}
+
+export function junctionInterchange(j: Junction, layout: MapLayout): JunctionInterchange | null {
+  if (j.ways.length !== 2 || !j.ways.every(isTrafficWay)) return null;
+  const keeper = keeperOf(j.ways[0], j.ways[1]);
+  if (!("controls" in keeper)) return null;
+  const street = keeper;
+  const other = j.ways.find((w) => w !== street)!;
+  const at = layout.at(j, street, other);
+  const meeting = findMeeting(street, other, at);
+  const asWay = (w: Way): InterchangeWay => {
+    if ("controls" in w) return streetWay(w);
+    const bands = layout.fringes.bands.get(w.id) ?? [];
+    const pieces = layout.fringes.quays.find((q) => q.quay.id === w.id)?.pieces ?? [];
+    return { width: (w as Fringe).width, center: null, sides: bands.map(([, outer]) => outer), pieces };
+  };
+  const roundabout = roundaboutShape(j, asWay(street), asWay(other));
+  const cloverleaf = "controls" in other
+    ? cloverleafShape(j, street, other, meeting?.interchange === "cloverleaf" ? meeting.radius : undefined) : null;
+  return { junction: j, street, other, at, meeting, roundabout, cloverleaf };
 }
 
 /**
@@ -178,31 +274,45 @@ function drawMap(
   }));
 
   const lands = map.lands();
-  const { wet } = layout;
-  const upper: UpperOf = (a, b) => upperStreet(a, b, wet.has(pairKey(a, b)));
-  const { hiders, patches, tunnels } = streetOverlaps(map.roads(), upper);
+  const { hiders, patches, tunnels } = streetOverlaps(map.roads(), layout);
   for (const i of lands) hiders.set(i.id, []);
   const waters = map.roads().filter(isWater);
   const allShores = map.shores();
   // Streets and squares, not railways nor water.
   const roads = map.roads().filter((r) => r.type !== "railway" && !isWater(r));
   const { runs, shores, bands, quays } = layout.fringes;
-  const underQuays = meetQuays(quays, bands, map.roads(), hiders, patches, upper);
+  const underQuays = meetQuays(quays, hiders, patches, layout);
   const bridges = quayBridges(map, bands, allShores, hiders);
+  const roundabouts = layout.interchanges.filter((i) => i.meeting!.interchange === "roundabout");
+  const cloverleaves = layout.interchanges.filter((i) => i.meeting!.interchange === "cloverleaf");
+  // Under a roundabout, its ways' side lines are hidden; under a cloverleaf's ramps, where they join its streets.
+  for (const { street, other, roundabout } of roundabouts) {
+    for (const id of [street.id, other.id]) hiders.get(id)?.push(roundabout!.hides);
+  }
+  const rampBands = cloverleaves.map(({ street, other, cloverleaf }) => {
+    const bands = cloverleaf!.ramps.map((r): [Point[], Point[]] =>
+      [offsetPolyline(r, cloverleaf!.width / 2), offsetPolyline(r, -cloverleaf!.width / 2)]);
+    const pieces = bands.flatMap(bandPieces);
+    for (const id of [street.id, other.id]) hiders.get(id)?.push(...pieces);
+    return bands;
+  });
   /**
-   * The water over a way's tunnel and the islands near it, top first, as
-   * layers over its lines (see partsByLayer): the topmost is water where it
-   * goes under it, an island where it comes up. `under` keeps the first.
+   * The water over a way's tunnels (where it covers the way at those
+   * junctions) and the islands near it (whole), top first, as layers over
+   * its lines (see partsByLayer): the topmost is water where it goes under
+   * it, an island where it comes up. `under` keeps the first.
    */
-  const tunnelShores = (r: Road): Shore[] => {
+  const tunnelShores = (r: Road): { shore: Shore; pieces: Point[][] }[] => {
     const tunnel = tunnels.get(r.id);
     if (!tunnel) return [];
     const box = roadBox(r);
-    return [...tunnel.waters, ...lands.filter((i) => boxesOverlap(box, roadBox(i)))]
-      .sort((a, b) => b.id - a.id);
+    return [
+      ...tunnel.waters,
+      ...lands.filter((i) => boxesOverlap(box, roadBox(i))).map((i) => ({ shore: i, pieces: roadPieces(i) })),
+    ].sort((a, b) => b.shore.id - a.shore.id);
   };
   const tunnelLayers = (r: Road, under: boolean): LineLayer[] => tunnelShores(r)
-    .map((s) => ({ pieces: roadPieces(s), keep: isIsland(s) !== under }));
+    .map(({ shore, pieces }) => ({ pieces, keep: isIsland(shore) !== under }));
   /** Of a way's line, the runs to draw: out of its tunnel, outside all that hides it. */
   const visibleRuns = (r: Road, line: Point[]) => partsByLayer(line, tunnelLayers(r, false), true)
     .flatMap((run) => polylineOutside(run, hiders.get(r.id)!));
@@ -302,7 +412,6 @@ function drawMap(
   for (const s of allShores.slice().sort((a, b) => a.id - b.id)) {
     if (s === map.openSea) {
       const attrs: Record<string, string> = { class: "open-sea", points: pointsAttr(seaOutline(s)) };
-      if (s.over.length > 0) attrs["data-over"] = s.over.join(" ");
       water.append(svgEl(doc, "polygon", { ...attrs, fill: st.waterFill, stroke: "none" }));
       continue;
     }
@@ -352,8 +461,8 @@ function drawMap(
     ...roads.filter((r) => r.type === "auto")]) {
     // Not filled under the water over its tunnel, but on islands over that water, where it
     // comes up; nor under quays over it.
-    const cuts = tunnelShores(r).reverse()
-      .map((s): [Point[], string] => [roadOutline(s), isIsland(s) ? "white" : "black"]);
+    const cuts = tunnelShores(r).reverse().flatMap(({ shore, pieces }): [Point[], string][] => (isIsland(shore)
+      ? [[roadOutline(shore), "white"]] : pieces.map((p): [Point[], string] => [p, "black"])));
     cuts.push(...(underQuays.get(r.id) ?? []).map((q): [Point[], string] => [q, "black"]));
     const fill = isSquare(r) ? renderSquareFill(doc, r, st) : renderStreetFill(doc, r as Street, st);
     if (cuts.length > 0) {
@@ -374,6 +483,36 @@ function drawMap(
       fill: streetFill(patch, st), stroke: "none",
     }));
   }
+  // Interchanges, over the fills of their ways: a roundabout's ring road and lawn; a
+  // cloverleaf's ramps, their side lines with the ways'.
+  for (const i of roundabouts) {
+    const { outline, lawn, side } = i.roundabout!;
+    const key = interchangeKey(i);
+    fills.append(
+      svgEl(doc, "polygon", { "data-interchange": key, points: pointsAttr(outline), fill: st.streetFill, stroke: "none" }),
+      svgEl(doc, "polygon", {
+        "data-interchange": key, points: pointsAttr(lawn), fill: st.parkFill,
+        stroke: st.streetStroke, "stroke-width": STREET_STROKE_WIDTH, "stroke-linejoin": "round",
+      }),
+    );
+    // Its outer side, broken where its ways enter it.
+    const entering = [...roadPieces(i.street),
+      ...("controls" in i.other ? roadPieces(i.other) : quays.find((q) => q.quay.id === i.other.id)?.pieces ?? [])];
+    sides.append(...polylineOutside(side, entering).map((line) => sideLine(doc, "data-interchange", key, line, st)));
+  }
+  cloverleaves.forEach((i, n) => {
+    const key = interchangeKey(i);
+    // Its ramps' side lines end where they run into its streets.
+    const streets = [...roadPieces(i.street), ...roadPieces(i.other as Street)];
+    for (const [left, right] of rampBands[n]) {
+      fills.append(svgEl(doc, "polygon", {
+        "data-interchange": key, points: pointsAttr([...left, ...right.slice().reverse()]),
+        fill: st.streetFill, stroke: "none",
+      }));
+      sides.append(...[left, right].flatMap((line) => polylineOutside(line, streets))
+        .map((line) => sideLine(doc, "data-interchange", key, line, st)));
+    }
+  });
   // Boulevards' stripes, over the fills: broken where their sides are hidden.
   for (const s of map.streets.filter((r) => r.boulevard)) {
     const line = streetPath(s);
@@ -656,19 +795,52 @@ function quayBridges(
   return bridges;
 }
 
+/** How far (map px) the pieces of a way at a junction reach out of its box (see piecesAt). */
+const JUNCTION_MARGIN = 1;
+
+/**
+ * The convex pieces of way w acting at junction j of w and `other`: all of
+ * them, if the pair meets there only; else those taking part in it (sharing
+ * some of its area), cut to its box, a hair larger, so that a long piece of
+ * a straight way reaching to another junction of the pair does not act
+ * there too.
+ */
+function piecesAt(pieces: Point[][], j: Junction, w: Way, other: Way, layout: MapLayout): Point[][] {
+  return layout.count(w, other) > 1 ? piecesNear(pieces, j) : pieces;
+}
+
+function piecesNear(pieces: Point[][], j: Junction): Point[][] {
+  const [x1, y1, x2, y2] = boundingBox(j.areas.flat());
+  const m = JUNCTION_MARGIN;
+  const box: Point[] = [[x1 - m, y1 - m], [x2 + m, y1 - m], [x2 + m, y2 + m], [x1 - m, y2 + m]];
+  return pieces
+    .filter((p) => boxesOverlap([x1, y1, x2, y2], pieceBox(p)) && sharedParts([p], j.areas).length > 0)
+    .map((p) => convexIntersection(p, box))
+    .filter((p) => p.length >= 3);
+}
+
+/** Boxes of convex pieces, computed once a piece (see piecesNear). */
+const pieceBoxes = new WeakMap<Point[], ReturnType<typeof boundingBox>>();
+
+function pieceBox(p: Point[]): ReturnType<typeof boundingBox> {
+  let box = pieceBoxes.get(p);
+  if (!box) pieceBoxes.set(p, box = boundingBox(p));
+  return box;
+}
+
 /**
  * Where quays meet streets, railways, squares and one another (see
- * findJunctions), as streets meet: unless a way passes over the quay, its
- * side lines (a railway's line) are hidden on the quay; unless the quay
- * passes over a street or square, the quay's land side is hidden on it (a
- * railway hides none). Quays meeting hide each other's land side. Under a
- * quay, a way's fill is cut out too, so that the quay shows: returned, per
- * id of way, as the outlines of the quays over it. A quay is auto: where a
- * pedestrian way crosses it, the crossing is filled auto (patches).
+ * findJunctions), as streets meet, at each junction as they meet there (see
+ * MapLayout.upper): unless a way passes over the quay, its side lines (a
+ * railway's line) are hidden on the quay there; unless the quay passes over
+ * a street or square, the quay's land side is hidden on it (a railway hides
+ * none). Quays meeting hide each other's land side. Under a quay, a way's
+ * fill is cut out too, so that the quay shows: returned, per id of way, as
+ * the quay's pieces over it there. A quay is auto: where a pedestrian way
+ * crosses it, the crossing is filled auto (patches).
  */
 function meetQuays(
-  quays: QuayPieces[], bands: Map<number, Band[]>, ways: Road[], hiders: Map<number, Point[][]>,
-  patches: Patch[], upper: UpperOf,
+  quays: QuayPieces[], hiders: Map<number, Point[][]>, patches: Patch[], layout: MapLayout,
 ): Map<number, Point[][]> {
   const under = new Map<number, Point[][]>();
   for (const { quay } of quays) hiders.set(quay.id, []);
@@ -679,22 +851,21 @@ function meetQuays(
       hiders.get(b.quay.id)!.push(...a.pieces);
     }
   });
-  for (const { quay, pieces } of quays) {
-    const box = boundingBox(pieces.flat());
-    for (const r of ways) {
-      if (isWater(r) || !boxesOverlap(box, roadBox(r))) continue;
-      const areas = sharedAreas(roadPieces(r), pieces);
-      if (areas.length === 0) continue;
-      const top = upper(r, quay);
-      if (top !== quay.id && r.type !== "railway") hiders.get(quay.id)!.push(...roadPieces(r));
+  const pieces = new Map(quays.map((q) => [q.quay.id, q.pieces]));
+  for (const j of layout.junctions) {
+    for (const [x, y] of j.pairs) {
+      const [quay, r] = pieces.has(x.id) ? [x, y] : [y, x];
+      if (!pieces.has(quay.id) || pieces.has(r.id) || isWater(r)) continue;
+      const quayHere = piecesAt(pieces.get(quay.id)!, j, quay, r, layout);
+      const roadHere = piecesAt(roadPieces(r as Road), j, r, quay, layout);
+      const top = layout.upper(j, r, quay);
+      if (top !== quay.id && r.type !== "railway") hiders.get(quay.id)!.push(...roadHere);
       if (top === r.id) continue;
-      hiders.get(r.id)!.push(...pieces);
+      hiders.get(r.id)!.push(...quayHere);
       if (top === null && r.type === "pedestrian") {
-        for (const area of areas) patches.push({ road: r, area, type: "auto" });
+        for (const area of sharedAreas(roadHere, quayHere)) patches.push({ road: r as Road, area, type: "auto" });
       }
-      if (top === quay.id) {
-        under.set(r.id, [...(under.get(r.id) ?? []), ...bands.get(quay.id)!.map(bandOutline)]);
-      }
+      if (top === quay.id) under.set(r.id, [...(under.get(r.id) ?? []), ...quayHere]);
     }
   }
   return under;
@@ -715,9 +886,10 @@ function roadAttr(r: Road): string {
  * over the water bring it up. patches: junction areas where a pedestrian
  * street passes over an auto one, so filled pedestrian (see Patch). tunnels:
  * per id of a street or railway in a tunnel, the water over it, and the
- * streets and squares over it there.
+ * streets and squares over it there. Each junction of a pair as they meet
+ * there (see MapLayout.upper), by their pieces taking part in it.
  */
-function streetOverlaps(streets: Road[], upperOf: UpperOf): {
+function streetOverlaps(streets: Road[], layout: MapLayout): {
   hiders: Map<number, Point[][]>;
   patches: Patch[];
   tunnels: Map<number, Tunnel>;
@@ -727,43 +899,45 @@ function streetOverlaps(streets: Road[], upperOf: UpperOf): {
   const tunnels = new Map<number, Tunnel>();
   // Per id, pieces of the streets and squares passing over it.
   const covers = new Map<number, Point[][]>(streets.map((s) => [s.id, []]));
-  const pieces = streets.map(roadPieces);
-  const boxes = streets.map((s) => roadBox(s));
-  streets.forEach((a, i) => {
-    streets.forEach((b, j) => {
-      if (j <= i || !boxesOverlap(boxes[i], boxes[j])) return;
-      const upper = upperOf(a, b);
+  const roads = new Set<Way>(streets);
+  for (const j of layout.junctions) {
+    for (const [a, b] of j.pairs) {
+      if (!roads.has(a) || !roads.has(b)) continue; // quays: see meetQuays
+      const upper = layout.upper(j, a, b);
+      const [ra, rb] = [a as Road, b as Road];
+      const [piecesA, piecesB] = [piecesAt(roadPieces(ra), j, a, b, layout), piecesAt(roadPieces(rb), j, b, a, layout)];
       if (upper !== a.id && !isWater(b) && !(b.type === "railway" && a.type !== "railway")) {
-        hiders.get(a.id)!.push(...pieces[j]);
+        hiders.get(a.id)!.push(...piecesB);
       }
       if (upper !== b.id && !isWater(a) && !(a.type === "railway" && b.type !== "railway")) {
-        hiders.get(b.id)!.push(...pieces[i]);
+        hiders.get(b.id)!.push(...piecesA);
       }
-      const [top, bottom] = upper === a.id ? [a, b] : [b, a];
+      const [top, bottom] = upper === a.id ? [ra, rb] : [rb, ra];
       if (upper !== null && top.type === "pedestrian" && bottom.type === "auto") {
-        for (const area of junctionAreas(a, b)) patches.push({ road: top, area, type: "pedestrian" });
+        for (const area of sharedAreas(piecesA, piecesB)) patches.push({ road: top, area, type: "pedestrian" });
       }
-      if (upper === null) return;
-      const [topPieces, bottomPieces] = upper === a.id
-        ? [pieces[i], pieces[j]] : [pieces[j], pieces[i]];
+      if (upper === null) continue;
+      const [topPieces, bottomPieces] = upper === a.id ? [piecesA, piecesB] : [piecesB, piecesA];
       if (!isWater(top) && top.type !== "railway") covers.get(bottom.id)!.push(...topPieces);
-      if (isWater(top) && !isWater(bottom) && sharedParts(bottomPieces, topPieces).length > 0) {
+      const under = isWater(top) && !isWater(bottom) ? sharedParts(bottomPieces, topPieces) : [];
+      if (under.length > 0) {
         const tunnel = tunnels.get(bottom.id) ?? { waters: [], covers: [] };
-        tunnel.waters.push(top);
+        tunnel.waters.push({ shore: top, pieces: under });
         tunnels.set(bottom.id, tunnel);
       }
-    });
-  });
+    }
+  }
   for (const [id, tunnel] of tunnels) tunnel.covers = covers.get(id)!;
   return { hiders, patches, tunnels };
 }
 
 /**
- * Where a street or railway goes under water: the water over it, and the
- * pieces of streets and squares passing over the street.
+ * Where a street or railway goes under water: the water over it, where it
+ * covers it at those junctions, and the pieces of streets and squares
+ * passing over the street.
  */
 interface Tunnel {
-  waters: Road[];
+  waters: { shore: Road; pieces: Point[][] }[];
   covers: Point[][];
 }
 
@@ -834,9 +1008,7 @@ function renderWater(doc: Document, w: Road, st: MapStyle): SVGElement {
   }
   if (w.type === "sea") return renderSeashore(doc, w as Sea, st.waterFill);
   const basin = w as Basin;
-  const attrs = shapedAttrs("basin", basin);
-  if (basin.over.length > 0) attrs["data-over"] = basin.over.join(" ");
-  return svgEl(doc, "polygon", { ...attrs, ...paint });
+  return svgEl(doc, "polygon", { ...shapedAttrs("basin", basin), ...paint });
 }
 
 /**
@@ -849,7 +1021,6 @@ function renderSeashore(doc: Document, sea: Sea, fill: string): SVGPolygonElemen
   attrs["data-points"] = pointsAttr(sea.points);
   attrs["data-clockwise"] = String(sea.clockwise);
   if (sea.type === "land") attrs["data-type"] = "land";
-  if (sea.over.length > 0) attrs["data-over"] = sea.over.join(" ");
   return svgEl(doc, "polygon", { ...attrs, points: pointsAttr(seaOutline(sea)), fill, stroke: "none" });
 }
 
@@ -930,7 +1101,7 @@ function renderFringe(
     "data-label-pos": f.labels.map(fmt).join(" "),
     ...labelModeAttr(f),
   });
-  if (f.over.length > 0) g.setAttribute("data-over", f.over.join(" "));
+  for (const [key, value] of Object.entries(meetingsAttr(f))) g.setAttribute(key, value);
   if (f.boulevard) g.setAttribute("data-boulevard", "true");
   const id = String(f.id);
   g.append(svgEl(doc, "path", {
@@ -974,8 +1145,24 @@ function streetGroup(doc: Document, s: Street): SVGGElement {
   if (s.ring) attrs["data-ring"] = "true";
   if (s.closed) attrs["data-closed"] = "true";
   if (s.boulevard) attrs["data-boulevard"] = "true";
-  if (s.over.length > 0) attrs["data-over"] = s.over.join(" ");
+  Object.assign(attrs, meetingsAttr(s));
   return svgEl(doc, "g", attrs);
+}
+
+/**
+ * data-meetings of a way keeping meetings (see model.Meeting), if it keeps
+ * any: "other,at,upper" each, upper "-" for a crossing, then its
+ * interchange and a cloverleaf's radius, if any.
+ */
+function meetingsAttr(w: Way): Record<string, string> {
+  const all = meetingsOf(w);
+  if (all.length === 0) return {};
+  return {
+    "data-meetings": all.map((m) => [
+      m.with, m.at, m.upper ?? "-", ...(m.interchange ? [m.interchange] : []),
+      ...(m.radius === undefined ? [] : [fmt(m.radius)]),
+    ].join(",")).join(" "),
+  };
 }
 
 function renderStreetFill(doc: Document, s: Street, st: MapStyle): SVGGElement {
@@ -1031,7 +1218,7 @@ function renderRoadSides(
 }
 
 /** A run of a street's side line, shoreline or the like, of the object `attr` and `id` name. */
-function sideLine(doc: Document, attr: string, id: number, line: Point[], st: MapStyle): SVGPolylineElement {
+function sideLine(doc: Document, attr: string, id: number | string, line: Point[], st: MapStyle): SVGPolylineElement {
   return svgEl(doc, "polyline", {
     [attr]: String(id), points: pointsAttr(line), fill: "none",
     stroke: st.streetStroke, "stroke-width": STREET_STROKE_WIDTH,
@@ -1043,8 +1230,7 @@ function renderSquareFill(doc: Document, q: Square, st: MapStyle): SVGPolygonEle
   const attrs = shapedAttrs("square", q);
   attrs["data-type"] = q.type;
   if (q.lawn) attrs["data-lawn"] = "true";
-  if (q.over.length > 0) attrs["data-over"] = q.over.join(" ");
-  return svgEl(doc, "polygon", { ...attrs, fill: streetFill(q, st), stroke: "none" });
+  return svgEl(doc, "polygon", { ...attrs, ...meetingsAttr(q), fill: streetFill(q, st), stroke: "none" });
 }
 
 /** A building: its main shape, then its landmark icon, if any, in its centre, unless icons are hidden. */
