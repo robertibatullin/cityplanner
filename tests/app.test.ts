@@ -178,6 +178,20 @@ describe("Modes and pages", () => {
     expect(item("Export…").disabled).toBe(false);
   });
 
+  it("names exported pages by their place in the Layout menu, the whole canvas 0", () => {
+    const ed = app.editor;
+    ed.setMode("layout");
+    ed.selectInBox([0, 0], [200, 200]);
+    ed.newPage();
+    ed.selectInBox([100, 100], [400, 300]);
+    ed.newPage();
+    const name = (page: unknown, type: string): string =>
+      (app as unknown as { pageFileName(p: unknown, t: string): string }).pageFileName(page, type);
+    expect(name(null, "svg")).toBe("map_0.svg");
+    expect(name(ed.pages[0], "png")).toBe("map_1.png");
+    expect(name(ed.pages[1], "svg")).toBe("map_2.svg");
+  });
+
   it("lists the pages, the whole canvas first, and makes one active; PgUp and PgDown step through them", () => {
     const ed = app.editor;
     ed.setMode("layout");

@@ -974,11 +974,11 @@ export class App {
 
   /**
    * A page's file name: the map's, without ".svg", and the page's number,
-   * its place in the Layout menu (the whole-canvas page 1), e.g. "town_2.png".
+   * its place in the Layout menu (the whole-canvas page 0), e.g. "town_2.png".
    */
   private pageFileName(page: Page | null, type: FileType): string {
     const base = (this.fileName ?? "map.svg").replace(/\.svg$/i, "");
-    const number = page ? this.editor.pages.indexOf(page) + 2 : 1;
+    const number = page ? this.editor.pages.indexOf(page) + 1 : 0;
     return `${base}_${number}.${type}`;
   }
 
