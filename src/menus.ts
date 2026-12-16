@@ -152,8 +152,8 @@ async function editProperties(editor: Editor, ref: ObjectRef): Promise<void> {
 /**
  * The Properties form of the object, by its kind, or null if it has no
  * values but its name, which it leaves out (see objectMenu): a street's
- * width, Pedestrian and Boulevard; a waterway's width; a quay's width and
- * Boulevard, a beach's or thicket's width; a square's Pedestrian and Lawn; a
+ * width, Pedestrian and Boulevard; a waterway's width; a quay's width,
+ * Pedestrian and Boulevard, a beach's or thicket's width; a square's Pedestrian and Lawn; a
  * building's landmark icon; a castle of round towers, its tower protrusion;
  * a district's color;
  * a grid's and a city block's numbers and toggles (see gridProperties,
@@ -172,7 +172,7 @@ function properties(editor: Editor, ref: ObjectRef): Properties | null {
     case "fringe": {
       const f = map.get("fringe", ref.id)!;
       if (f.type !== "quay") return widthProperty(editor, f, st);
-      return merged(widthProperty(editor, f, st), boulevardProperty(editor, f, st));
+      return merged(widthProperty(editor, f, st), pedestrianProperty(editor, f, st), boulevardProperty(editor, f, st));
     }
     case "square": {
       const q = map.get("square", ref.id)!;
@@ -258,16 +258,17 @@ function widthProperty(editor: Editor, obj: Street | Fringe, st: MapStyle): Prop
 }
 
 /**
- * Pedestrian, of a street or square: a street narrower than
+ * Pedestrian, of a street, square or quay: a street or quay narrower than
  * PEDESTRIAN_METERS, as entered, must be (see mustBePedestrian).
  */
-function pedestrianProperty(editor: Editor, road: Street | Square, st: MapStyle): Properties {
+function pedestrianProperty(editor: Editor, way: Street | Square | Fringe, st: MapStyle): Properties {
+  const quay = way.type === "quay" ? way as Fringe : null;
   return {
-    fields: [{ label: "Pedestrian", type: "checkbox", value: road.type === "pedestrian" }],
-    check: (v) => ("controls" in road && v("Pedestrian") === "false"
-      && mustBePedestrian(enteredWidth(road, st, v("Width (m)")), st)
-      ? `A street narrower than ${PEDESTRIAN_METERS} m is pedestrian.` : null),
-    apply: (v) => editor.setStreetType(road, v("Pedestrian") === "true" ? "pedestrian" : "auto"),
+    fields: [{ label: "Pedestrian", type: "checkbox", value: quay ? !!quay.pedestrian : way.type === "pedestrian" }],
+    check: (v) => ("width" in way && v("Pedestrian") === "false"
+      && mustBePedestrian(enteredWidth(way, st, v("Width (m)")), st)
+      ? `A ${quay ? "quay" : "street"} narrower than ${PEDESTRIAN_METERS} m is pedestrian.` : null),
+    apply: (v) => editor.setStreetType(way, v("Pedestrian") === "true" ? "pedestrian" : "auto"),
   };
 }
 

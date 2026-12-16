@@ -322,6 +322,7 @@ function parseFringe(g: Element): Fringe {
     ...parseLabelMode(g),
     ...parseMeetings(g),
     ...(g.getAttribute("data-boulevard") === "true" ? { boulevard: true } : {}),
+    ...(g.getAttribute("data-pedestrian") === "true" ? { pedestrian: true } : {}),
   };
 }
 

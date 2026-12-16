@@ -15,7 +15,7 @@
 
 import {
   boundingBox, type Box, boxesOverlap, convexIntersection, LABEL_PADDING, nearestOnPath, pathDistances, pathLength,
-  type Point, pointInPolygon, rotatePoint, streetPath, subPath,
+  type Point, pointInPolygon, pointOnPath, rotatePoint, streetPath, subPath,
 } from "./geometry";
 import { type Street } from "./model";
 import { FONT_FAMILY } from "./style";
@@ -132,12 +132,14 @@ export function labelSpot(polygon: Point[], [x1, y1, x2, y2]: Box, length: numbe
 
 /**
  * The boxes a text of the length bent along a line covers, one per segment of
- * the stretch it runs along; null if the line is shorter than the text.
+ * the stretch it runs along; null if the text runs past an end of the line
+ * (its letters there would not be drawn).
  */
 export function pathLabelBoxes(lp: CurvedLabelPlacement, length: number): Point[][] | null {
   const total = pathLength(lp.path);
-  if (total === 0 || length > total) return null;
   const half = length / 2 / total;
+  const e = 1e-9;
+  if (total === 0 || lp.pos - half < -e || lp.pos + half > 1 + e) return null;
   const stretch = subPath(lp.path, Math.max(0, lp.pos - half), Math.min(1, lp.pos + half));
   const h = lp.fontSize / 2;
   const boxes: Point[][] = [];
@@ -151,6 +153,53 @@ export function pathLabelBoxes(lp: CurvedLabelPlacement, length: number): Point[
       [p[0] - nx, p[1] - ny]]);
   });
   return boxes;
+}
+
+/** A label too long for its room by at most this many letters (of its average width) is sized down to fit. */
+export const FIT_LETTERS = 2;
+
+/**
+ * The font size of a label of the name along a line, centred at `pos` on it:
+ * as given if it has room there, on the line and inside the box (where
+ * labels can be read: the canvas inside the border); smaller, to fit exactly,
+ * if it is too long for that room by at most FIT_LETTERS letters; else as
+ * given (so it does not fit, and is left out).
+ */
+export function fittedFontSize(path: Point[], pos: number, name: string, fontSize: number, box: Box): number {
+  const length = labelLength(name, fontSize);
+  if (length === 0 || pathLength(path) === 0) return fontSize;
+  // The text's half height kept inside the box.
+  const h = fontSize / 2;
+  const inner: Box = [box[0] + h, box[1] + h, box[2] - h, box[3] - h];
+  const room = 2 * Math.min(roomAhead(path, pos, inner), roomAhead(path.slice().reverse(), 1 - pos, inner));
+  if (length <= room || length - room > (FIT_LETTERS * length) / name.length) return fontSize;
+  return (fontSize * room * (1 - 1e-6)) / length;
+}
+
+/** How far the line runs on from its point at `pos` (0 = start, 1 = end) before it ends or leaves the box. */
+function roomAhead(path: Point[], pos: number, [x1, y1, x2, y2]: Box): number {
+  const inside = ([x, y]: Point) => x >= x1 && x <= x2 && y >= y1 && y <= y2;
+  const along = pathDistances(path);
+  const start = pos * along[along.length - 1];
+  let p = pointOnPath(path, pos);
+  if (!inside(p)) return 0;
+  let done = start;
+  for (let k = 1; k < path.length; k++) {
+    if (along[k] <= start) continue;
+    const q = path[k];
+    if (!inside(q)) {
+      // Where the segment leaves the box: the first of the sides it crosses.
+      const [dx, dy] = [q[0] - p[0], q[1] - p[1]];
+      let t = 1;
+      if (q[0] > x2) t = Math.min(t, (x2 - p[0]) / dx);
+      if (q[0] < x1) t = Math.min(t, (x1 - p[0]) / dx);
+      if (q[1] > y2) t = Math.min(t, (y2 - p[1]) / dy);
+      if (q[1] < y1) t = Math.min(t, (y1 - p[1]) / dy);
+      return done + t * Math.hypot(dx, dy) - start;
+    }
+    [p, done] = [q, along[k]];
+  }
+  return along[along.length - 1] - start;
 }
 
 /**

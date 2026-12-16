@@ -3585,7 +3585,7 @@ export class Editor {
    * grid; or of several of them at once: one undo step. A street, quay or
    * street grid set narrower than a street or quay may be is made that wide
    * (see minStreetWidth), with a message; railways, waterways, beaches and
-   * thickets take the width as it is. A street, or a street grid, too narrow
+   * thickets take the width as it is. A street, quay or street grid too narrow
    * for traffic becomes pedestrian (see mustBePedestrian), and stays so when widened.
    * A boulevard made too narrow for one (see mayBeBoulevard) is one no more.
    */
@@ -3604,6 +3604,8 @@ export class Editor {
         fitGrid(this.map, grid);
       } else if ("type" in s && s.type === "auto" && narrow) {
         s.type = "pedestrian";
+      } else if ("type" in s && s.type === "quay" && narrow) {
+        (s as Fringe).pedestrian = true;
       }
       if ("boulevard" in s && !mayBeBoulevard(s.width, this.map.style)) delete s.boulevard;
     }
@@ -3611,11 +3613,14 @@ export class Editor {
     if (raised) this.tell(`No street or quay is narrower than ${MIN_STREET_METERS} m: the width is raised to it.`);
   }
 
-  /** Make a street or square auto or pedestrian. */
-  setStreetType(road: Road, type: SquareType): void {
-    if (road.type === type) return;
+  /** Make a street, square or quay auto or pedestrian. */
+  setStreetType(way: Road | Fringe, type: SquareType): void {
+    const quay = way.type === "quay" ? way as Fringe : null;
+    if ((quay ? (quay.pedestrian ? "pedestrian" : "auto") : way.type) === type) return;
     this.saveUndo();
-    road.type = type;
+    if (!quay) (way as Road).type = type;
+    else if (type === "pedestrian") quay.pedestrian = true;
+    else delete quay.pedestrian;
     this.changed();
   }
 

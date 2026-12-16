@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { LABEL_PADDING, type Point, projectOnStreet } from "../src/geometry";
+import { type Box, LABEL_PADDING, type Point, projectOnStreet } from "../src/geometry";
 import {
-  declutterLabels, estimatedLength, LABEL_CHAR_WIDTH, labelAngle, labelBox, labelLength, labelPlacement,
+  declutterLabels, estimatedLength, fittedFontSize, LABEL_CHAR_WIDTH, labelAngle, labelBox, labelLength, labelPlacement,
   MIN_LABEL_SIZE, pathLabelBoxes,
 } from "../src/labels";
 import { CityMap } from "../src/model";
@@ -62,6 +62,22 @@ describe("label boxes", () => {
     // Centred at 100 along it: across the bend, a box per segment.
     expect(pathLabelBoxes({ ...lp, pos: 0.5 }, 40)).toHaveLength(2);
     expect(pathLabelBoxes(lp, 250)).toBeNull();
+    // Centred 20 along it, 60 long: it would run past the line's start, its first letters not drawn.
+    expect(pathLabelBoxes({ ...lp, pos: 0.1 }, 60)).toBeNull();
+  });
+
+  it("sizes a label down to fit its room on the line and in the box, if too long by at most 2 letters", () => {
+    // 10 letters at font size 10: 55 long, 5.5 a letter.
+    const name = "abcdefghij";
+    const big: Box = [-1000, -1000, 1000, 1000];
+    expect(fittedFontSize([[0, 0], [100, 0]], 0.5, name, 10, big)).toBe(10);
+    expect(fittedFontSize([[0, 0], [50, 0]], 0.5, name, 10, big)).toBeCloseTo((10 * 50) / 55);
+    expect(fittedFontSize([[0, 0], [40, 0]], 0.5, name, 10, big)).toBe(10); // 15 too long: left as it is
+    // Its room is twice the nearer end's distance from its centre: 25 ahead, 95 back.
+    const line: Point[] = [[0, 50], [200, 50]];
+    expect(fittedFontSize(line, 0.5, name, 10, [0, 0, 150, 100])).toBe(10);
+    expect(fittedFontSize(line, 0.5, name, 10, [0, 0, 130, 100])).toBeCloseTo((10 * 50) / 55);
+    expect(fittedFontSize(line, 0.5, name, 10, [0, 0, 125, 100])).toBe(10);
   });
 });
 
@@ -135,6 +151,26 @@ describe("decluttered rendering", () => {
     expect(labelTexts(renderMap(document, m))).toEqual([]); // the file, at 100 %
     expect(labelTexts(renderMap(document, m, 1))).toEqual([]);
     expect(labelTexts(renderMap(document, m, 2))).toEqual(["Lane"]);
+  });
+
+  it("sizes down a street's label a letter too long for it, and leaves out one under the border", () => {
+    const m = new CityMap(900, 600);
+    const s = m.addStreet([[100, 300], [200, 300]], [], 20);
+    const fontSize = labelPlacement(s, m.style.fontSize, 0.5).fontSize;
+    const letter = labelLength("x", fontSize);
+    // A name a letter longer than the street.
+    s.name = "x".repeat(Math.floor(100 / letter) + 1);
+    const label = () => renderMap(document, m, 1).querySelector("text.label");
+    expect(Number(label()!.getAttribute("font-size"))).toBeLessThan(fontSize);
+    // (the font size as written, rounded)
+    expect(labelLength(s.name, Number(label()!.getAttribute("font-size")))).toBeLessThanOrEqual(100.01);
+    // Under the border, drawn over labels, it is left out.
+    s.name = "Lane";
+    expect(label()).not.toBeNull();
+    s.points = [[100, 12], [200, 12]]; // its text at most 12 high: inside the canvas, partly in a 10 wide border
+    expect(label()).not.toBeNull();
+    m.border = { width: 10 };
+    expect(label()).toBeNull();
   });
 });
 

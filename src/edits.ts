@@ -242,7 +242,7 @@ export function freeLabelPos(map: CityMap, way: Street | Fringe, pos: number, ru
  * them). What the edge cuts keeps its
  * whole shape, and its label goes to its part inside: an area's where it has
  * most room (see labels.labelSpot), a street's or fringe's (one label) to the
- * middle of its longest run inside. What lies wholly inside keeps its labels
+ * middle of its longest run inside, within the map's border. What lies wholly inside keeps its labels
  * where they were, but an area's label sticking out of the box is placed as
  * a cut one's. No label is hidden: one with no room on the new canvas is left
  * out when drawn (see render.renderMap), so it shows when zooming in lets it
@@ -255,11 +255,11 @@ export function cropMap(map: CityMap, [x1, y1, x2, y2]: Box): void {
   const frame: Point[] = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
   const within = ([x, y]: Point) => x >= x1 && x <= x2 && y >= y1 && y <= y2;
   const runs = shoreRuns(map.shores());
-  const fits = (box: Point[]) => box.every(within);
   /** Of a shape by its convex pieces: null if wholly inside, else its parts inside (none if outside). */
   const cut = (pieces: Point[][]) => pieces.flat().every(within) ? null : sharedAreas(pieces, [frame]);
   /**
-   * An area's label goes where it has most room inside the box; with no room
+   * An area's label goes where it has most room inside the box, within the
+   * border; with no room
    * for it there, to the point of its part inside farthest from the edges.
    */
   const areaLabel = (kind: ObjectKind, a: Park | Sea, outline: Point[], whole: boolean) => {
@@ -267,16 +267,21 @@ export function cropMap(map: CityMap, [x1, y1, x2, y2]: Box): void {
     const fontSize = map.style.fontSize * (kind === "district" ? DISTRICT_FONT_SCALE : 1);
     const length = labelLength(a.name, fontSize, kind === "district" ? fontSize * DISTRICT_LETTER_SPACING : 0);
     const [cx, cy] = areaCenter(a);
-    if (whole && fits(labelBox([cx + a.labelDx, cy + a.labelDy], length, fontSize))) return;
-    const box: Box = [x1, y1, x2, y2];
+    const b = map.border?.width ?? 0;
+    const box: Box = [x1 + b, y1 + b, x2 - b, y2 - b];
+    const label = labelBox([cx + a.labelDx, cy + a.labelDy], length, fontSize);
+    if (whole && label.every(([x, y]) => x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3])) return;
     const spot = labelSpot(outline, box, length, fontSize) ?? labelSpot(outline, box, 0, fontSize);
     if (spot !== null) [a.labelDx, a.labelDy] = [spot[0] - cx, spot[1] - cy];
   };
-  /** A street's or fringe's label goes to the middle of its longest run inside (reduced to one label). */
+  /**
+   * A street's or fringe's label goes to the middle of its longest run inside,
+   * within the border (reduced to one label).
+   */
   const lineLabel = (way: Street | Fringe, line: Point[]) => {
     if (!hasLabel(way)) return;
     const fontSize = labelFontSize(way.width, map.style.fontSize);
-    const m = fontSize / 2;
+    const m = fontSize / 2 + (map.border?.width ?? 0);
     const inner: Point[] = [[x1 + m, y1 + m], [x2 - m, y1 + m], [x2 - m, y2 - m], [x1 + m, y2 - m]];
     const longest = polylineOutside(line, [inner], true)
       .reduce<Point[] | null>((a, b) => (a && pathLength(a) >= pathLength(b) ? a : b), null);
@@ -378,6 +383,8 @@ export function partFrame(map: CityMap, width: number): Pick<Page, "border" | "t
 export function pageMap(master: CityMap, page: Page): CityMap {
   const map = master.clone();
   map.pages = [];
+  // Its border, which cropping places cut labels within.
+  map.border = structuredClone(page.border);
   type Labelled = { labelMode?: LabelMode; labels?: number[]; labelDx?: number; labelDy?: number };
   const target = (o: LabelOverride) => map.get(o.ref.kind, o.ref.id) as Labelled | undefined;
   // Its label modes before cropping, so that the labels the page shows are placed inside it.

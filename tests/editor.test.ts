@@ -10,7 +10,7 @@ import { passOver } from "./helpers";
 import { askLayers } from "../src/menus";
 import { fringeShores, shoreRuns } from "../src/shores";
 import {
-  type BuildingShape, CityMap, DEFAULT_TITLE, isWater, LANDMARK_LABEL_RANGE, type LabelOverride, type ObjectRef, type Page, type ShoreEnd,
+  type BuildingShape, CityMap, DEFAULT_TITLE, isTrafficWay, isWater, LANDMARK_LABEL_RANGE, type LabelOverride, type ObjectRef, type Page, type ShoreEnd,
   type Way, wayName,
 } from "../src/model";
 import { DEFAULT_STYLE, DISTRICT_COLORS } from "../src/style";
@@ -3429,11 +3429,34 @@ describe("Shoreline fringes", () => {
     closeContextMenu();
     const asked = await openProperties(host.querySelector("g.fringe path.hit")!, { "Width (m)": 35 });
     expect(asked.title).toBe("Quay properties");
-    expect(fieldLabels(asked)).toEqual(["Width (m)", "Boulevard"]);
+    expect(fieldLabels(asked)).toEqual(["Width (m)", "Pedestrian", "Boulevard"]);
     expect(editor.map.fringes[0].width).toBe(35);
     expect(editor.canCopy).toBe(false);
     editor.deleteSelected();
     expect(editor.map.fringes).toEqual([]);
+  });
+
+  it("a quay is made pedestrian from its Properties, and is when narrower than 3 m", async () => {
+    basin([[100, 100], [300, 100], [300, 300], [100, 300]]);
+    editor.fringeClick(200, 100);
+    editor.fringeClick(300, 200);
+    editor.tool = "select";
+    const quay = editor.map.fringes[0];
+    const fill = () => host.querySelector(`g.fringe polygon[data-fringe="${quay.id}"]`)!.getAttribute("fill");
+    expect(quay.pedestrian).toBeUndefined();
+    expect(fill()).toBe(editor.map.style.streetFill);
+    await openProperties(host.querySelector("g.fringe path.hit")!, { Pedestrian: "true" });
+    expect(quay.pedestrian).toBe(true);
+    expect(fill()).toBe(editor.map.style.pedestrianFill);
+    expect(isTrafficWay(quay)).toBe(false);
+    await openProperties(host.querySelector("g.fringe path.hit")!, { Pedestrian: "false" });
+    expect(quay.pedestrian).toBeUndefined();
+    // Narrowed below 3 m, it is pedestrian, and the form refuses it open to traffic.
+    editor.setStreetWidth(quay, 2);
+    expect(quay.pedestrian).toBe(true);
+    const asked = await openProperties(host.querySelector("g.fringe path.hit")!, { Pedestrian: "false" });
+    expect(asked.error).toBe("A quay narrower than 3 m is pedestrian.");
+    expect(quay.pedestrian).toBe(true);
   });
 
   it("a quay is a boulevard as a street is: its stripe along its middle, broken where a street crosses it", () => {

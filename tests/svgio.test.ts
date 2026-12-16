@@ -150,6 +150,7 @@ describe("SVG file format", () => {
     const quay = addFringe(m, "quay",
       { water: river.id, side: 1, pos: 0.123456 }, { water: river.id, side: 1, pos: 0.6 });
     quay.labels = [0.25, 0.75];
+    quay.pedestrian = true;
     const basin = m.addBasin("rectangle", [[500, 100], [600, 100], [600, 200], [500, 200]]);
     addFringe(m, "beach", { water: basin.id, side: 0, pos: 0.9 }, { water: basin.id, side: 0, pos: 0.2 })
       .width = 35;

@@ -53,7 +53,7 @@
  */
 
 import {
-  areaCenter, bandPieces, boundingBox, boxesOverlap, castleParts, castleWalls, type CloverleafShape, cloverleafShape,
+  areaCenter, bandPieces, boundingBox, type Box, boxesOverlap, castleParts, castleWalls, type CloverleafShape, cloverleafShape,
   convexIntersection,
   convexPieces, findJunctions, type InterchangeWay, isWet, pairJunctions, type RoundaboutShape, roundaboutShape, streetWay,
   isStraight, type Junction, lawnOutline, lerp, type LineLayer, offsetPolyline, partsByLayer,
@@ -65,7 +65,7 @@ import { LANDMARK_ICONS } from "./icons";
 import { type Band, bandOutline, fringeLabelLine, fringeLayout } from "./shores";
 import { blockBuildings, blockOutline, suburbanPlots } from "./blocks";
 import {
-  type CurvedLabelPlacement, curvedLabelPlacement, declutterLabels, estimatedLength, type LabelArea, labelBox,
+  type CurvedLabelPlacement, curvedLabelPlacement, declutterLabels, estimatedLength, fittedFontSize, type LabelArea, labelBox,
   labelLength, labelPlacement, MIN_LABEL_SIZE, pathLabelBoxes, pathLabelPlacement,
 } from "./labels";
 import {
@@ -543,11 +543,14 @@ function drawMap(
   }
   // A label fitted into a street, waterway or fringe too narrow to read on screen is left out.
   const readable = (fontSize: number) => fontSize * zoom >= MIN_LABEL_SIZE;
+  // Where labels can be read: the canvas inside the border, drawn over them.
+  const edge = map.border?.width ?? 0;
+  const room: Box = [edge, edge, map.width - edge, map.height - edge];
   // Street and waterway labels last.
   for (const s of map.streets.filter(hasLabel)) {
     // Each label of a street is shown or left out on its own.
     for (const { texts, boxes, length, fontSize } of renderStreetLabels(doc, defs, s,
-      isWater(s) ? st.waterStroke : st.labelColor, st)) {
+      isWater(s) ? st.waterStroke : st.labelColor, st, room)) {
       addLabel(s, texts, isWater(s) ? LABEL_RANKS.water : LABEL_RANKS.street,
         readable(fontSize) ? boxes : [], s.width * length);
     }
@@ -557,17 +560,17 @@ function drawMap(
     const color = f.type === "beach" ? st.beachStroke : st.labelColor;
     // Each label shown or left out on its own, as a street's (see renderStreetLabels).
     f.labels.forEach((labelPos, k) => {
-      const lp = pathLabelPlacement(line, { width: f.width, labelPos }, st.fontSize);
+      const lp = fitted(pathLabelPlacement(line, { width: f.width, labelPos }, st.fontSize), f.name, room);
       const boxes = readable(lp.fontSize) ? pathLabelBoxes(lp, labelLength(f.name, lp.fontSize)) : null;
       const text = renderPathLabel(doc, defs, "fringe", f.id, f.name, lp, color, k === 0 ? "" : `-label${k + 1}`);
       text.setAttribute("data-label", String(k));
       addLabel(f, [text], LABEL_RANKS.street, boxes ?? [], f.width * pathLength(line));
     });
   }
-  // A label sticking out of the canvas is left out, unless forced.
+  // A label sticking out of the canvas, or under the border, is left out, unless forced.
   const e = 1e-6; // touching the edge is inside
   const inCanvas = (area: LabelArea) => area.boxes.flat()
-    .every(([x, y]) => x >= -e && x <= map.width + e && y >= -e && y <= map.height + e);
+    .every(([x, y]) => x >= room[0] - e && x <= room[2] + e && y >= room[1] - e && y <= room[3] + e);
   const shown = declutterLabels(labelled.map(({ area }) => (inCanvas(area) ? area : { ...area, boxes: [] })));
   const labels = svgEl(doc, "g", { class: "labels" });
   labelled.forEach((l, i) => {
@@ -835,8 +838,8 @@ function pieceBox(p: Point[]): ReturnType<typeof boundingBox> {
  * a street or square, the quay's land side is hidden on it (a railway hides
  * none). Quays meeting hide each other's land side. Under a quay, a way's
  * fill is cut out too, so that the quay shows: returned, per id of way, as
- * the quay's pieces over it there. A quay is auto: where a pedestrian way
- * crosses it, the crossing is filled auto (patches).
+ * the quay's pieces over it there. Where a pedestrian way crosses a quay
+ * open to traffic, the crossing is filled auto (patches).
  */
 function meetQuays(
   quays: QuayPieces[], hiders: Map<number, Point[][]>, patches: Patch[], layout: MapLayout,
@@ -861,7 +864,7 @@ function meetQuays(
       if (top !== quay.id && r.type !== "railway") hiders.get(quay.id)!.push(...roadHere);
       if (top === r.id) continue;
       hiders.get(r.id)!.push(...quayHere);
-      if (top === null && r.type === "pedestrian") {
+      if (top === null && r.type === "pedestrian" && !(quay as Fringe).pedestrian) {
         for (const area of sharedAreas(roadHere, quayHere)) patches.push({ road: r as Road, area, type: "auto" });
       }
       if (top === quay.id) under.set(r.id, [...(under.get(r.id) ?? []), ...quayHere]);
@@ -1102,6 +1105,7 @@ function renderFringe(
   });
   for (const [key, value] of Object.entries(meetingsAttr(f))) g.setAttribute(key, value);
   if (f.boulevard) g.setAttribute("data-boulevard", "true");
+  if (f.pedestrian) g.setAttribute("data-pedestrian", "true");
   const id = String(f.id);
   g.append(svgEl(doc, "path", {
     class: "hit", "data-fringe": id,
@@ -1109,7 +1113,8 @@ function renderFringe(
     fill: "none", stroke: "none",
   }));
   // A thicket is painted as a park.
-  const [fill, stroke, strokeWidth] = f.type === "quay" ? [st.streetFill, st.streetStroke, STREET_STROKE_WIDTH]
+  const [fill, stroke, strokeWidth] = f.type === "quay"
+    ? [f.pedestrian ? st.pedestrianFill : st.streetFill, st.streetStroke, STREET_STROKE_WIDTH]
     : f.type === "beach" ? [st.beachFill, st.beachStroke, STREET_STROKE_WIDTH]
       : [st.parkFill, st.parkLabelColor, PARK_STROKE_WIDTH];
   for (const band of bands) {
@@ -1362,39 +1367,45 @@ function pathData(points: Point[]): string {
  * size that fits it: a straight street's is rotated along it; another's bends
  * along it. A ring's label is 2 alike, on opposite sides: at its position and
  * half the ring further, shown or left out together. Each text carries the
- * index of its label in data-label. With the boxes the text covers (none if
- * longer than the street) and the street's length.
+ * index of its label in data-label. Sized down if a little too long for its
+ * room, on the street and inside `room` (see fittedFontSize). With the boxes
+ * the text covers (none if it runs past an end of the street) and the
+ * street's length.
  */
 function renderStreetLabels(
-  doc: Document, defs: Defs, s: Street, color: string, st: MapStyle,
+  doc: Document, defs: Defs, s: Street, color: string, st: MapStyle, room: Box,
 ): { texts: SVGTextElement[]; boxes: Point[][]; length: number; fontSize: number }[] {
   return s.labels.map((pos, k) => {
-    const label = renderStreetLabel(doc, defs, s, color, st, pos, k);
+    const label = renderStreetLabel(doc, defs, s, color, st, room, pos, k);
     for (const text of label.texts) text.setAttribute("data-label", String(k));
     return label;
   });
 }
 
-/** Label k of the street, at `pos` along it (see renderStreetLabels). */
+/**
+ * Label k of the street, at `pos` along it (see renderStreetLabels), sized
+ * down if a little too long for its room (see fittedFontSize).
+ */
 function renderStreetLabel(
-  doc: Document, defs: Defs, s: Street, color: string, st: MapStyle, pos: number, k: number,
+  doc: Document, defs: Defs, s: Street, color: string, st: MapStyle, room: Box, pos: number, k: number,
 ): { texts: SVGTextElement[]; boxes: Point[][]; length: number; fontSize: number } {
   if (isStraight(s)) {
-    const lp = labelPlacement(s, st.fontSize, pos);
+    const at = labelPlacement(s, st.fontSize, pos);
+    const lp = { ...at, fontSize: fittedFontSize(s.points, pos, s.name, at.fontSize, room) };
     const text = renderLabel(doc, "street", s.id, s.name, lp.x, lp.y, lp.fontSize, color);
     text.setAttribute("transform", `rotate(${fmt(lp.angle)} ${fmt(lp.x)} ${fmt(lp.y)})`);
-    const [[x1, y1], [x2, y2]] = s.points;
-    const streetLength = Math.hypot(x2 - x1, y2 - y1);
     const length = labelLength(s.name, lp.fontSize);
+    // Of the text, only what lies along the street (see pathLabelBoxes).
+    const along = pathLabelBoxes({ path: s.points, pos, fontSize: lp.fontSize }, length);
     return {
       texts: [text],
-      boxes: length <= streetLength ? [labelBox([lp.x, lp.y], length, lp.fontSize, lp.angle)] : [],
-      length: streetLength,
+      boxes: along ? [labelBox([lp.x, lp.y], length, lp.fontSize, lp.angle)] : [],
+      length: pathLength(s.points),
       fontSize: lp.fontSize,
     };
   }
   const placements = (s.ring ? [pos, (pos + 0.5) % 1] : [pos])
-    .map((p) => curvedLabelPlacement(s, st.fontSize, p));
+    .map((p) => fitted(curvedLabelPlacement(s, st.fontSize, p), s.name, room));
   const boxes = placements.map((lp) => pathLabelBoxes(lp, labelLength(s.name, lp.fontSize)));
   // The first label's paths keep the ids of files of older versions, of one label.
   const part = k === 0 ? "" : `-label${k + 1}`;
@@ -1405,6 +1416,11 @@ function renderStreetLabel(
     length: placements.reduce((sum, lp) => sum + pathLength(lp.path), 0),
     fontSize: placements[0].fontSize,
   };
+}
+
+/** The label bent along a line, sized down if a little too long for its room (see fittedFontSize). */
+function fitted(lp: CurvedLabelPlacement, name: string, room: Box): CurvedLabelPlacement {
+  return { ...lp, fontSize: fittedFontSize(lp.path, lp.pos, name, lp.fontSize, room) };
 }
 
 /**

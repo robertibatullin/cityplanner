@@ -135,9 +135,9 @@ export function setMeetings(w: Way, meetings: Meeting[]): void {
   else delete keeper.meetings;
 }
 
-/** A way of traffic: a street open to it, or a quay. */
+/** A way of traffic: a street or quay open to it. */
 export function isTrafficWay(w: Way): boolean {
-  return "controls" in w ? w.type === "auto" : roadKind(w) === "fringe" && w.type === "quay";
+  return "controls" in w ? w.type === "auto" : roadKind(w) === "fringe" && w.type === "quay" && !w.pedestrian;
 }
 
 /**
@@ -441,6 +441,11 @@ export interface Fringe {
   meetings?: Meeting[];
   /** A quay that is a boulevard, as a street (see Street.boulevard). */
   boulevard?: boolean;
+  /**
+   * A pedestrian quay, as a pedestrian street: so when narrower than
+   * PEDESTRIAN_METERS (see mustBePedestrian); else open to traffic.
+   */
+  pedestrian?: boolean;
 }
 
 export const GRID_TYPES = ["rectangular", "radial", "irregular", "braided"] as const;
@@ -1283,7 +1288,8 @@ export class CityMap {
 
   /**
    * A fringe of the course (see Fringe), as wide as a new street. Named and
-   * numbered per type: "Quay #1", "Beach #1", ...; a thicket is nameless.
+   * numbered per type: "Quay #1", "Beach #1", ...; a thicket is nameless. A
+   * quay too narrow for traffic is pedestrian (see mustBePedestrian).
    */
   addFringe(type: FringeType, course: Pick<Fringe, "from" | "to" | "via">): Fringe {
     const number = this.fringes.filter((f) => f.type === type).length + 1;
@@ -1292,6 +1298,7 @@ export class CityMap {
       name: type === "thicket" ? "" : `${type === "quay" ? "Quay" : "Beach"} #${number}`,
       type, from: course.from, to: course.to, via: course.via,
       width: this.style.streetWidth, labels: [0.5],
+      ...(type === "quay" && mustBePedestrian(this.style.streetWidth, this.style) ? { pedestrian: true } : {}),
     };
     this.fringes.push(fringe);
     return fringe;
