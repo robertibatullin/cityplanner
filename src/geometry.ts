@@ -1696,7 +1696,7 @@ export function densify(path: Point[], step: number): Point[] {
 // ---------- interchanges ----------
 
 /** Radius of a roundabout's ring road, to its centre line, in widths of the wider way. */
-export const ROUNDABOUT_RADIUS = 2;
+export const ROUNDABOUT_RADIUS = 1.25;
 /** Width of a roundabout's ring road, in widths of the wider way. */
 export const ROUNDABOUT_WIDTH = 0.5;
 /** Width of a cloverleaf's ramps, in widths of the wider street. */
@@ -1850,7 +1850,9 @@ function quadratic(p: Point, c: Point, q: Point): Point[] {
  * crossing. Where one street ends at the junction and the other runs on, or
  * a street ends at a quay, it is a half circle on the ending street's side,
  * its middle where that street's centre line meets the side of the other way
- * it comes from. None where both streets end there (a corner), where the
+ * it comes from, its ends where the circle meets that side (so on a curved
+ * way it is a little more or less than half), its lawn closed along that
+ * side. None where both streets end there (a corner), where the
  * lines do not meet, or where a street running past a quay does not end at it.
  */
 export function roundaboutShape(j: Junction, a: InterchangeWay, b: InterchangeWay): RoundaboutShape | null {
@@ -1877,29 +1879,65 @@ export function roundaboutShape(j: Junction, a: InterchangeWay, b: InterchangeWa
   const from = plus(stemEnd.end, dir, -reach);
   const to = plus(stemEnd.end, dir, reach);
   // The side met first coming along the ending street: the side it comes from.
-  let best: { at: Point; along: Point; t: number } | null = null;
+  let best: { at: Point; side: Point[]; i: number; t: number } | null = null;
   for (const side of through.sides) {
     for (let i = 0; i + 1 < side.length; i++) {
       const at = segmentCrossing(from, to, side[i], side[i + 1]);
       if (!at || dist(at, stemEnd.end) > 4 * through.width) continue;
       const t = dot([at[0] - stemEnd.end[0], at[1] - stemEnd.end[1]], dir);
-      if (!best || t < best.t) {
-        best = { at, along: unit([side[i + 1][0] - side[i][0], side[i + 1][1] - side[i][1]]), t };
-      }
+      if (!best || t < best.t) best = { at, side, i, t };
     }
   }
   if (!best) return null;
   const c = best.at;
-  // Along the side, turned so that the half circle lies toward where the ending street comes from.
-  let d = best.along;
-  if (dot([-d[1], d[0]], dir) > 0) d = [-d[0], -d[1]];
-  const start = angleOf(d);
-  const half = (r: number) => arcThrough(c, r, start, start + Math.PI, start + Math.PI / 2);
-  const side = half(outer);
+  // The half circle lies toward where the ending street comes from, its ends on the side, even
+  // where the side curves: the side's points within r of c, in its order, and where it leaves the
+  // circle at either end.
+  const via = angleOf([-dir[0], -dir[1]]);
+  const within = (r: number) => {
+    const { side, i } = best!;
+    const exit = (from: number, step: number) => {
+      const inside: Point[] = [];
+      let prev = side[from - step];
+      let p = c;
+      for (let k = from; k >= 0 && k < side.length; k += step) {
+        const q = side[k];
+        if (dist(q, c) >= r) {
+          // Where the segment from p to q crosses the circle.
+          const [dx, dy] = [q[0] - p[0], q[1] - p[1]];
+          const [fx, fy] = [p[0] - c[0], p[1] - c[1]];
+          const a = dx * dx + dy * dy;
+          const b = fx * dx + fy * dy;
+          const s = (-b + Math.sqrt(Math.max(0, b * b - a * (fx * fx + fy * fy - r * r)))) / a;
+          return { inside, end: [p[0] + dx * s, p[1] + dy * s] as Point };
+        }
+        inside.push(q);
+        prev = p;
+        p = q;
+      }
+      // The side ends within the circle: on, in its last direction, to the circle.
+      const u = unit([p[0] - prev[0], p[1] - prev[1]]);
+      const b = u[0] * (p[0] - c[0]) + u[1] * (p[1] - c[1]);
+      const s = -b + Math.sqrt(Math.max(0, b * b - (dist(p, c) ** 2 - r * r)));
+      return { inside, end: plus(p, u, s) };
+    };
+    const ahead = exit(i + 1, 1);
+    const behind = exit(i, -1);
+    const toAngle = (p: Point) => angleOf([p[0] - c[0], p[1] - c[1]]);
+    return {
+      arc: arcThrough(c, r, toAngle(ahead.end), toAngle(behind.end), via),
+      inside: [...behind.inside.reverse(), c, ...ahead.inside],
+    };
+  };
+  // The ring road: its outer side, from where it leaves the way's side round to where it comes back.
+  const side = within(outer).arc;
+  // The lawn: the inner arc, closed back along the way's side.
+  const lawnRing = within(inner);
+  const lawn = [...lawnRing.arc, ...lawnRing.inside];
   // Hiding the way's side line along the half circle's straight edge, too.
   const back: Point = [dir[0] * w / 4, dir[1] * w / 4];
-  const hides = [...side, plus(side[side.length - 1], back), plus(side[0], back)];
-  return { outline: side, lawn: half(inner), side, hides };
+  const hides = convexHull([...side, plus(side[side.length - 1], back), plus(side[0], back)]);
+  return { outline: side, lawn, side, hides };
 }
 
 /**

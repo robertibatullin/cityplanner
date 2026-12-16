@@ -952,6 +952,40 @@ function rayHit(o: Point, d: Point, a: Point, b: Point): { t: number; u: number 
   return u >= -1e-9 && u <= 1 + 1e-9 ? { t: cross(w[0], w[1], e[0], e[1]) / den, u } : null;
 }
 
+/**
+ * The polygon's vertices (their indexes) that are its corners: those of a
+ * run of vertices nearly in line, none further than `tol` from the line
+ * between the run's ends, only the ends are; the rest are dropped, the one
+ * whose dropping moves the outline least first. A suburban block drawn along
+ * a gently curving street has one side there, not dozens.
+ */
+function cornerIndexes(poly: Point[], tol: number): number[] {
+  const n = poly.length;
+  const kept = poly.map((_, i) => i);
+  /** How far the outline between kept vertices a and c lies from the line ac, at most. */
+  const deviation = (a: number, c: number) => {
+    const [p, q] = [poly[a], poly[c]];
+    const len = dist(p, q);
+    let far = 0;
+    for (let i = (a + 1) % n; i !== c; i = (i + 1) % n) {
+      const r = poly[i];
+      far = Math.max(far, len < 1e-12 ? dist(p, r) : Math.abs(cross(q[0] - p[0], q[1] - p[1], r[0] - p[0], r[1] - p[1])) / len);
+    }
+    return far;
+  };
+  while (kept.length > 3) {
+    let best = -1;
+    let least = tol;
+    kept.forEach((_, j) => {
+      const d = deviation(kept[(j + kept.length - 1) % kept.length], kept[(j + 1) % kept.length]);
+      if (d < least) [least, best] = [d, j];
+    });
+    if (best < 0) break;
+    kept.splice(best, 1);
+  }
+  return kept;
+}
+
 /** A clockwise polygon's sides: start, unit direction, inward normal, length, and position along the outline. */
 function sidesOf(poly: Point[]) {
   let s = 0;
@@ -967,18 +1001,19 @@ function sidesOf(poly: Point[]) {
 
 /**
  * A suburban block's central line, from the outline to the outline: the
- * longest path through its straight skeleton's inner points (the skeleton's
- * lines running to the corners left out), each end carried straight on, along
- * its last stretch, to the outline. With one inner point only, or a path
- * shorter than a quarter of the block's length, the line through its middle
- * along the length of the block's frame (see blockFrame; a square's along
- * its first side). Its points,
- * and its ends' positions along the outline (see sidesOf). Null if it cannot
- * be made.
+ * longest path through the inner points of the straight skeleton of its
+ * corners (see cornerIndexes: `tol`; the skeleton's lines running to the
+ * corners left out), each end carried straight on, along its last stretch,
+ * to the outline. With one inner point only, or a path shorter than a
+ * quarter of the block's length, the line through its middle along the
+ * length of the block's frame (see blockFrame; a square's along its first
+ * side). Its points, and its ends' positions along the outline (see
+ * sidesOf). Null if it cannot be made.
  */
-function centralLine(poly: Point[]): { line: Point[]; from: number; to: number } | null {
-  const n = poly.length;
-  const sk = straightSkeleton(poly);
+function centralLine(poly: Point[], tol: number): { line: Point[]; from: number; to: number } | null {
+  const corners = cornerIndexes(poly, tol).map((i) => poly[i]);
+  const n = corners.length;
+  const sk = straightSkeleton(corners);
   const adj = new Map<number, { to: number; len: number }[]>();
   for (const [a, b] of sk.arcs) {
     if (a < n || b < n) continue;
@@ -1049,8 +1084,12 @@ function centralLine(poly: Point[]): { line: Point[]; from: number; to: number }
   return { line: [e0.q, ...path, e1.q], from: e0.s, to: e1.s };
 }
 
-/** A plot's front: side k of the outline (merged), from and to along it. */
-interface Front { k: number; from: number; to: number }
+/**
+ * A plot's front: a side of the block between two of its corners (see
+ * cornerIndexes), from its start `o` in its direction `e`, from and to along
+ * it.
+ */
+interface Front { o: Point; e: Point; from: number; to: number }
 
 /**
  * A suburban block's plots in map coordinates: its outline merged (see
@@ -1061,8 +1100,11 @@ interface Front { k: number; from: number; to: number }
  * Cuts are made only where they reach the central line without meeting
  * the outline or one another; a plot round a corner bends round it. The
  * count is the total, the sides sharing it by their areas; one plot is the
- * whole block. Also each plot's front (the side of the outline it has most
- * of).
+ * whole block. The block's structure, its central line and the plots'
+ * fronts, is that of its corners (see cornerIndexes), runs of vertices
+ * within half a building's least width of a line taken as one side; the
+ * plots follow its outline. Also each plot's front (the side between two
+ * corners it has most of).
  */
 function suburbanLayout(b: Block, st: MapStyle): { plots: Point[][]; fronts: Front[] } {
   const least = minBuildingWidth(st);
@@ -1070,19 +1112,41 @@ function suburbanLayout(b: Block, st: MapStyle): { plots: Point[][]; fronts: Fro
   if (poly.length < 3) return { plots: [], fronts: [] };
   const sides = sidesOf(poly);
   const total = sides.reduce((s, sd) => s + sd.len, 0);
+  const tol = least / 2;
+  /** The point of the outline at position s along it, and its side. */
+  const at = (s: number): { p: Point; k: number } => {
+    const r = s - Math.floor(s / total) * total;
+    let k = sides.length - 1;
+    while (k > 0 && sides[k].start > r + 1e-12) k--;
+    const sd = sides[k];
+    const x = r - sd.start;
+    return { p: [sd.a[0] + sd.e[0] * x, sd.a[1] + sd.e[1] * x], k };
+  };
+  // The sides between corners: from one corner's position along the outline to the next one's.
+  const runs = cornerIndexes(poly, tol).map((i, j, ks) => {
+    const next = ks[(j + 1) % ks.length];
+    const [start, end] = [sides[i].start, next > i ? sides[next].start : sides[next].start + total];
+    const len = dist(poly[i], poly[next]);
+    return { o: poly[i], e: [(poly[next][0] - poly[i][0]) / len, (poly[next][1] - poly[i][1]) / len] as Point, start, end };
+  });
+  /** Where along the run the point of the outline at position s lies. */
+  const along = (run: (typeof runs)[number], s: number) => dot(sub(at(s).p, run.o), run.e);
   const frontOf = (s0: number, s1: number): Front => {
-    let front: Front = { k: 0, from: 0, to: 0 };
+    let front: Front = { o: poly[0], e: sides[0].e, from: 0, to: 0 };
+    let most = 0;
     for (let lap = -1; lap <= 1; lap++) {
-      sides.forEach((sd, k) => {
-        const start = sd.start + lap * total;
-        const [from, to] = [Math.max(s0, start) - start, Math.min(s1, start + sd.len) - start];
-        if (to - from > front.to - front.from + 1e-9) front = { k, from, to };
-      });
+      for (const run of runs) {
+        const [from, to] = [Math.max(s0, run.start + lap * total), Math.min(s1, run.end + lap * total)];
+        if (to - from > most + 1e-9) {
+          most = to - from;
+          front = { o: run.o, e: run.e, from: along(run, from), to: along(run, to) };
+        }
+      }
     }
     return front;
   };
   const whole = { plots: [poly], fronts: [frontOf(0, total)] };
-  const central = b.count > 1 ? centralLine(poly) : null;
+  const central = b.count > 1 ? centralLine(poly, tol) : null;
   if (!central) return whole;
   const { line } = central;
   const ts = [0];
@@ -1092,14 +1156,6 @@ function suburbanLayout(b: Block, st: MapStyle): { plots: Point[][]; fronts: Fro
   const lineBetween = (t: number, u: number): Point[] => {
     const inside = line.filter((_, i) => ts[i] > Math.min(t, u) + 1e-9 && ts[i] < Math.max(t, u) - 1e-9);
     return t < u ? inside : inside.reverse();
-  };
-  const at = (s: number): { p: Point; k: number } => {
-    const r = s - Math.floor(s / total) * total;
-    let k = sides.length - 1;
-    while (k > 0 && sides[k].start > r + 1e-12) k--;
-    const sd = sides[k];
-    const x = r - sd.start;
-    return { p: [sd.a[0] + sd.e[0] * x, sd.a[1] + sd.e[1] * x], k };
   };
   /** The outline's vertices strictly between positions s and u (u past s). */
   const corners = (s: number, u: number): Point[] => {
@@ -1236,7 +1292,7 @@ function holds(poly: Point[], shape: Point[]): boolean {
 /**
  * A suburban block's houses: on each plot (see suburbanLayout), a rectangle
  * of the proportions of the box of the plot's part along its front (the
- * side of the outline it has most of), `spacing` % smaller in each
+ * side between two corners it has most of), `spacing` % smaller in each
  * direction, in the middle of its width, `offset` % of the depth the house
  * leaves free behind its front. It keeps clear of the plot's sides and back
  * by half the space the spacing leaves (in the box's smaller direction), so
@@ -1247,19 +1303,14 @@ function holds(poly: Point[], shape: Point[]): boolean {
  * room its clearance leaves.
  */
 function suburbanHouses(b: Block, st: MapStyle): BlockBuilding[] {
-  const poly = mergeShortSides(blockOutline(b), minBuildingWidth(st));
   const { plots, fronts } = suburbanLayout(b, st);
   const random = seededRandom(b.seed ^ 0x5bd1e995);
   const r = b.randomness / 100;
   const houses: BlockBuilding[] = [];
   plots.forEach((plot, i) => {
-    const { k, from: x0, to: x1 } = fronts[i];
+    const { o, e, from: x0, to: x1 } = fronts[i];
     const size = Math.min(1, (1 - b.spacing / 100) * (1 + (random() * r) / 3));
     const [move, set] = [random(), random()];
-    const o = poly[k];
-    const next = poly[(k + 1) % poly.length];
-    const len = dist(o, next);
-    const e: Point = [(next[0] - o[0]) / len, (next[1] - o[1]) / len];
     const nn: Point = [-e[1], e[0]];
     const local = clipBy(clipBy(plot.map((p): Point => [dot(sub(p, o), e), dot(sub(p, o), nn)]),
       (p) => p[0] - x0), (p) => x1 - p[0]);

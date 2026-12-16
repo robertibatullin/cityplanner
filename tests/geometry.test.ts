@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   alignInnerCorners, bastionOutline, boundingBox, boxFromDiagonal, castleParts, castleWalls, closedCurvePoints, closeLine,
   convexPieces, curvePoints, edgeCorners, findJunctions, fitSea, joinLines, junctionAreas, LABEL_PADDING, lawnOutline,
-  minWidth, narrowestPart, nearestEdgePoint, offsetPolyline, pathLength, type Point, pointInPolygon, polygonCenter, polylineOutside,
+  minWidth, narrowestPart, nearestEdgePoint, nearestOnPath, offsetPolyline, pathLength, type Point, pointInPolygon, polygonCenter, polylineOutside,
   projectOnStreet, resizeBox, roadBox, roadPieces, roadSides, rotatePoint, seaOutline, segmentOutside, shapeBox,
   shapeFits, shapeOutline, splitLine, squareCorner, stationEnds, streetLine, streetOutline, streetPath, streetPieces,
   streetSides, withShapeCache, roundaboutShape, streetWay, cloverleafShape, loopRadius,
@@ -825,21 +825,39 @@ describe("interchanges", () => {
   const junction = (a: Street, b: Street) => findJunctions([a, b])[0];
   const distances = (points: Point[], c: Point) => points.map((p) => Math.hypot(p[0] - c[0], p[1] - c[1]));
 
-  it("puts a whole roundabout where two streets cross, its ring 2 widths out, half a width wide", () => {
+  it("puts a whole roundabout where two streets cross, its ring 1.25 widths out, half a width wide", () => {
     const down = street(200, 0, 200, 400, 20, 2);
     const shape = roundaboutShape(junction(across, down), streetWay(across), streetWay(down))!;
-    distances(shape.outline, [200, 200]).forEach((d) => expect(d).toBeCloseTo(45)); // 2.25 widths
-    distances(shape.lawn, [200, 200]).forEach((d) => expect(d).toBeCloseTo(35)); // 1.75 widths
+    distances(shape.outline, [200, 200]).forEach((d) => expect(d).toBeCloseTo(30)); // 1.5 widths
+    distances(shape.lawn, [200, 200]).forEach((d) => expect(d).toBeCloseTo(20)); // 1 width
   });
 
   it("puts a half roundabout where a street ends at another, on its side; none at a corner", () => {
     const stem = street(200, 0, 200, 200, 20, 2); // ends on the other's centre line, from above
     const shape = roundaboutShape(junction(across, stem), streetWay(across), streetWay(stem))!;
-    distances(shape.side, [200, 190]).forEach((d) => expect(d).toBeCloseTo(45)); // centred on the near side
+    distances(shape.side, [200, 190]).forEach((d) => expect(d).toBeCloseTo(30)); // centred on the near side
     expect(Math.max(...shape.outline.map(([, y]) => y))).toBeCloseTo(190);
-    expect(Math.min(...shape.outline.map(([, y]) => y))).toBeCloseTo(145);
+    expect(Math.min(...shape.outline.map(([, y]) => y))).toBeCloseTo(160);
+    expect(Math.max(...shape.lawn.map(([, y]) => y))).toBeCloseTo(190);
     const corner = street(0, 200, 200, 200, 20, 1);
     expect(roundaboutShape(junction(corner, stem), streetWay(corner), streetWay(stem))).toBeNull();
+  });
+
+  it("brings a half roundabout's ends to the side of a curved street it ends at", () => {
+    // A curve bending away from the stem: its near side drops off on either side of the stem.
+    const curve: Street = { ...street(0, 260, 400, 260, 20, 1), points: [[0, 260], [200, 140], [400, 260]], controls: [1] };
+    const stem = street(200, 0, 200, 200, 20, 2);
+    const way = streetWay(curve);
+    const shape = roundaboutShape(junction(curve, stem), way, streetWay(stem))!;
+    const c: Point = [200, 190];
+    const ends = [shape.side[0], shape.side[shape.side.length - 1]];
+    for (const end of ends) {
+      expect(Math.hypot(end[0] - c[0], end[1] - c[1])).toBeCloseTo(30);
+      // On the near side line, below the tangent at the middle.
+      const near = Math.min(...way.sides.map((s) => nearestOnPath(s, end).dist));
+      expect(near).toBeLessThan(0.01);
+      expect(end[1]).toBeGreaterThan(190.5);
+    }
   });
 
   it("lays a cloverleaf's loops and outer ramps along the streets' sides, its loops resized by its handle", () => {

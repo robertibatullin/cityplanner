@@ -208,6 +208,24 @@ describe("suburban block", () => {
     }
   });
 
+  it("takes a side of many vertices nearly in line as one: even plots, a house of one size on each", () => {
+    // A block selected along a gently curving street: its long side dozens of vertices, a little jagged.
+    const curved: Point[] = Array.from({ length: 46 }, (_, i): Point => {
+      const t = i / 45;
+      return [480 - 470 * t, 140 - 30 * t + 4 * Math.sin(Math.PI * t) + (i % 2) * 0.3];
+    });
+    const b = block("suburban", [[30, 10], [500, 40], ...curved], { count: 8 });
+    const half: MapStyle = { ...st, metersPerPixel: 0.5 };
+    const plots = suburbanPlots(b, half);
+    expect(plots).toHaveLength(8);
+    const plotAreas = plots.map(area);
+    expect(Math.max(...plotAreas) / Math.min(...plotAreas)).toBeLessThan(1.1);
+    const houses = blockBuildings(b, half);
+    expect(houses).toHaveLength(8);
+    const houseAreas = houses.map(areaOf);
+    expect(Math.max(...houseAreas) / Math.min(...houseAreas)).toBeLessThan(1.25);
+  });
+
   it("has a house on every plot of an irregular block, wide spacing and randomness notwithstanding", () => {
     const half: MapStyle = { ...st, metersPerPixel: 0.5 };
     const hexagon: Point[] = [[60, 22], [250, 28], [385, 107], [427, 302], [150, 323], [26, 197]];
