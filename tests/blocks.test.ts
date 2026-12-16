@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { convexIntersection, type Point, pointInPolygon, polygonCenter, signedArea } from "../src/geometry";
+import { convexIntersection, dist, type Point, pointInPolygon, polygonCenter, signedArea } from "../src/geometry";
 import {
   blockAnchor, blockAnglesFit, type BlockBuilding, blockBuildings, blockFrame, blockMoveAllowed, blockOutline,
   blockShortfall, suburbanPlots,
@@ -160,6 +160,25 @@ describe("open block", () => {
     // Lanes of a few px... a 1 % spacing leaves lanes narrower than 3 m: capped.
     expect(deepest(blockBuildings(block("open", big, { spacing: 1, depth: 30 }), st))).toBeCloseTo(14, 6);
   });
+
+  it("puts its lanes at the corners first, so that the buildings are rectangles", () => {
+    const hexagon: Point[] = [[60, 22], [250, 28], [385, 107], [427, 302], [150, 323], [26, 197]];
+    const rectangle = (bb: BlockBuilding) => bb.outline.length === 4 &&
+      bb.outline.every((p, i) => {
+        const [a, c] = [bb.outline[(i + 3) % 4], bb.outline[(i + 1) % 4]];
+        return Math.abs((a[0] - p[0]) * (c[0] - p[0]) + (a[1] - p[1]) * (c[1] - p[1])) < 1e-6 * dist(a, p) * dist(c, p);
+      });
+    for (const count of [6, 9]) {
+      const bs = blockBuildings(block("open", hexagon, { count, spacing: 30, depth: 30 }), st);
+      expect(bs).toHaveLength(count);
+      expect(apart(bs)).toBe(true);
+      expect(bs.every(rectangle)).toBe(true);
+    }
+    // Fewer buildings than corners: the corners left over are bent round.
+    const few = blockBuildings(block("open", hexagon, { count: 4, spacing: 30, depth: 30 }), st);
+    expect(few).toHaveLength(4);
+    expect(few.filter(rectangle)).toHaveLength(2);
+  });
 });
 
 describe("suburban block", () => {
@@ -186,6 +205,16 @@ describe("suburban block", () => {
     expect(plots.reduce((s, p) => s + area(p), 0)).toBeCloseTo(area(NOTCHED), 6);
     for (const h of blockBuildings(b, st)) {
       expect(plots.some((p) => h.outline.every((q) => pointInPolygon(q, p) || depthIn(q, p) < 1e-6))).toBe(true);
+    }
+  });
+
+  it("has a house on every plot of an irregular block, wide spacing and randomness notwithstanding", () => {
+    const half: MapStyle = { ...st, metersPerPixel: 0.5 };
+    const hexagon: Point[] = [[60, 22], [250, 28], [385, 107], [427, 302], [150, 323], [26, 197]];
+    const quad: Point[] = [[20, 40], [400, 10], [430, 300], [60, 250]];
+    for (const [points, count, randomness] of [[hexagon, 10, 60], [quad, 12, 60], [hexagon, 14, 100]] as const) {
+      const b = block("suburban", points as Point[], { count, randomness, spacing: 50, seed: 7 });
+      expect(blockBuildings(b, half)).toHaveLength(suburbanPlots(b, half).length);
     }
   });
 });

@@ -535,7 +535,7 @@ export interface Block extends Park {
    */
   depth: number;
   /**
-   * Open: 0 to 100, the space between buildings, in % of a building's width;
+   * Open: 0 to 100, the lanes, at the corners first, in % of the band's area;
    * sparse: 0 to 100, in % of a grid cell (100: the buildings shrink to points);
    * suburban: 0 to 100, how much smaller than its plot a house is, in % of
    * the plot's width and depth (100: the houses shrink to points).

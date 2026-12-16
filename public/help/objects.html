@@ -33,8 +33,10 @@
         symmetrical, its box square and its arms centred and equally wide; an inner corner sets the arms' width.
         An L-, T- or H-shaped building: Ctrl+drag an inner corner to make all its arms equally wide, an H-shape's
         notches equally deep; its box stays as it is.</li>
-      <li>A polygon (a park, district, polygon shape): Ctrl+drag any vertex to resize it around its centre,
-        keeping its shape.</li>
+      <li>A polygon (a park, district, city block, polygon shape): Ctrl+drag any vertex to resize it around its
+        centre, keeping its shape.</li>
+      <li>A sparse city block: left-drag its anchor handle, at the first node of its grid, to shift all its
+        buildings together; right-drag it to turn them.</li>
       <li>A line: Ctrl+drag an end or the centre to move it along the line.</li>
       <li><b>Rotating</b>: right-drag a handle to turn the object around its centre. With Rotate in 15° steps
         (Edit &gt; Preferences…), it turns in steps.</li>
@@ -90,9 +92,10 @@
         Pedestrian (street grids only; always, if narrower than 3 m), and Randomness, 0 to 100 (braided:
         Winding)</td></tr>
       <tr><td>City block</td><td>Randomness; Chamfered (corners cut off; not suburban). Perimeter: the number of
-        buildings and their depth. Open: the number of buildings, their depth and spacing, Corners (corner buildings
-        bending round the corners). Sparse: the numbers of rows and columns, the spacing. Suburban: the number of
-        houses, the spacing, the house offset</td></tr>
+        buildings and their depth (m, at most 14). Open: the number of buildings, their depth (m; more than 14 only
+        if every lane is at least 3 m wide) and the spacing (the lanes' share of the band along the edge, %).
+        Sparse: the numbers of rows and columns, the spacing (%). Suburban: the number of houses, the spacing (%),
+        the house offset (%)</td></tr>
     </table>
     <h3>Rename…</h3>
     <p>Opens the name editor over the object's label, or where the menu was if it has none on screen.</p>

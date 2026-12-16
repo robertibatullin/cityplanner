@@ -397,9 +397,6 @@ function perimeter(poly: Point[]): number {
   return poly.reduce((s, p, i) => s + dist(p, poly[(i + 1) % poly.length]), 0);
 }
 
-/** A cut across the band: at s along the outline, straight across; or at a vertex, along the skeleton (corner). */
-interface Cut { s: number; corner?: number }
-
 /**
  * The band along a clockwise polygon, cut out of its straight skeleton's
  * faces (see Skeleton): each side's buildings come out of its face, cut
@@ -607,15 +604,16 @@ function bandAt(bd: Band, d: number, allowed: (f: Face, top: number, hi: number)
     return Math.min(bd.column(faces[k], x).hi, depth);
   };
   /**
-   * The building from cut a to cut b (b past a, at most a lap) at the depth:
-   * its outline, the parts of faces it takes as convex pieces, and its width
-   * along the courtyard or the skeleton (its inner side, but for its ends).
+   * The building from a cut straight across at a to one at b (positions
+   * along the outline, b past a, at most a lap) at the depth: its outline,
+   * the parts of faces it takes as convex pieces, and its width along the
+   * courtyard or the skeleton (its inner side, but for its ends).
    */
-  const building = (a: Cut, b: Cut, depth: number): BlockBuilding & { inner: number } => {
-    const start = a.corner ?? faceAt(a.s);
-    const xa = a.corner !== undefined ? -Infinity : a.s - Math.floor(a.s / total) * total - starts[start];
-    const stop = b.corner !== undefined ? (b.corner + n - 1) % n : faceAt(b.s);
-    const xb = b.corner !== undefined ? Infinity : b.s - Math.floor(b.s / total) * total - starts[stop];
+  const building = (a: number, b: number, depth: number): BlockBuilding & { inner: number } => {
+    const start = faceAt(a);
+    const xa = a - Math.floor(a / total) * total - starts[start];
+    const stop = faceAt(b);
+    const xb = b - Math.floor(b / total) * total - starts[stop];
     const seq: number[] = [start];
     const oneFace = start === stop && xb > xa;
     if (!oneFace) for (let k = (start + 1) % n; seq.length <= n; k = (k + 1) % n) {
@@ -648,8 +646,7 @@ function bandAt(bd: Band, d: number, allowed: (f: Face, top: number, hi: number)
     });
     const outline = cancelSpikes([...outer, ...chains.flat()], tol * 10);
     const outerLength = outer.reduce((s, p, i) => (i === 0 ? s : s + dist(outer[i - 1], p)), 0);
-    const ends = (a.corner === undefined ? sideAt(a.s, depth) : 0) + (b.corner === undefined ? sideAt(b.s, depth) : 0);
-    return { outline, pieces, inner: perimeter(outline) - outerLength - ends };
+    return { outline, pieces, inner: perimeter(outline) - outerLength - sideAt(a, depth) - sideAt(b, depth) };
   };
   /** The ring of the whole band at the depth: the outline, the courtyard's (if any) and all the band's pieces. */
   const ring = (poly: Point[], depth: number): BlockBuilding => {
@@ -764,6 +761,98 @@ function packedCuts(at: BandAt, weights: number[], total: number, least: number)
   return best ? evenOut(at, best.cuts, weights, true, total, least) : null;
 }
 
+/** Buildings of a block and the widths of the lanes between them (see bandBuildings). */
+type Laid = { buildings: BlockBuilding[]; lanes: number[] };
+
+/**
+ * An open block's buildings with lanes at its corners first, so that the
+ * buildings along its sides are rectangles (see bandBuildings). The band's
+ * stretches at its full depth (`runs`: at least two buildings' least width
+ * long) hold the buildings; a corner between two of them is a lane while
+ * the lanes' area (`spacing`, a fraction of the band's) holds it, the
+ * smallest corners first, and no more corners than buildings. Where a
+ * corner is no lane, the buildings run on round it, cut as in a closed band
+ * (`at`), one of them an L. What the corners leave of the lanes' area each
+ * building gives up in proportion to its area, half at either end. Null if
+ * no corner can be a lane, or a building would be too narrow.
+ */
+function cornerLanes(bd: Band, at: BandAt, runsAt: BandAt, count: number, weights: number[], depths: number[],
+  spacing: number, least: number): Laid | null {
+  const { total, tol } = bd;
+  const runs = runsAt.zones.filter(([a, b]) => b - a >= 2 * least);
+  if (runs.length === 0) return null;
+  // Corner r lies between run r and the next; its area is the band's there.
+  const corners = runs.map(([, b], r) => {
+    const next = r + 1 < runs.length ? runs[r + 1][0] : runs[0][0] + total;
+    return { r, area: at.C(next) - at.C(b) };
+  });
+  let left = spacing * at.area;
+  const lanes = new Set<number>();
+  for (const c of corners.slice().sort((p, q) => p.area - q.area)) {
+    if (lanes.size >= count || c.area > left + tol) break;
+    lanes.add(c.r);
+    left -= c.area;
+  }
+  if (lanes.size === 0) return null;
+  // Chains of runs from a corner lane to the next, round the corners that are none.
+  const ends = [...lanes].sort((p, q) => p - q);
+  const chains = ends.map((r, j) => {
+    const start = r + 1 < runs.length ? runs[r + 1][0] : runs[0][0] + total;
+    const last = ends[(j + 1) % ends.length];
+    let end = runs[last][1];
+    while (end <= start + tol) end += total;
+    return [start, end];
+  });
+  const areas = chains.map(([s, e]) => at.C(e) - at.C(s));
+  const q = left / areas.reduce((s, a) => s + a, 0);
+  const counts = shares(count, areas, 1);
+  if (counts.some((c) => c === 0)) return null;
+  const buildings: BlockBuilding[] = [];
+  const gaps: number[] = [];
+  let i = 0;
+  let firstStart: number | null = null;
+  let lastEnd: number | null = null;
+  chains.forEach(([p0, p1], j) => {
+    const ws = weights.slice(i, i + counts[j]);
+    const sum = ws.reduce((s, w) => s + w, 0);
+    const [c0, c1] = [at.C(p0), at.C(p1)];
+    let acc = 0;
+    const bounds = [p0];
+    for (const w of ws.slice(0, -1)) {
+      acc += w;
+      const s = at.snapWithin(at.position(c0 + ((c1 - c0) * acc) / sum), bounds[bounds.length - 1] + least, p1 - least);
+      if (s === null) return;
+      bounds.push(s);
+    }
+    bounds.push(p1);
+    const cuts = evenOut(at, bounds, ws, false, total, least);
+    for (let k = 0; k + 1 < cuts.length; k++) {
+      const [s, e] = [cuts[k], cuts[k + 1]];
+      const give = ((at.C(e) - at.C(s)) * q) / 2;
+      // A chain's ends are in a run, at full depth; inner cuts go where cuts may.
+      const within = (t: number) => {
+        const p = at.snap(t)!;
+        const u = p < s - tol ? p + total : p;
+        return Math.min(e, Math.max(s, u));
+      };
+      const s2 = k === 0 ? at.position(at.C(s) + give) : within(at.position(at.C(s) + give));
+      const e2 = k + 2 === cuts.length ? at.position(at.C(e) - give) : within(at.position(at.C(e) - give));
+      if (e2 <= s2 + tol) return;
+      const bb = at.building(s2, e2, depths[i + k]);
+      if (bb.inner < least - 1e-9 || bb.outline.length < 3) return;
+      // A corner lane is as wide as what the buildings on either side give up.
+      if (lastEnd !== null) gaps.push(k === 0 ? s2 - p0 + (chains[j - 1][1] - lastEnd) : s2 - lastEnd);
+      firstStart ??= s2;
+      lastEnd = e2;
+      buildings.push({ outline: bb.outline, pieces: bb.pieces });
+    }
+    i += counts[j];
+  });
+  if (buildings.length < count || firstStart === null || lastEnd === null) return null;
+  if (buildings.length > 1) gaps.push(firstStart - chains[0][0] + (chains[chains.length - 1][1] - lastEnd));
+  return { buildings, lanes: gaps };
+}
+
 /**
  * A perimeter or open block's buildings in map coordinates, in its outline
  * merged (see mergeShortSides). The band along the outline, no deeper than
@@ -773,8 +862,10 @@ function packedCuts(at: BandAt, weights: number[], total: number, least: number)
  * makes the largest up to twice the smallest); never cut near a corner:
  * a corner's building is bent round it, with courtyard on both arms. Where
  * the band meets itself (no courtyard), buildings meet back to back. One
- * building is a ring. Open: each building gives up `spacing` % of its area
- * to lanes, half at either end, its ends cut straight across. Fewer
+ * building is a ring. Open: `spacing` % of the band's area is lanes, at
+ * the corners first, so that the buildings along the sides are rectangles
+ * (see cornerLanes); with no corner a lane, each building gives up that
+ * share of its area, half at either end, its ends cut straight across. Fewer
  * buildings if any would be narrower along its inner side than a building
  * may be, down to one.
  */
@@ -788,7 +879,7 @@ function bandBuildings(b: Block, st: MapStyle): BlockBuilding[] {
   const lane = toPixels(MIN_LANE_METERS, st);
   const r = b.randomness / 100;
   const open = b.pattern === "open" ? b.spacing / 100 : 0;
-  const lay = (count: number, depth: number): { buildings: BlockBuilding[]; lanes: number[] } | null => {
+  const lay = (count: number, depth: number): Laid | null => {
     const random = seededRandom(b.seed);
     // Random values are in [-1, 1): weights from 1 to 2, depths from half the depth to all of it.
     const weights = Array.from({ length: count }, () => 1.5 + (r / 2) * random());
@@ -799,6 +890,11 @@ function bandBuildings(b: Block, st: MapStyle): BlockBuilding[] {
       return hi >= depth - bd.tol || (other !== (f.k + 1) % bd.n && other !== (f.k + bd.n - 1) % bd.n);
     }, depth / 2);
     if (count === 1) return { buildings: [at.ring(poly, depths[0])], lanes: [] };
+    if (open > 0) {
+      const runsAt = bandAt(bd, depth, (_f, _top, hi) => hi >= depth - bd.tol, 0);
+      const laid = cornerLanes(bd, at, runsAt, count, weights, depths, open, least);
+      if (laid) return laid;
+    }
     const cuts = packedCuts(at, weights, bd.total, least);
     if (!cuts) return null;
     const buildings: BlockBuilding[] = [];
@@ -821,7 +917,7 @@ function bandBuildings(b: Block, st: MapStyle): BlockBuilding[] {
         if (e2 <= s2 + bd.tol) continue;
         [s, e] = [s2, e2];
       }
-      const bb = at.building({ s }, { s: e }, depths[i]);
+      const bb = at.building(s, e, depths[i]);
       if (bb.inner < least - 1e-9 || bb.outline.length < 3) return null;
       if (lastEnd !== null) lanes.push(s - lastEnd);
       firstStart ??= s;
@@ -1123,13 +1219,14 @@ function holds(poly: Point[], shape: Point[]): boolean {
     return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy) < tol;
   });
   if (!shape.every((p) => pointInPolygon(p, poly) || onOutline(p))) return false;
-  const crosses = (a: Point, b: Point, c: Point, d: Point) => {
-    const s1 = cross(b[0] - a[0], b[1] - a[1], c[0] - a[0], c[1] - a[1]);
-    const s2 = cross(b[0] - a[0], b[1] - a[1], d[0] - a[0], d[1] - a[1]);
-    const s3 = cross(d[0] - c[0], d[1] - c[1], a[0] - c[0], a[1] - c[1]);
-    const s4 = cross(d[0] - c[0], d[1] - c[1], b[0] - c[0], b[1] - c[1]);
-    return s1 * s2 < -1e-12 && s3 * s4 < -1e-12;
+  /** p and q lie on opposite sides of the line through a and b, each further than tol from it. */
+  const apart = (a: Point, b: Point, p: Point, q: Point) => {
+    const len = dist(a, b) || 1;
+    const sp = cross(b[0] - a[0], b[1] - a[1], p[0] - a[0], p[1] - a[1]) / len;
+    const sq = cross(b[0] - a[0], b[1] - a[1], q[0] - a[0], q[1] - a[1]) / len;
+    return (sp > tol && sq < -tol) || (sp < -tol && sq > tol);
   };
+  const crosses = (a: Point, b: Point, c: Point, d: Point) => apart(a, b, c, d) && apart(c, d, a, b);
   return poly.every((a, i) => {
     const b = poly[(i + 1) % poly.length];
     return shape.every((c, j) => !crosses(a, b, c, shape[(j + 1) % shape.length]));
@@ -1143,9 +1240,11 @@ function holds(poly: Point[], shape: Point[]): boolean {
  * direction, in the middle of its width, `offset` % of the depth the house
  * leaves free behind its front. It keeps clear of the plot's sides and back
  * by half the space the spacing leaves (in the box's smaller direction), so
- * houses never touch: one that does not is moved toward the front, then made
- * smaller, until it does. Randomness changes a house's size by up to a third
- * and moves it across and into its plot.
+ * houses never touch: one that does not is moved toward the front, then
+ * along it (nearest its place first: a plot bent round a corner has room at
+ * one end), then made smaller, until it does. Randomness changes a house's
+ * size by up to a third and moves it across and into its plot, within the
+ * room its clearance leaves.
  */
 function suburbanHouses(b: Block, st: MapStyle): BlockBuilding[] {
   const poly = mergeShortSides(blockOutline(b), minBuildingWidth(st));
@@ -1172,17 +1271,26 @@ function suburbanHouses(b: Block, st: MapStyle): BlockBuilding[] {
     const clear = ((b.spacing / 100) * Math.min(width, depth)) / 2;
     const toMap = ([x, y]: Point): Point => [o[0] + x * e[0] + y * nn[0], o[1] + x * e[1] + y * nn[1]];
     const offset = Math.min(1, Math.max(0, b.offset / 100 + (set * r) / 2));
-    /** The house at the scale, `back` of its offset from the front, grown by `grow` at its sides and back. */
-    const rectAt = (scale: number, back: number, grow: number): Point[] => {
+    /**
+     * The house at the scale, `back` of its offset from the front, `across`
+     * (-1 to 1) from the middle to either end of the room its clearance
+     * leaves, grown by `grow` at its sides and back.
+     */
+    const rectAt = (scale: number, back: number, across: number, grow: number): Point[] => {
       const [hw, hd] = [width * size * scale, depth * size * scale];
-      const mid = (lx + hx) / 2 + (move * r * (width - hw)) / 2;
+      const mid = (lx + hx) / 2 + (across * Math.max(0, width - hw - 2 * clear)) / 2;
       const from = ly + offset * back * Math.max(0, depth - hd - clear);
       return ([[mid - hw / 2 - grow, from], [mid + hw / 2 + grow, from], [mid + hw / 2 + grow, from + hd + grow],
         [mid - hw / 2 - grow, from + hd + grow]] as Point[]).map(toMap);
     };
+    // Across: its own place first, then the others nearest it (a plot bent round a corner has room at one end).
+    const places = [move * r, ...Array.from({ length: 9 }, (_, j) => j / 4 - 1)
+      .sort((p, q) => Math.abs(p - move * r) - Math.abs(q - move * r))];
     const fit = (scale: number): Point[] | null => {
-      for (let step = 8; step >= 0; step--) {
-        if (holds(plot, rectAt(scale, step / 8, clear))) return rectAt(scale, step / 8, 0);
+      for (const across of places) {
+        for (let step = 8; step >= 0; step--) {
+          if (holds(plot, rectAt(scale, step / 8, across, clear))) return rectAt(scale, step / 8, across, 0);
+        }
       }
       return null;
     };

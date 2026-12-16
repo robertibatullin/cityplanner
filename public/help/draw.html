@@ -13,7 +13,8 @@
     <p>How the tools take points:</p>
     <ul>
       <li><b>Two clicks</b>: a straight line's ends, or the opposite corners of a box shape (rectangle, ellipse,
-        capsule, D-shape, octagon, cross, L-, T- and H-shape, ring, railway station, city block).</li>
+        capsule, D-shape, octagon, cross, L-, T- and H-shape, ring, railway station, city block drawn as a
+        rectangle).</li>
       <li><b>Points</b>: a polyline's or curve's points, a polygon's vertices. Enter or a double click finishes;
         a polygon is also finished by clicking its first vertex again.</li>
       <li><b>Block selection</b>: instead of a polygon's vertices, Alt+click inside a block, an area closed all round
@@ -257,11 +258,16 @@
       <figcaption>Plain corners, bastions, round towers.</figcaption>
     </figure>
     <h3>City block</h3>
-    <p>Click two opposite corners: the block is filled with buildings of its pattern, laid out anew whenever it
-      changes. It is selected and moved as one, and may not overlap other blocks, buildings or stations. Separate (in
-      its menu) makes its buildings buildings of their own, and a suburban block's plots parks. A selected block, but a
-      suburban one, has an anchor handle besides its corners and centre: right-drag it to shift perimeter and open
-      buildings along the outline, or turn sparse ones; left-drag it to shift sparse buildings.</p>
+    <p>A block filled with buildings of its pattern: City block &gt; pattern &gt; Polygon (click its vertices; Enter,
+      a double click or a click on the first vertex finishes; or Alt+click inside a block, an area closed all round
+      by streets, quays, railways, shorelines or park borders, to take its outline) or &gt; Rectangle (click two
+      opposite corners). No corner may be sharper than 45° inside, nor a concave corner wider than 225°; sides
+      shorter than 5 m count as one with the next. Its buildings are laid out anew whenever it changes. It is
+      selected and moved as one; drag a vertex to reshape it, Ctrl+drag a vertex to resize it round its centre,
+      keeping its shape. It may not overlap other blocks, buildings or stations. No building in it is narrower than
+      5 m: where the number asked does not fit, fewer are laid out, and the status line says so. Chamfered (in its
+      Properties; not suburban) cuts off every convex corner, by an eighth of the shorter side there. Separate (in
+      its menu) makes its buildings buildings of their own, and a suburban block's plots parks.</p>
     <figure>
       <img src="img/blocks.png" alt="City blocks of the four patterns, randomness=0" />
       <figcaption>Perimeter, open, sparse and suburban blocks, randomness=0.</figcaption>
@@ -271,17 +277,32 @@
       <figcaption>Perimeter, open, sparse and suburban blocks, randomness=100.</figcaption>
     </figure>
     <h4>Perimeter</h4>
-    <p>Buildings all round the block's edge, around a courtyard. Properties: Chamfered (corners cut off), Randomness,
-      the number of buildings and their depth.</p>
+    <p>Buildings all round the block's edge with no gaps, around a courtyard, all of about one area, cut straight
+      across the band along the edge. A building at a corner bends round it; all others are rectangles. Where the
+      block is narrower than twice the depth, buildings from opposite sides meet back to back, with no courtyard
+      between them. One building is a ring round the courtyard. Properties: Chamfered (corners cut off),
+      Randomness (buildings' areas and depths vary, the largest up to twice the smallest), the number of buildings
+      and their depth (m, at most 14: a building takes its daylight from the street or the courtyard).</p>
     <h4>Open</h4>
-    <p>Buildings round the edge with spaces between them. Properties: Chamfered (corners cut off), Corners (corner
-      buildings bending round the corners), Randomness, the number of buildings, their depth and spacing.</p>
+    <p>Buildings round the block's edge with lanes between them, all of about one area. The lanes go to the corners
+      first, so that the buildings along the sides are rectangles. Where there are fewer buildings than corners, or
+      the spacing is too small to leave a corner open, buildings bend round the corners left over. Properties:
+      Chamfered (corners cut off), Randomness (buildings' areas and depths vary, the largest up to twice the
+      smallest), the number of buildings, their depth (m; more than 14 only if every lane is at least 3 m wide, for
+      daylight from the side) and the spacing (the lanes' share of the band along the edge, %).</p>
     <h4>Sparse</h4>
-    <p>Buildings in rows and columns, standing free. Properties: Chamfered (corners cut off), Randomness, the numbers
-      of rows and columns, and the spacing.</p>
+    <p>Buildings in rows and columns of a grid over the smallest rectangle round the block, standing free; only
+      those wholly inside the block are kept. A selected sparse block has an anchor handle at the first node of its grid:
+      left-drag it to shift all buildings together (they stop where one would leave the block), right-drag it to
+      turn them. Properties: Chamfered (corners cut off), Randomness (sizes vary by up to a third, and buildings move
+      within their cells), the numbers of rows and columns, and the spacing (the share of a grid cell left free,
+      %).</p>
     <h4>Suburban</h4>
-    <p>Green plots in two rows, a house on each. Properties: Randomness, the number of houses, the spacing, and the
-      house offset (how far a house is set back in its plot).</p>
+    <p>Green ground split along a central line running the block's length, and cut straight across from the edge to
+      that line into plots of about one area, outlined in thin lines, with a house on each, facing the street.
+      Houses keep clear of their plot's sides and back, so they never touch. Properties: Randomness (plots' areas
+      and houses' sizes and places vary), the number of houses, the spacing (how much smaller than its plot a house
+      is, %), and the house offset (how far a house is set back in its plot, %).</p>
 
     <h2 id="areas">Areas</h2>
     <figure>
