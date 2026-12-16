@@ -11,7 +11,10 @@ import {
   shapeFits, shapeOutline, sharedAreas, signedArea, splitLine, squareCorner, stationEnds, symmetricShape,
   turnRadius, withShapeCache, loopRadius, MIN_LOOP_RADIUS, isWet, junctionMiddle,
 } from "./geometry";
-import { blockBuildings, blockFrame, blockMoveAllowed, suburbanPlots } from "./blocks";
+import {
+  blockAnglesFit, blockBuildings, blockFrame, blockMoveAllowed, blockShortfall, MAX_BLOCK_ANGLE, MIN_BLOCK_ANGLE,
+  suburbanPlots,
+} from "./blocks";
 import {
   controlPoints, fitGrid, fitStation, freeLabelPos, labelPosAt, labelsApart, mapPoints,
   MIN_STREET_LENGTH, movableRefs, pageMap, partFrame, shiftObject, stationPoint, stationRailways, tooShort,
@@ -32,13 +35,13 @@ import {
   type Park, type Road, type Sea, type ShoreEnd,
   setMeeting, type ShapeKind, type Square, type SquareType, type Station, type Street,
   type IconlessKind, isIconless, upperIn, type LabelMode, defaultUpper, findMeeting, type Way,
-  MIN_BUILDING_METERS, MIN_STREET_METERS, minBuildingWidth, minStreetWidth,
+  MAX_BLOCK_DEPTH_METERS, MIN_BUILDING_METERS, MIN_STREET_METERS, minBuildingWidth, minStreetWidth,
   mayBeBoulevard, mustBePedestrian, type InterchangeType,
 } from "./model";
 import {
   interchangeKey, type JunctionInterchange, junctionInterchange, type MapLayout, mapLayout, pointsAttr, renderMap, svgEl,
 } from "./render";
-import { type MapStyle } from "./style";
+import { type MapStyle, toPixels } from "./style";
 
 /**
  * street: a straight street; polyline: a street of straight segments; curve:
@@ -203,11 +206,11 @@ const PLACE_STEP = 5;
 
 /**
  * The polygons of a building or square (its outline), of a castle with its
- * towers, or of a block's buildings (convex pieces of them; those narrower
- * than `least`, map px, left out: see blockBuildings).
+ * towers, or of a block's buildings (convex pieces of them, as the map's
+ * style lays them out: see blockBuildings).
  */
-function shapedParts(o: ShapedLike, least: number): Point[][] {
-  if ("pattern" in o) return blockBuildings(o, least).flatMap((b) => b.pieces);
+function shapedParts(o: ShapedLike, st: MapStyle): Point[][] {
+  if ("pattern" in o) return blockBuildings(o, st).flatMap((b) => b.pieces);
   return "towers" in o ? castleParts(o) : [shapeOutline(o.shape, o.points)];
 }
 
@@ -351,6 +354,8 @@ export class Editor {
   gridWater = false;
   /** Pattern of city block the block tool draws. */
   blockPattern: BlockPattern = "perimeter";
+  /** The block tool draws a rectangle by 2 corners, or else a polygon by its vertices. */
+  blockRectangle = false;
   private currentSelection: Selection = null;
   /**
    * The box last dragged over empty canvas (map px, within the canvas), shown
@@ -1033,10 +1038,12 @@ export class Editor {
 
   /**
    * The tool draws a box shape by 2 corners: a ring street or waterway, a
-   * railway station, or a building, castle, square, basin or island.
+   * railway station, a rectangular city block, or a building, castle,
+   * square, basin or island.
    */
   private get drawsBox(): boolean {
-    return this.shapeTool === "ring" || this.currentTool === "station" || this.currentTool === "block"
+    return this.shapeTool === "ring" || this.currentTool === "station"
+      || (this.currentTool === "block" && this.blockRectangle)
       || (this.drawsShape && isBoxShape(this.shapeKind));
   }
 
@@ -1177,9 +1184,10 @@ export class Editor {
       return;
     }
     const points = this.controlPoints(sel);
-    // A fringe has no centre: it moves with its shoreline. A grid or block has an anchor before it.
+    // A fringe has no centre: it moves with its shoreline. A grid or sparse block has an anchor before it.
     const center = sel.kind === "fringe" ? -1 : points.length - 1;
-    const anchor = sel.kind === "grid" || (sel.kind === "block" && points.length === 6) ? points.length - 2 : -1;
+    const anchor = sel.kind === "grid" || (sel.kind === "block" && this.map.get("block", sel.id)!.pattern === "sparse")
+      ? points.length - 2 : -1;
     points.forEach(([x, y], i) => this.marks!.append(svgEl(document, "circle", {
       class: i === center ? "handle center" : i === anchor ? "handle anchor" : "handle",
       "data-handle": String(i), cx: x, cy: y, r: HANDLE_RADIUS / this.zoom,
@@ -1589,7 +1597,7 @@ export class Editor {
    */
   private clashTest(except: ObjectRef[] = []): (items: ShapedItem[]) => Shaped | null {
     const measure = ({ kind, obj }: ShapedItem) => {
-      const parts = shapedParts(obj, minBuildingWidth(this.map.style));
+      const parts = shapedParts(obj, this.map.style);
       return { kind, box: boundingBox(parts.flat()), pieces: parts.flatMap(convexPieces) };
     };
     const others = (Object.keys(CLASH_MESSAGES) as Shaped[]).flatMap((kind) => this.map.items(kind)
@@ -1627,7 +1635,7 @@ export class Editor {
     return want;
   }
 
-  /** Handle a click of the park, district or grid tool: add a vertex, or close the polygon. */
+  /** Handle a click of the park, district, grid or polygon city block tool: add a vertex, or close the polygon. */
   polygonClick(x: number, y: number): void {
     const pts = this.pending;
     if (pts.length >= 3 && Math.hypot(x - pts[0][0], y - pts[0][1]) < CLOSE_DISTANCE) {
@@ -1641,12 +1649,13 @@ export class Editor {
   /**
    * The tool draws a polygon by its vertices, so it may take a block's
    * outline instead (see blockClick): a park, district, street or waterway
-   * grid, a polygon or curved polygon building, castle, square, basin or
-   * island, or the area or population measured.
+   * grid, a polygon city block, a polygon or curved polygon building,
+   * castle, square, basin or island, or the area or population measured.
    */
   private get selectsBlocks(): boolean {
     const tool = this.currentTool;
     return tool === "park" || tool === "district" || tool === "grid" || tool === "area" || tool === "population"
+      || (tool === "block" && !this.blockRectangle)
       || (this.drawsShape && (this.shapeKind === "polygon" || this.shapeKind === "curved"));
   }
 
@@ -1923,14 +1932,14 @@ export class Editor {
 
   /**
    * Ctrl+drag of a vertex or control point of a free-form polygon (a park, a
-   * district, or a polygon or curved polygon building, castle, square, basin
-   * or island): a drag step that resizes it around its centre, keeping its
-   * shape. The dragged point follows the mouse along the line from the
-   * centre, and comes no nearer the centre than MIN_STREET_LENGTH. Not
-   * snapped to the coordinate grid. Null for other points and objects.
+   * district, a city block, or a polygon or curved polygon building, castle,
+   * square, basin or island): a drag step that resizes it around its centre,
+   * keeping its shape. The dragged point follows the mouse along the line
+   * from the centre, and comes no nearer the centre than MIN_STREET_LENGTH.
+   * Not snapped to the coordinate grid. Null for other points and objects.
    */
   private moveScaled(ref: ObjectRef, index: number): Drag["move"] | null {
-    if (ref.kind !== "park" && ref.kind !== "district" && ref.kind !== "building"
+    if (ref.kind !== "park" && ref.kind !== "district" && ref.kind !== "building" && ref.kind !== "block"
       && ref.kind !== "castle" && ref.kind !== "square" && ref.kind !== "basin" && ref.kind !== "island") {
       return null;
     }
@@ -1955,15 +1964,15 @@ export class Editor {
 
   /**
    * The points of a shape drawn by its box, its 4 corners first: a ring, a
-   * railway station, a city block, a box-shaped building, castle, square,
-   * basin or island. Null for others.
+   * railway station, a box-shaped building, castle, square, basin or
+   * island. Null for others.
    */
   private boxOf(ref: ObjectRef): Point[] | null {
     if (ref.kind === "street") {
       const s = this.map.get("street", ref.id)!;
       return s.ring ? s.points : null;
     }
-    if (ref.kind === "station" || ref.kind === "block") return this.map.get(ref.kind, ref.id)!.points;
+    if (ref.kind === "station") return this.map.get(ref.kind, ref.id)!.points;
     if (ref.kind === "building" || ref.kind === "castle" || ref.kind === "square"
       || ref.kind === "basin" || ref.kind === "island") {
       const shaped = this.map.get(ref.kind, ref.id)!;
@@ -2016,12 +2025,16 @@ export class Editor {
   /**
    * Enter or double-click: make a curved or polyline street or waterway, or
    * a railway, of the control points placed (at least 2), or a park,
-   * district, street or waterway grid, or polygon or curved polygon
-   * building, square or basin of the vertices (at least 3).
+   * district, street or waterway grid, city block, or polygon or curved
+   * polygon building, square or basin of the vertices (at least 3).
    */
   finishDrawing(): void {
     const tool = this.currentTool;
     const pts = this.pending;
+    if (tool === "block" && !this.blockRectangle) {
+      if (pts.length >= 3) this.addBlock(pts);
+      return;
+    }
     if (this.drawsOpenLine) {
       if (pts.length < 2) return;
       if (this.waterWrong(pts)) return;
@@ -2488,8 +2501,8 @@ export class Editor {
       const l = this.map.get("landmark", ref.id)!;
       l.x += dx;
       l.y += dy;
-    } else if (ref.kind === "block" && index === 4 && !whole) {
-      // The anchor: a sparse block's buildings shift by it, in its own directions; others' stay.
+    } else if (ref.kind === "block" && !whole && index === this.map.get("block", ref.id)!.points.length) {
+      // The anchor: a sparse block's buildings shift by it, in its own directions.
       const b = this.map.get("block", ref.id)!;
       if (b.pattern !== "sparse") return false;
       const { u, v, w, h } = blockFrame(b);
@@ -2498,10 +2511,6 @@ export class Editor {
       if (!blockMoveAllowed(b, { ...b, shift })) return false; // they stop at the block's edge
       if (this.clashes([ref], [{ kind: "block", obj: { ...b, shift } }])) return false;
       b.shift = shift;
-    } else if (ref.kind === "block" && !whole) {
-      const b = this.map.get("block", ref.id)!;
-      const corners = resizeBox(b.points, index, [dx, dy], MIN_STREET_LENGTH);
-      return corners !== null && this.setAreaPoints(ref, corners);
     } else {
       const area = this.map.get(ref.kind, ref.id)!;
       const corner = "shape" in area && isBoxShape(area.shape) && index < 4;
@@ -2553,6 +2562,7 @@ export class Editor {
     if (ref.kind === "basin" || ref.kind === "island") {
       return shapeFits(this.map.get(ref.kind, ref.id)!.shape, points);
     }
+    if (ref.kind === "block" && !blockAnglesFit(points, this.map.style)) return false;
     if (!isShaped(ref.kind)) return true;
     const { kind, obj } = this.shapedRef({ kind: ref.kind, id: ref.id });
     if ("shape" in obj && !shapeFits(obj.shape, points)) return false;
@@ -2678,13 +2688,11 @@ export class Editor {
       }
       g.angle += (angle * 180) / Math.PI;
       fitGrid(this.map, g);
-    } else if (ref.kind === "block" && index === 4) {
-      // The anchor turns the buildings: along the outline, or each round its centre.
+    } else if (ref.kind === "block" && index === this.map.get("block", ref.id)!.points.length) {
+      // A sparse block's anchor turns each building round its centre.
       const b = this.map.get("block", ref.id)!;
-      const values: Partial<Block> = b.pattern === "sparse" ? { angle: b.angle + (angle * 180) / Math.PI }
-        : { shift: [b.shift[0] + angle / (2 * Math.PI), b.shift[1]] };
-      // Directions where the buildings would not keep off the courtyard's corners, or would go out
-      // of the block, are skipped.
+      const values: Partial<Block> = { angle: b.angle + (angle * 180) / Math.PI };
+      // Directions where the buildings would go out of the block are skipped.
       if (!blockMoveAllowed(b, { ...b, ...values })) return false;
       if (this.clashes([ref], [{ kind: "block", obj: { ...b, ...values } }])) return false;
       Object.assign(b, values);
@@ -3062,31 +3070,37 @@ export class Editor {
 
   // ---------- city blocks ----------
 
-  /** How many of the block's buildings are left out, narrower than a building may be (see blockBuildings). */
-  private narrowLeftOut(b: Block): number {
-    return blockBuildings(b, 0).length - blockBuildings(b, minBuildingWidth(this.map.style)).length;
-  }
-
-  /** Tell how many of the block's buildings are left out as too narrow, if more than `before`. */
+  /** Tell how many buildings the block has fewer than asked as none may be too narrow (see blockShortfall), if more than `before`. */
   private tellNarrow(b: Block, before = 0): void {
-    const n = this.narrowLeftOut(b);
+    const n = blockShortfall(b, this.map.style);
     if (n <= before) return;
-    this.tell(`${n === 1 ? "A building" : `${n} buildings`} of the block narrower than ${MIN_BUILDING_METERS} m `
-      + `${n === 1 ? "is" : "are"} left out.`);
+    this.tell(b.pattern === "sparse"
+      ? `${n === 1 ? "A building" : `${n} buildings`} of the block narrower than ${MIN_BUILDING_METERS} m `
+        + `${n === 1 ? "is" : "are"} left out.`
+      : `${n === 1 ? "One building" : `${n} buildings`} fewer than asked fit in the block: `
+        + `none is narrower than ${MIN_BUILDING_METERS} m.`);
   }
 
   /**
-   * Add a city block of the box corners, of the current pattern; refused if its buildings would overlap others.
-   * Told if buildings are left out as too narrow (see blockBuildings).
+   * Add a city block of the polygon (or a rectangle's corners), of the
+   * current pattern, as deep as a perimeter block may be (see
+   * MAX_BLOCK_DEPTH_METERS); refused, with a message, if a corner is too
+   * sharp or too wide (see blockAnglesFit) or its buildings would overlap
+   * others. Told if fewer buildings fit than asked (see blockShortfall).
    */
-  private addBlock(corners: Point[]): void {
-    const block = { ...new CityMap().addBlock(this.blockPattern, corners), id: 0 };
+  private addBlock(points: Point[]): void {
+    if (!blockAnglesFit(points, this.map.style)) {
+      this.tell(`A city block's corners are from ${MIN_BLOCK_ANGLE}° to ${MAX_BLOCK_ANGLE}° inside.`);
+      return;
+    }
+    const depth = toPixels(MAX_BLOCK_DEPTH_METERS, this.map.style);
+    const block = { ...new CityMap().addBlock(this.blockPattern, points, depth), id: 0 };
     if (this.clashTest()([{ kind: "block", obj: block }])) {
       this.tell(CLASH_MESSAGES.block);
       return;
     }
     this.saveUndo();
-    const added = this.map.addBlock(this.blockPattern, corners);
+    const added = this.map.addBlock(this.blockPattern, points, depth);
     added.seed = block.seed;
     this.pending = [];
     this.changed();
@@ -3095,10 +3109,10 @@ export class Editor {
 
   /**
    * Change the block's values; refused, with a message, if its buildings would then overlap others.
-   * Told if more of them are then left out as too narrow (see blockBuildings).
+   * Told if fewer of them then fit than asked (see blockShortfall).
    */
   setBlock(b: Block, values: Partial<Block>): void {
-    const before = this.narrowLeftOut(b);
+    const before = blockShortfall(b, this.map.style);
     if (this.setShaped("block", b, values)) this.tellNarrow(b, before);
   }
 
@@ -3109,12 +3123,12 @@ export class Editor {
    */
   separateBlock(b: Block): void {
     this.saveUndo();
-    const ground = (b.pattern === "suburban" ? suburbanPlots(b) : []).map((plot): ObjectRef => {
+    const ground = (b.pattern === "suburban" ? suburbanPlots(b, this.map.style) : []).map((plot): ObjectRef => {
       const park = this.map.addPark(plot);
       park.name = "";
       return { kind: "park", id: park.id };
     });
-    const refs = blockBuildings(b, minBuildingWidth(this.map.style)).map((bb): ObjectRef => {
+    const refs = blockBuildings(b, this.map.style).map((bb): ObjectRef => {
       const points = bb.hole ? [...bb.outline, bb.outline[0], bb.hole[0], ...bb.hole.slice(1).reverse(), bb.hole[0]]
         : bb.outline;
       const building = this.map.addBuilding("polygon", points);

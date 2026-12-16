@@ -1,56 +1,99 @@
 /** City blocks: their outlines, and the buildings laid out in them (see Block). No DOM. */
 
 import {
-  convexIntersection, cross, dist, minWidth, type Point, polygonCenter, rotatePoint, seededRandom, signedArea,
+  boundingBox, convexHull, cross, dist, minWidth, type Point, pointInPolygon, rotatePoint, seededRandom,
+  signedArea,
 } from "./geometry";
-import { type Block } from "./model";
+import { type Block, MAX_BLOCK_DEPTH_METERS, MIN_LANE_METERS, minBuildingWidth } from "./model";
+import { type MapStyle, toPixels } from "./style";
 
 /**
- * A city block's frame: its top left corner, the unit directions of its top
- * and left sides, and its width and height.
- */
-export function blockFrame(b: Pick<Block, "points">): { origin: Point; u: Point; v: Point; w: number; h: number } {
-  const [tl, tr, , bl] = b.points;
-  const w = dist(tl, tr);
-  const h = dist(tl, bl);
-  return {
-    origin: tl, w, h,
-    u: [(tr[0] - tl[0]) / (w || 1), (tr[1] - tl[1]) / (w || 1)],
-    v: [(bl[0] - tl[0]) / (h || 1), (bl[1] - tl[1]) / (h || 1)],
-  };
-}
-
-/** The block's point at (x, y) in its own frame: x right along its top side, y down along its left. */
-function blockPoint(b: Pick<Block, "points">): (p: Point) => Point {
-  const { origin: [ox, oy], u, v } = blockFrame(b);
-  return ([x, y]) => [ox + x * u[0] + y * v[0], oy + x * u[1] + y * v[1]];
-}
-
-/**
- * How much of a chamfered block's smaller side each cut takes, at either
- * end: as in Barcelona's Eixample (about 14 of 113 m).
+ * How much of the shorter side at a chamfered block's corner each cut
+ * takes: as in Barcelona's Eixample (about 14 of 113 m).
  */
 export const BLOCK_CHAMFER = 1 / 8;
 
-/**
- * A block's outline in its own frame, clockwise on screen from the top
- * side's left end: the w × h rectangle, or the octagon cut from it if
- * chamfered (see BLOCK_CHAMFER). Also the indexes of its main sides (not
- * the cuts).
- */
-function blockShape(w: number, h: number, chamfered: boolean): { outline: Point[]; mains: number[] } {
-  if (!chamfered) return { outline: [[0, 0], [w, 0], [w, h], [0, h]], mains: [0, 1, 2, 3] };
-  const c = Math.min(w, h) * BLOCK_CHAMFER;
-  return {
-    outline: [[c, 0], [w - c, 0], [w, c], [w, h - c], [w - c, h], [c, h], [0, h - c], [0, c]],
-    mains: [0, 2, 4, 6],
-  };
+/** The sharpest corner a city block may have, degrees inside it. */
+export const MIN_BLOCK_ANGLE = 45;
+/** The widest inner (concave) corner a city block may have, degrees inside it. */
+export const MAX_BLOCK_ANGLE = 225;
+
+/** Phases tried for perimeter and open blocks' cuts (see packedCuts). */
+const PHASES = 36;
+
+const sub = (a: Point, b: Point): Point => [a[0] - b[0], a[1] - b[1]];
+const dot = (a: Point, b: Point): number => a[0] * b[0] + a[1] * b[1];
+
+/** The polygon running clockwise on screen (see geometry.signedArea). */
+function clockwise(points: Point[]): Point[] {
+  return signedArea(points) < 0 ? points.slice().reverse() : points.slice();
 }
 
-/** A block's outline: the rectangle of its box corners, or the octagon cut from it (see blockShape). */
-export function blockOutline(b: Pick<Block, "points" | "chamfered">): Point[] {
-  const { w, h } = blockFrame(b);
-  return blockShape(w, h, b.chamfered).outline.map(blockPoint(b));
+/** How far a clockwise polygon turns at vertex i, radians: positive at a convex corner. */
+function turnAt(poly: Point[], i: number): number {
+  const n = poly.length;
+  const e1 = sub(poly[i], poly[(i + n - 1) % n]);
+  const e2 = sub(poly[(i + 1) % n], poly[i]);
+  return Math.atan2(cross(e1[0], e1[1], e2[0], e2[1]), dot(e1, e2));
+}
+
+/**
+ * The clockwise polygon with no side shorter than `least` (but a triangle's):
+ * the shortest side's end where the outline turns less is dropped, until
+ * none is; and vertices where it does not turn at all.
+ */
+function mergeShortSides(poly: Point[], least: number): Point[] {
+  let p = poly.filter((q, i) => dist(q, poly[(i + 1) % poly.length]) > 1e-9);
+  p = p.filter((_, i) => Math.abs(turnAt(p, i)) > 1e-6);
+  while (p.length > 3) {
+    let k = -1;
+    let shortest = least;
+    p.forEach((q, i) => {
+      const l = dist(q, p[(i + 1) % p.length]);
+      if (l < shortest) [shortest, k] = [l, i];
+    });
+    if (k < 0) break;
+    const j = (k + 1) % p.length;
+    const drop = Math.abs(turnAt(p, k)) <= Math.abs(turnAt(p, j)) ? k : j;
+    p = p.filter((_, i) => i !== drop);
+  }
+  return p;
+}
+
+/**
+ * A block's outline, clockwise on screen: its polygon, or, if chamfered
+ * (never a suburban one), the polygon with every convex corner cut off,
+ * each cut taking BLOCK_CHAMFER of the shorter side there from both sides.
+ */
+export function blockOutline(b: Pick<Block, "points" | "chamfered" | "pattern">): Point[] {
+  const poly = clockwise(b.points);
+  if (!b.chamfered || b.pattern === "suburban") return poly;
+  const n = poly.length;
+  return poly.flatMap((v, i): Point[] => {
+    if (turnAt(poly, i) <= 1e-9) return [v];
+    const [a, c] = [poly[(i + n - 1) % n], poly[(i + 1) % n]];
+    const cut = BLOCK_CHAMFER * Math.min(dist(a, v), dist(v, c));
+    const toward = (q: Point): Point => {
+      const l = dist(v, q);
+      return [v[0] + ((q[0] - v[0]) * cut) / l, v[1] + ((q[1] - v[1]) * cut) / l];
+    };
+    return [toward(a), toward(c)];
+  });
+}
+
+/**
+ * The polygon may be a city block's: no corner sharper than MIN_BLOCK_ANGLE
+ * inside, no inner (concave) corner wider than MAX_BLOCK_ANGLE, its sides
+ * shorter than a building may be wide merged first (see mergeShortSides),
+ * as its buildings are laid out.
+ */
+export function blockAnglesFit(points: Point[], st: MapStyle): boolean {
+  if (points.length < 3 || Math.abs(signedArea(points)) < 1e-9) return false;
+  const poly = mergeShortSides(clockwise(points), minBuildingWidth(st));
+  return poly.length >= 3 && poly.every((_, i) => {
+    const inside = 180 - (turnAt(poly, i) * 180) / Math.PI;
+    return inside >= MIN_BLOCK_ANGLE - 1e-6 && inside <= MAX_BLOCK_ANGLE + 1e-6;
+  });
 }
 
 /**
@@ -63,175 +106,607 @@ export interface BlockBuilding {
   pieces: Point[][];
 }
 
+// ---------- the straight skeleton ----------
+
 /**
- * The band along a convex polygon (clockwise on screen), from its outline
- * inward: positions along the outline (arc length from its first vertex)
- * and the slices of the band between them, of any depth.
+ * A polygon's straight skeleton: the lines its sides, moving inward all at
+ * one speed, sweep out at their ends. `nodes` are its points, the polygon's
+ * vertices first, in order; `faces[k]` is the area side k sweeps (null if
+ * it could not be followed): its node ids round it from the side's start,
+ * and per stretch from one to the next, whose face lies across it (-1 the
+ * outside, -2 unknown); `arcs` are its lines, each once.
  */
-function perimeterBand(outline: Point[]) {
-  const n = outline.length;
-  const edges = outline.map((a, k) => {
-    const b = outline[(k + 1) % n];
+interface Skeleton {
+  nodes: Point[];
+  faces: ({ ids: number[]; others: number[] } | null)[];
+  arcs: [number, number][];
+}
+
+/** The straight skeleton of a clockwise polygon (see Skeleton), by its moving sides, one event at a time. */
+function straightSkeleton(poly: Point[]): Skeleton {
+  const n = poly.length;
+  const lines = poly.map((a, k) => {
+    const b = poly[(k + 1) % n];
     const len = dist(a, b);
     const e: Point = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
-    return { a, len, e, n: [-e[1], e[0]] as Point };
+    const nn: Point = [-e[1], e[0]];
+    return { e, n: nn, c: dot(a, nn) };
+  });
+  const [x0, y0, x1, y1] = boundingBox(poly);
+  const size = Math.hypot(x1 - x0, y1 - y0) || 1;
+  const near = 1e-7 * size;
+  const nodes: Point[] = poly.slice();
+  const segs: { a: number; b: number; other: number }[][] = poly.map(() => []);
+  const arcKeys = new Set<string>();
+  const arcs: [number, number][] = [];
+  const nodeAt = (p: Point): number => {
+    const i = nodes.findIndex((q) => dist(q, p) < near * 10);
+    if (i >= 0) return i;
+    nodes.push(p);
+    return nodes.length - 1;
+  };
+  const addArc = (a: number, b: number) => {
+    const key = a < b ? `${a},${b}` : `${b},${a}`;
+    if (a === b || arcKeys.has(key)) return;
+    arcKeys.add(key);
+    arcs.push([a, b]);
+  };
+  /** A wavefront vertex: where lines l and r meet, at p at time t, moving by v (null: l and r face each other). */
+  interface Vertex { start: number; l: number; r: number; p: Point; t: number; v: Point | null }
+  const at = (w: Vertex, t: number): Point => (w.v ? [w.p[0] + (t - w.t) * w.v[0], w.p[1] + (t - w.t) * w.v[1]] : w.p);
+  const make = (l: number, r: number, start: number, p: Point, t: number): Vertex => {
+    const [nl, nr] = [lines[l].n, lines[r].n];
+    const det = cross(nl[0], nl[1], nr[0], nr[1]);
+    const v: Point | null = Math.abs(det) < 1e-9 ? (dot(nl, nr) > 0 ? nl : null)
+      : [(nr[1] - nl[1]) / det, (nl[0] - nr[0]) / det];
+    return { start, l, r, p, t, v };
+  };
+  /** The vertex stops at the node: its line is the skeleton's, between its two faces. */
+  const end = (w: Vertex, node: number) => {
+    if (node === w.start) return;
+    addArc(w.start, node);
+    segs[w.l].push({ a: w.start, b: node, other: w.r });
+    if (w.r !== w.l) segs[w.r].push({ a: w.start, b: node, other: w.l });
+  };
+  /** The cycle with the consecutive vertices from index i (count of them) replaced by w. */
+  const replace = (c: Vertex[], i: number, count: number, w: Vertex): Vertex[] => {
+    const rotated = [...c.slice(i), ...c.slice(0, i)];
+    return [w, ...rotated.slice(count)];
+  };
+  /** A wavefront closed to nothing: its vertices stop, its sides lie on the skeleton, face to face. */
+  const collapse = (c: Vertex[], t: number) => {
+    const ids = c.map((w) => nodeAt(at(w, t)));
+    c.forEach((w, i) => end(w, ids[i]));
+    c.forEach((w, i) => {
+      const [a, b] = [ids[i], ids[(i + 1) % c.length]];
+      if (a === b) return;
+      const mid: Point = [(nodes[a][0] + nodes[b][0]) / 2, (nodes[a][1] + nodes[b][1]) / 2];
+      let partner = -2;
+      let nearest = Infinity;
+      c.forEach((u, j) => {
+        if (j === i || dot(lines[u.r].n, lines[w.r].n) > -0.99) return;
+        const [p, q] = [nodes[ids[j]], nodes[ids[(j + 1) % c.length]]];
+        const d = Math.min(dist(mid, p), dist(mid, q), dist(mid, [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]));
+        if (d < nearest) [nearest, partner] = [d, u.r];
+      });
+      segs[w.r].push({ a, b, other: partner });
+      addArc(a, b);
+    });
+  };
+  /** Ends that met merged, spikes of sides face to face closed; empty if the wavefront closed. */
+  const tidy = (cycle: Vertex[], t: number): Vertex[] => {
+    let c = cycle;
+    for (let guard = 0; guard < 1000; guard++) {
+      if (c.length <= 2 || Math.abs(signedArea(c.map((w) => at(w, t)))) < near * size) {
+        collapse(c, t);
+        return [];
+      }
+      const i = c.findIndex((w, k) => dist(at(w, t), at(c[(k + 1) % c.length], t)) < near);
+      if (i >= 0) {
+        const [a, b] = [c[i], c[(i + 1) % c.length]];
+        const p = at(a, t);
+        const node = nodeAt(p);
+        end(a, node);
+        end(b, node);
+        c = replace(c, i, 2, make(a.l, b.r, node, p, t));
+        continue;
+      }
+      const s = c.findIndex((w) => w.v === null);
+      if (s < 0) return c;
+      // A spike: two sides face to face, lying on one another from its tip to the nearer end.
+      const m = c.length;
+      const [prev, tip, next] = [c[(s + m - 1) % m], c[s], c[(s + 1) % m]];
+      const [pp, pt, pn] = [at(prev, t), at(tip, t), at(next, t)];
+      const [dp, dn] = [dist(pt, pp), dist(pt, pn)];
+      const nodeT = nodeAt(pt);
+      end(tip, nodeT);
+      const both = Math.abs(dp - dn) < near;
+      const [far, farNode] = dp <= dn ? [pp, nodeAt(pp)] : [pn, nodeAt(pn)];
+      if (farNode !== nodeT) {
+        segs[tip.l].push({ a: nodeT, b: farNode, other: tip.r });
+        segs[tip.r].push({ a: nodeT, b: farNode, other: tip.l });
+        addArc(nodeT, farNode);
+      }
+      if (both || dp <= dn) end(prev, farNode);
+      if (both || dn < dp) end(next, farNode);
+      const w = make(both || dp <= dn ? prev.l : tip.l, both || dn < dp ? next.r : tip.r, farNode, far, t);
+      c = both ? replace(c, (s + m - 1) % m, 3, w) : dp <= dn ? replace(c, (s + m - 1) % m, 2, w) : replace(c, s, 2, w);
+    }
+    return c;
+  };
+  type Event = { t: number; i: number; j: number };
+  /** The next event after time t: a side shrinking to nothing (j < 0), or a concave vertex reaching side j. */
+  const nextEvent = (c: Vertex[], t: number): Event | null => {
+    const m = c.length;
+    let best: Event | null = null;
+    const consider = (e: Event) => {
+      if (!best || e.t < best.t - 1e-12 * size) best = e;
+    };
+    c.forEach((a, i) => {
+      const b = c[(i + 1) % m];
+      if (!a.v || !b.v) return;
+      const e = lines[a.r].e;
+      const len = dot(sub(at(b, t), at(a, t)), e);
+      const rate = dot(sub(b.v, a.v), e);
+      if (rate < -1e-12) consider({ t: t + Math.max(0, len) / -rate, i, j: -1 });
+    });
+    c.forEach((w, i) => {
+      if (!w.v || cross(lines[w.l].e[0], lines[w.l].e[1], lines[w.r].e[0], lines[w.r].e[1]) > -1e-9) return;
+      const pw = at(w, t);
+      c.forEach((a, j) => {
+        const b = c[(j + 1) % m];
+        if (j === i || (j + 1) % m === i || !a.v || !b.v) return;
+        const L = lines[a.r];
+        const ahead = dot(pw, L.n) - L.c - t;
+        const closing = 1 - dot(w.v!, L.n);
+        if (closing <= 1e-12 || ahead < -near) return;
+        const te = t + Math.max(0, ahead) / closing;
+        const h = at(w, te);
+        const pa = at(a, te);
+        const s = dot(sub(h, pa), L.e);
+        if (s < -near || s > dot(sub(at(b, te), pa), L.e) + near) return;
+        consider({ t: te, i, j });
+      });
+    });
+    return best;
+  };
+  const queue: { cycle: Vertex[]; t: number }[] = [{
+    cycle: poly.map((p, i) => make((i + n - 1) % n, i, i, p, 0)), t: 0,
+  }];
+  for (let guard = 0; queue.length > 0 && guard < 20 * n + 100;) {
+    let { cycle, t } = queue.pop()!;
+    for (; guard < 20 * n + 100; guard++) {
+      cycle = tidy(cycle, t);
+      if (cycle.length === 0) break;
+      const ev = nextEvent(cycle, t);
+      if (!ev) {
+        collapse(cycle, t);
+        break;
+      }
+      t = ev.t;
+      const m = cycle.length;
+      if (ev.j < 0) {
+        const [a, b] = [cycle[ev.i], cycle[(ev.i + 1) % m]];
+        const p = at(a, t);
+        const node = nodeAt(p);
+        end(a, node);
+        end(b, node);
+        cycle = replace(cycle, ev.i, 2, make(a.l, b.r, node, p, t));
+        continue;
+      }
+      // A split: the concave vertex cuts side k in two, and the wavefront in two.
+      const w = cycle[ev.i];
+      const k = cycle[ev.j].r;
+      const h = at(w, t);
+      const node = nodeAt(h);
+      end(w, node);
+      const run = (from: number, to: number) => {
+        const out: Vertex[] = [];
+        for (let x = from % m; x !== to % m; x = (x + 1) % m) out.push(cycle[x]);
+        return out;
+      };
+      queue.push({ cycle: [make(w.l, k, node, h, t), ...run(ev.j + 1, ev.i)], t });
+      queue.push({ cycle: [make(k, w.r, node, h, t), ...run(ev.i + 1, ev.j + 1)], t });
+      break;
+    }
+  }
+  const faces = poly.map((_, k) => {
+    const all = [{ a: k, b: (k + 1) % n, other: -1 }, ...segs[k].filter((s) => s.a !== s.b)];
+    const used = new Set([0]);
+    const ids = [k, (k + 1) % n];
+    const others = [-1];
+    let cur = (k + 1) % n;
+    while (cur !== k) {
+      const i = all.findIndex((s, x) => !used.has(x) && (s.a === cur || s.b === cur));
+      if (i < 0 || ids.length > all.length + 2) return null;
+      used.add(i);
+      const s = all[i];
+      cur = s.a === cur ? s.b : s.a;
+      others.push(s.other);
+      if (cur !== k) ids.push(cur);
+    }
+    return { ids, others };
+  });
+  return { nodes, faces, arcs };
+}
+
+// ---------- the band along the outline ----------
+
+/**
+ * A side's face of the skeleton in the side's own frame: x along the side
+ * from its start, y in from it. `pts` round it from the side's start, as
+ * the skeleton's face; `others` and `ids` as there.
+ */
+interface Face {
+  k: number;
+  o: Point;
+  e: Point;
+  n: Point;
+  len: number;
+  pts: Point[];
+  ids: number[];
+  others: number[];
+}
+
+/** A face's height (see Face) from x on: linear between breaks, and the area up to each break. */
+interface Profile { xs: number[]; hs: number[]; areas: number[] }
+
+/** Clip the polygon to where f ≥ 0 (f linear). */
+function clipBy(poly: Point[], f: (p: Point) => number): Point[] {
+  const out: Point[] = [];
+  poly.forEach((p, i) => {
+    const q = poly[(i + 1) % poly.length];
+    const [fp, fq] = [f(p), f(q)];
+    if (fp >= 0) out.push(p);
+    if ((fp >= 0) !== (fq >= 0)) {
+      const t = fp / (fp - fq);
+      out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
+    }
+  });
+  return out;
+}
+
+/** Consecutive points nearer than tol made one, and spikes (a, b, a) closed, round a closed polygon. */
+function cancelSpikes(points: Point[], tol: number): Point[] {
+  const out: Point[] = [];
+  for (const p of points) {
+    if (out.length > 0 && dist(out[out.length - 1], p) < tol) continue;
+    if (out.length > 1 && dist(out[out.length - 2], p) < tol) {
+      out.pop();
+      continue;
+    }
+    out.push(p);
+  }
+  while (out.length > 2) {
+    if (dist(out[0], out[out.length - 1]) < tol) out.pop();
+    else if (dist(out[out.length - 1], out[1]) < tol) {
+      out.shift();
+      out.pop();
+    } else if (dist(out[out.length - 2], out[0]) < tol) out.pop();
+    else break;
+  }
+  // Points on a straight run left out.
+  return out.filter((p, i) => {
+    const [a, b] = [out[(i + out.length - 1) % out.length], out[(i + 1) % out.length]];
+    return Math.abs(cross(p[0] - a[0], p[1] - a[1], b[0] - p[0], b[1] - p[1])) > tol * Math.max(dist(a, p), dist(p, b));
+  });
+}
+
+/** Length round a closed polygon. */
+function perimeter(poly: Point[]): number {
+  return poly.reduce((s, p, i) => s + dist(p, poly[(i + 1) % poly.length]), 0);
+}
+
+/** A cut across the band: at s along the outline, straight across; or at a vertex, along the skeleton (corner). */
+interface Cut { s: number; corner?: number }
+
+/**
+ * The band along a clockwise polygon, cut out of its straight skeleton's
+ * faces (see Skeleton): each side's buildings come out of its face, cut
+ * straight across it, no deeper than the depth; where the band is deeper
+ * than the polygon is wide, buildings from opposite sides meet back to back
+ * on the skeleton. Null if the skeleton could not be followed.
+ */
+function band(poly: Point[]) {
+  const sk = straightSkeleton(poly);
+  if (sk.faces.some((f) => f === null)) return null;
+  const n = poly.length;
+  const [x0, y0, x1, y1] = boundingBox(poly);
+  const tol = 1e-6 * (Math.hypot(x1 - x0, y1 - y0) || 1);
+  const faces: Face[] = sk.faces.map((f, k) => {
+    const o = poly[k];
+    const b = poly[(k + 1) % n];
+    const len = dist(o, b);
+    const e: Point = [(b[0] - o[0]) / len, (b[1] - o[1]) / len];
+    const nn: Point = [-e[1], e[0]];
+    const pts = f!.ids.map((id): Point => [dot(sub(sk.nodes[id], o), e), dot(sub(sk.nodes[id], o), nn)]);
+    return { k, o, e, n: nn, len, pts, ids: f!.ids, others: f!.others };
   });
   const starts: number[] = [];
   let total = 0;
-  for (const { len } of edges) {
+  for (const f of faces) {
     starts.push(total);
-    total += len;
+    total += f.len;
   }
-  /**
-   * The inner outline at depth d: the polygon of the points at least d in
-   * from every edge. Per edge, its inner edge: the part of that polygon
-   * nearest the edge, d in; or, where the edge is too short to keep one at
-   * that depth, the polygon's vertex nearest it. `corners[k]` starts inner
-   * edge k, `spans[k]` places it along edge k (from its start) and gives its
-   * length.
-   */
-  const inner = (d: number) => {
-    const depthOf = (p: Point, k: number) =>
-      (p[0] - edges[k].a[0]) * edges[k].n[0] + (p[1] - edges[k].a[1]) * edges[k].n[1];
-    // Its vertices: where the edges moved in by d meet, inside all of them.
-    const vertices: Point[] = [];
-    edges.forEach((ei, i) => edges.forEach((ej, j) => {
-      if (j <= i) return;
-      const det = cross(ei.n[0], ei.n[1], ej.n[0], ej.n[1]);
-      if (Math.abs(det) < 1e-12) return;
-      const ci = d + ei.n[0] * ei.a[0] + ei.n[1] * ei.a[1];
-      const cj = d + ej.n[0] * ej.a[0] + ej.n[1] * ej.a[1];
-      const p: Point = [(ci * ej.n[1] - cj * ei.n[1]) / det, (ei.n[0] * cj - ej.n[0] * ci) / det];
-      if (edges.every((_, k) => depthOf(p, k) >= d - 1e-6)) vertices.push(p);
-    }));
-    if (vertices.length === 0) vertices.push(polygonCenter(outline));
-    const spans = edges.map(({ a, e }, k) => {
-      const nearest = Math.min(...vertices.map((p) => depthOf(p, k)));
-      const along = vertices.filter((p) => depthOf(p, k) <= nearest + 1e-6)
-        .map((p) => ({ p, x: (p[0] - a[0]) * e[0] + (p[1] - a[1]) * e[1] }));
-      const first = along.reduce((m, q) => (q.x < m.x ? q : m));
-      const last = along.reduce((m, q) => (q.x > m.x ? q : m));
-      return { corner: first.p, from: first.x, len: last.x - first.x };
+  const toMap = (f: Face, [x, y]: Point): Point => [f.o[0] + x * f.e[0] + y * f.n[0], f.o[1] + x * f.e[1] + y * f.n[1]];
+  /** The face's lowest and highest y at x, and the stretch giving the highest. */
+  const column = (f: Face, x: number): { lo: number; hi: number; top: number } => {
+    let [lo, hi, top] = [Infinity, -Infinity, -1];
+    f.pts.forEach((p, i) => {
+      const q = f.pts[(i + 1) % f.pts.length];
+      const [a, b] = p[0] <= q[0] ? [p, q] : [q, p];
+      if (x < a[0] - 1e-12 || x > b[0] + 1e-12) return;
+      const ys = b[0] - a[0] < 1e-12 ? [a[1], b[1]] : [a[1] + ((b[1] - a[1]) * (x - a[0])) / (b[0] - a[0])];
+      for (const y of ys) {
+        lo = Math.min(lo, y);
+        if (y > hi) [hi, top] = [y, i];
+      }
     });
-    const corners = spans.map((s) => s.corner);
-    const innerStarts: number[] = [];
-    let innerTotal = 0;
-    for (const { len } of spans) {
-      innerStarts.push(innerTotal);
-      innerTotal += len;
-    }
-    return { corners, spans, innerStarts, innerTotal };
+    return { lo: Math.max(0, lo), hi, top };
   };
-  type Inner = ReturnType<typeof inner>;
-  /** The edge position s (any, wrapping round) is on, and how far along it. */
-  const at = (s: number): { k: number; x: number; lap: number } => {
-    const lap = Math.floor(s / total);
-    const r = s - lap * total;
+  /** The face's breaks: its vertices' x, sorted, each once. */
+  const breaks = (f: Face): number[] => {
+    const xs = f.pts.map((p) => p[0]).sort((a, b) => a - b);
+    return xs.filter((x, i) => i === 0 || x > xs[i - 1] + 1e-9);
+  };
+  /** The face's height at depth d (see Profile): between its lowest and highest y, no more than d. */
+  const profile = (f: Face, d: number): Profile => {
+    const xs: number[] = [];
+    const hs: number[] = [];
+    const bx = breaks(f);
+    bx.slice(1).forEach((xb, i) => {
+      const xa = bx[i];
+      const w = xb - xa;
+      // lo and hi are linear inside: from 2 points in, at the ends.
+      const [ca, cb] = [column(f, xa + w / 3), column(f, xa + (2 * w) / 3)];
+      const line = (va: number, vb: number) => (x: number) => va + ((vb - va) * (x - xa - w / 3)) / (w / 3);
+      const [lo, hi] = [line(ca.lo, cb.lo), line(ca.hi, cb.hi)];
+      const h = (x: number) => Math.max(0, Math.min(hi(x), d) - lo(x));
+      const pts = [xa, xb];
+      for (const g of [(x: number) => hi(x) - d, (x: number) => lo(x) - d]) {
+        const [ga, gb] = [g(xa), g(xb)];
+        if (Number.isFinite(ga) && Number.isFinite(gb) && ga * gb < 0) pts.push(xa + (w * ga) / (ga - gb));
+      }
+      pts.sort((a, b) => a - b).forEach((x, j) => {
+        if (j === 0 && xs.length > 0) return;
+        xs.push(x);
+        hs.push(h(x));
+      });
+    });
+    const areas = [0];
+    for (let i = 1; i < xs.length; i++) areas.push(areas[i - 1] + ((hs[i - 1] + hs[i]) * (xs[i] - xs[i - 1])) / 2);
+    return { xs, hs, areas };
+  };
+  /** Area of the profile up to x. */
+  const areaTo = (p: Profile, x: number): number => {
+    if (p.xs.length === 0 || x <= p.xs[0]) return 0;
+    const i = p.xs.findIndex((xi) => xi >= x);
+    if (i < 0) return p.areas[p.areas.length - 1];
+    const [xa, ha] = [p.xs[i - 1], p.hs[i - 1]];
+    const t = (x - xa) / (p.xs[i] - xa || 1);
+    const hx = ha + (p.hs[i] - ha) * t;
+    return p.areas[i - 1] + ((ha + hx) * (x - xa)) / 2;
+  };
+  /** The x up to which the profile's area is a. */
+  const xOfArea = (p: Profile, a: number): number => {
+    const i = p.areas.findIndex((ai) => ai >= a);
+    if (i <= 0) return i === 0 ? p.xs[0] : p.xs[p.xs.length - 1];
+    const [xa, ha, w] = [p.xs[i - 1], p.hs[i - 1], p.xs[i] - p.xs[i - 1]];
+    const want = a - p.areas[i - 1];
+    const k = (p.hs[i] - ha) / (2 * (w || 1));
+    const u = Math.abs(k) < 1e-12 ? want / (ha || 1) : (-ha + Math.sqrt(Math.max(0, ha * ha + 4 * k * want))) / (2 * k);
+    return xa + Math.min(w, Math.max(0, u));
+  };
+  return { sk, faces, starts, total, n, tol, toMap, column, breaks, profile, areaTo, xOfArea };
+}
+type Band = NonNullable<ReturnType<typeof band>>;
+
+/**
+ * The band at depth d: its area along the outline (C, from the first side's
+ * start; a side's overhangs past a concave corner count at that corner),
+ * where it may be cut straight across (zones, as positions along the
+ * outline), and the buildings between cuts.
+ */
+function bandAt(bd: Band, d: number, allowed: (f: Face, top: number, hi: number) => boolean, margin: number) {
+  const { faces, starts, total, n, tol } = bd;
+  const profiles = faces.map((f) => bd.profile(f, d));
+  const full = profiles.map((p) => p.areas[p.areas.length - 1] ?? 0);
+  const bases: number[] = [];
+  let area = 0;
+  for (const a of full) {
+    bases.push(area);
+    area += a;
+  }
+  const faceAt = (s: number): number => {
+    const r = s - Math.floor(s / total) * total;
     let k = n - 1;
-    while (k > 0 && starts[k] > r) k--;
-    return { k, x: r - starts[k], lap };
+    while (k > 0 && starts[k] > r + 1e-12) k--;
+    return k;
   };
-  const outer = (k: number, x: number): Point => {
-    const { a, e } = edges[k];
-    return [a[0] + x * e[0], a[1] + x * e[1]];
+  /** Area from the outline's start to s (any, wrapping round). */
+  const C = (s: number): number => {
+    const lap = Math.floor(s / total);
+    const k = faceAt(s);
+    const x = Math.min(faces[k].len, s - lap * total - starts[k]);
+    return lap * area + bases[k] + bd.areaTo(profiles[k], x);
   };
-  /**
-   * The inner end of the cut across the band at x along edge k: straight
-   * across, but no farther along than the inner edge reaches (near a
-   * corner, the cut runs to the inner corner).
-   */
-  const innerAt = (ring: Inner, k: number, x: number): { p: Point; pos: number } => {
-    const { from, len } = ring.spans[k];
-    const t = Math.min(len, Math.max(0, x - from));
-    const c = ring.corners[k];
-    const { e } = edges[k];
-    return { p: [c[0] + t * e[0], c[1] + t * e[1]], pos: ring.innerStarts[k] + t };
+  /** The position along the outline up to which the area is a (any, wrapping round). */
+  const position = (a: number): number => {
+    const lap = Math.floor(a / (area || 1));
+    const r = a - lap * area;
+    let k = n - 1;
+    while (k > 0 && bases[k] > r + 1e-12) k--;
+    const x = Math.min(faces[k].len, Math.max(0, bd.xOfArea(profiles[k], r - bases[k])));
+    return lap * total + starts[k] + x;
   };
-  /** The slice of the band at depth d from position a to b along the outline (b > a, b - a ≤ its length). */
-  const slice = (a: number, b: number, d: number): BlockBuilding => {
-    const ring = inner(d);
-    const breaks: number[] = [a];
-    for (let lap = Math.floor(a / total); lap <= Math.floor(b / total) + 1; lap++) {
-      for (const s of starts) {
-        const pos = s + lap * total;
-        if (pos > a + 1e-9 && pos < b - 1e-9) breaks.push(pos);
+  // Where cuts may go: per side, stretches where its face's top is allowed, kept `margin` from their ends.
+  const zones: [number, number][] = [];
+  faces.forEach((f, k) => {
+    const xs = [...bd.breaks(f), ...profiles[k].xs].filter((x) => x > 1e-9 && x < f.len - 1e-9);
+    const cuts = [0, ...xs.sort((a, b) => a - b), f.len];
+    const runs: [number, number][] = [];
+    cuts.slice(1).forEach((xb, i) => {
+      const xa = cuts[i];
+      if (xb - xa < 1e-9) return;
+      const c = bd.column(f, (xa + xb) / 2);
+      if (!allowed(f, c.top, c.hi)) return;
+      if (runs.length > 0 && Math.abs(runs[runs.length - 1][1] - xa) < 1e-9) runs[runs.length - 1][1] = xb;
+      else runs.push([xa, xb]);
+    });
+    for (const [a, b] of runs) {
+      const m = Math.min(margin, (b - a) / 4);
+      // Off the side's ends: a position there would be the next side's start.
+      const [za, zb] = [Math.max(a + m, tol), Math.min(b - m, f.len - tol)];
+      if (zb >= za) zones.push([starts[k] + za, starts[k] + zb]);
+    }
+  });
+  /** The point of a zone nearest s (round the outline), or past it in direction dir (1 or -1) only. */
+  const snap = (s: number, dir = 0): number | null => {
+    let best: number | null = null;
+    for (const [a, b] of zones) {
+      for (const lap of [-1, 0, 1]) {
+        const [za, zb] = [a + lap * total, b + lap * total];
+        const p = Math.min(zb, Math.max(za, s));
+        if (dir > 0 && p < s - 1e-9) continue;
+        if (dir < 0 && p > s + 1e-9) continue;
+        if (best === null || Math.abs(p - s) < Math.abs(best - s)) best = p;
       }
     }
-    breaks.push(b);
-    // Pieces: one per edge stretch, from its outer stretch across to the inner edge.
-    const pieces = breaks.slice(1).map((s2, i) => {
-      const s1 = breaks[i];
-      const { k, x: x1 } = at(s1);
-      const x2 = x1 + (s2 - s1);
-      const [i1, i2] = [innerAt(ring, k, x1).p, innerAt(ring, k, x2).p];
-      return [outer(k, x1), outer(k, x2), i2, i1];
-    });
-    if (b - a >= total - 1e-9) {
-      return { outline: outline.slice(), hole: ring.corners.slice(), pieces };
+    return best;
+  };
+  /** The point of a zone nearest t (round the outline) from lo to hi (positions as t's), or null. */
+  const snapWithin = (t: number, lo: number, hi: number): number | null => {
+    let best: number | null = null;
+    for (const [a, b] of zones) {
+      for (let lap = Math.floor((lo - b) / total); lap <= Math.ceil((hi - a) / total); lap++) {
+        const [za, zb] = [Math.max(lo, a + lap * total), Math.min(hi, b + lap * total)];
+        if (zb < za) continue;
+        const p = Math.min(zb, Math.max(za, t));
+        if (best === null || Math.abs(p - t) < Math.abs(best - t)) best = p;
+      }
     }
-    const end = at(b);
-    // At a vertex, b ends the edge before it.
-    const [kb, xb, lapB] = end.x < 1e-9 && b > a ? [(end.k + n - 1) % n, edges[(end.k + n - 1) % n].len,
-      end.k === 0 ? end.lap - 1 : end.lap] : [end.k, end.x, end.lap];
-    const start = at(a);
-    const ia = innerAt(ring, start.k, start.x);
-    const ib = innerAt(ring, kb, xb);
-    const [posA, posB] = [ia.pos + start.lap * ring.innerTotal, ib.pos + lapB * ring.innerTotal];
-    const innerCorners: Point[] = [];
-    for (let lap = start.lap; lap <= lapB + 1; lap++) {
-      ring.innerStarts.forEach((s, k) => {
-        const pos = s + lap * ring.innerTotal;
-        if (pos > posA + 1e-9 && pos < posB - 1e-9) innerCorners.push(ring.corners[k]);
+    return best;
+  };
+  /**
+   * A part of a face (its own frame), but its base on the side: from the
+   * base's end round to its start (both the one point if the base has no
+   * length). Null if it does not reach the side.
+   */
+  const sideOf = (part: Point[]): Point[] | null => {
+    const base = part.map((_, i) => i).filter((i) => Math.abs(part[i][1]) < tol);
+    if (base.length === 0) return null;
+    const end = base.reduce((m, i) => (part[i][0] > part[m][0] ? i : m));
+    const start = base.reduce((m, i) => (part[i][0] < part[m][0] ? i : m));
+    const rotated = [...part.slice(end), ...part.slice(0, end)];
+    return start === end ? [...rotated, part[end]] : rotated.slice(0, rotated.indexOf(part[start]) + 1);
+  };
+  /** Height of the band at a cut straight across at s, no deeper than depth. */
+  const sideAt = (s: number, depth: number): number => {
+    const k = faceAt(s);
+    const x = Math.min(faces[k].len, s - Math.floor(s / total) * total - starts[k]);
+    return Math.min(bd.column(faces[k], x).hi, depth);
+  };
+  /**
+   * The building from cut a to cut b (b past a, at most a lap) at the depth:
+   * its outline, the parts of faces it takes as convex pieces, and its width
+   * along the courtyard or the skeleton (its inner side, but for its ends).
+   */
+  const building = (a: Cut, b: Cut, depth: number): BlockBuilding & { inner: number } => {
+    const start = a.corner ?? faceAt(a.s);
+    const xa = a.corner !== undefined ? -Infinity : a.s - Math.floor(a.s / total) * total - starts[start];
+    const stop = b.corner !== undefined ? (b.corner + n - 1) % n : faceAt(b.s);
+    const xb = b.corner !== undefined ? Infinity : b.s - Math.floor(b.s / total) * total - starts[stop];
+    const seq: number[] = [start];
+    const oneFace = start === stop && xb > xa;
+    if (!oneFace) for (let k = (start + 1) % n; seq.length <= n; k = (k + 1) % n) {
+      seq.push(k);
+      if (k === stop) break;
+    }
+    const chains: Point[][] = [];
+    const pieces: Point[][] = [];
+    const outer: Point[] = [];
+    seq.forEach((k, i) => {
+      const f = faces[k];
+      let part = f.pts;
+      const [lo, hi] = [i === 0 ? xa : -Infinity, i === seq.length - 1 ? xb : Infinity];
+      if (Number.isFinite(lo)) part = clipBy(part, (p) => p[0] - lo);
+      if (Number.isFinite(hi)) part = clipBy(part, (p) => hi - p[0]);
+      if (Number.isFinite(depth)) part = clipBy(part, (p) => depth - p[1]);
+      if (part.length < 3) return;
+      const baseX = [Math.max(0, lo), Math.min(f.len, hi)];
+      if (i === 0) outer.push(bd.toMap(f, [baseX[0], 0]));
+      outer.push(bd.toMap(f, [baseX[1], 0]));
+      const chain = sideOf(part);
+      if (chain) chains.unshift(chain.map((p) => bd.toMap(f, p)));
+      // Convex pieces: strips between its vertices' x.
+      const xs = part.map((p) => p[0]).sort((u, v) => u - v).filter((x, y, all) => y === 0 || x > all[y - 1] + tol);
+      xs.slice(1).forEach((x2, y) => {
+        const x1 = xs[y];
+        const strip = clipBy(clipBy(part, (p) => p[0] - x1), (p) => x2 - p[0]);
+        if (strip.length >= 3 && Math.abs(signedArea(strip)) > tol * tol) pieces.push(strip.map((p) => bd.toMap(f, p)));
       });
+    });
+    const outline = cancelSpikes([...outer, ...chains.flat()], tol * 10);
+    const outerLength = outer.reduce((s, p, i) => (i === 0 ? s : s + dist(outer[i - 1], p)), 0);
+    const ends = (a.corner === undefined ? sideAt(a.s, depth) : 0) + (b.corner === undefined ? sideAt(b.s, depth) : 0);
+    return { outline, pieces, inner: perimeter(outline) - outerLength - ends };
+  };
+  /** The ring of the whole band at the depth: the outline, the courtyard's (if any) and all the band's pieces. */
+  const ring = (poly: Point[], depth: number): BlockBuilding => {
+    const pieces: Point[][] = [];
+    const chains: Point[][] = [];
+    faces.forEach((f) => {
+      const part = clipBy(f.pts, (p) => depth - p[1]);
+      if (part.length < 3) return;
+      const chain = sideOf(part);
+      if (chain) chains.unshift(chain.map((p) => bd.toMap(f, p)));
+      const xs = part.map((p) => p[0]).sort((u, v) => u - v).filter((x, y, all) => y === 0 || x > all[y - 1] + tol);
+      xs.slice(1).forEach((x2, y) => {
+        const strip = clipBy(clipBy(part, (p) => p[0] - xs[y]), (p) => x2 - p[0]);
+        if (strip.length >= 3 && Math.abs(signedArea(strip)) > tol * tol) pieces.push(strip.map((p) => bd.toMap(f, p)));
+      });
+    });
+    const hole = cancelSpikes(chains.flat(), tol * 10);
+    const open = hole.length >= 3 && Math.abs(signedArea(hole)) > tol * tol * 100;
+    return { outline: poly.slice(), ...(open ? { hole } : {}), pieces };
+  };
+  return { area, C, position, zones, snap, snapWithin, building, ring };
+}
+type BandAt = ReturnType<typeof bandAt>;
+
+/** Rounds of evening out cuts (see evenOut). */
+const EVENING_ROUNDS = 30;
+
+/**
+ * Cuts moved, one at a time, to where they share the area of the two
+ * buildings on either side by their weights, within where cuts may go and
+ * keeping each building at least `least` long along the outline: a building
+ * that must take more (round a corner) has its neighbours share the rest.
+ * `bounds` are positions along the outline, increasing: with `closed`, all
+ * of them cuts round the outline (building i from cut i to the next);
+ * else the first and last stay, and building i lies between bounds i and i + 1.
+ */
+function evenOut(at: BandAt, bounds: number[], weights: number[], closed: boolean, total: number,
+  least: number): number[] {
+  const b = bounds.slice();
+  const n = b.length;
+  const [first, last] = closed ? [0, n - 1] : [1, n - 2];
+  for (let round = 0; round < EVENING_ROUNDS; round++) {
+    let moved = 0;
+    for (let i = first; i <= last; i++) {
+      const prev = i > 0 ? b[i - 1] : b[n - 1] - total;
+      const next = i < n - 1 ? b[i + 1] : b[0] + total;
+      const [wa, wb] = [weights[(i - 1 + weights.length) % weights.length], weights[i % weights.length]];
+      const [ca, cb] = [at.C(prev), at.C(next)];
+      const t = at.position(ca + ((cb - ca) * wa) / (wa + wb));
+      const s = at.snapWithin(t, prev + least, next - least);
+      if (s === null) continue;
+      moved = Math.max(moved, Math.abs(s - b[i]));
+      b[i] = s;
     }
-    const outerPath = [outer(start.k, start.x), ...breaks.slice(1, -1).map((s) => outline[at(s).k]),
-      outer(kb, xb)];
-    return { outline: [...outerPath, ib.p, ...innerCorners.reverse(), ia.p], pieces };
-  };
-  /**
-   * The position along the outline straight out from position `pos` along
-   * the inner outline `ring` (wrapping round), kept `margin` from the inner
-   * corners (at most a quarter of the inner edge), so that a cut there
-   * leaves the buildings on both sides some of the inner edge. A building's
-   * end (`end`) at an inner corner is on the edge before it, its start on
-   * the edge after it.
-   */
-  const outerOf = (ring: Inner, pos: number, margin: number, end = false): number => {
-    const lap = end ? Math.ceil(pos / ring.innerTotal) - 1 : Math.floor(pos / ring.innerTotal);
-    const r = pos - lap * ring.innerTotal;
-    let k = 0;
-    // Within rounding of a corner, as at it.
-    while (k < n - 1 && (end ? r > ring.innerStarts[k] + ring.spans[k].len + 1e-9
-      : r >= ring.innerStarts[k] + ring.spans[k].len - 1e-9)) k++;
-    const { from, len } = ring.spans[k];
-    const m = Math.min(margin, len / 4);
-    return lap * total + starts[k] + from + Math.min(len - m, Math.max(m, r - ring.innerStarts[k]));
-  };
-  /**
-   * The depth, at most `want`, at which the slice from a to b along the
-   * outline is cut straight across at both ends (see slice): its ends
-   * within the inner edge's reach at that depth. `want` for a slice over a
-   * corner, which bends round it anyway.
-   */
-  const straightDepth = (a: number, b: number, want: number): number => {
-    const { k, x } = at(a);
-    const xb = x + (b - a);
-    if (xb > edges[k].len + 1e-9) return want;
-    const straight = (d: number) => {
-      const { from, len } = inner(d).spans[k];
-      return x >= from - 1e-9 && xb <= from + len + 1e-9;
-    };
-    if (straight(want)) return want;
-    // The inner edge only shrinks deeper in: the deepest straight depth, by halving.
-    let [lo, hi] = [0, want];
-    for (let i = 0; i < 40; i++) {
-      const mid = (lo + hi) / 2;
-      if (straight(mid)) lo = mid;
-      else hi = mid;
-    }
-    return lo;
-  };
-  return { edges, starts, total, inner, at, slice, outerOf, straightDepth };
+    if (moved < 1e-6 * total) break;
+  }
+  return b;
 }
 
 /**
@@ -254,287 +729,530 @@ function shares(count: number, lengths: number[], least: number): number[] {
 }
 
 /**
- * The courtyard's outline, which perimeter and open blocks' buildings are
- * placed along: the inner outline at the depth. Null if no courtyard is
- * left (100 deep: it has no area, though it may be a line).
+ * N cuts round the band (see bandAt), straight across, in order from the
+ * first, each building (from a cut to the next) its weight's share of the
+ * area. The cuts are placed by area from a phase, then moved to where cuts
+ * may go (see bandAt's zones); of the phases tried, the one whose areas
+ * come nearest their shares, none of its buildings less than `least` long
+ * along the outline. Null if there is none.
  */
-function courtyard(band: ReturnType<typeof perimeterBand>, depth: number) {
-  const ring = band.inner(depth);
-  return Math.abs(signedArea(ring.corners)) > 1e-6 ? ring : null;
-}
-
-/**
- * Where perimeter blocks' buildings (and open blocks' slots with corners)
- * end, as positions along the courtyard (see courtyard), in order. The
- * count is spread over the main sides by the courtyard's length along them;
- * with 4 or more, each side has one at least, so every corner lies inside
- * one, which bends round it. On each side they stand evenly, the side's
- * ends halfway along one: so a corner building reaches along the
- * courtyard on both sides.
- */
-function perimeterCuts(ring: ReturnType<ReturnType<typeof perimeterBand>["inner"]>, mains: number[],
-  count: number): number[] {
-  const lengths = mains.map((k) => ring.spans[k].len);
-  const counts = shares(count, lengths, 1);
-  return mains.flatMap((k, j) => Array.from({ length: counts[j] },
-    (_, i) => ring.innerStarts[k] + ((i + 0.5) * lengths[j]) / counts[j]));
-}
-
-/** The point is inside the convex polygon (clockwise on screen) or on its outline. */
-function inConvex([x, y]: Point, poly: Point[]): boolean {
-  return poly.every(([ax, ay], i) => {
-    const [bx, by] = poly[(i + 1) % poly.length];
-    return cross(bx - ax, by - ay, x - ax, y - ay) >= -1e-6;
-  });
-}
-
-/**
- * The buildings of a city block (see Block), in map coordinates.
- *
- * Perimeter and open buildings are placed along the courtyard's edge (see
- * courtyard) and cut straight across to the outline, so a building's
- * width is its width along the courtyard; they are shifted along it by
- * `shift[0]` of its length. With no courtyard left (100 deep), they are
- * rectangles in two rows (see rowBuildings).
- *
- * Perimeter: packed round the courtyard, all of one depth, and of one width
- * on each side (see perimeterCuts), but for those bent round corners. No cut comes nearer the courtyard's corners
- * than half the depth: a corner building is always an L reaching along the
- * courtyard on both sides. Randomness moves each cut by up to a sixth of a
- * building's width and changes each depth by up to a third, so the largest
- * is up to twice the smallest.
- *
- * Open: each building in the middle of its slot, with space between them
- * (with no space, as perimeter: see packed);
- * slots as perimeter buildings, or, without corners, spread over the
- * courtyard's sides. Randomness changes widths by up to a third and moves
- * each building within the space around it; a building along one side is
- * kept rectangular, made no deeper than that allows near a corner. Without
- * corners, a building never bends round one: they are evenly spaced, all
- * as wide, so that the courtyard's corners fall in the spaces (see
- * evenSpacing); if no such spacing exists, spread over the courtyard's
- * sides, and not shifted.
- *
- * Sparse: one at each node of the grid of rows and columns, as large as
- * its cell less the spacing, shifted by `shift` cells and turned by
- * `angle`, shrunk to fit its cell; those not wholly inside the outline are
- * left out. Randomness changes sizes by up to a third and moves each within
- * its cell. The anchor moves them all together, stopping at the block's
- * edge (see blockMoveAllowed).
- *
- * Suburban: a house on each plot (see suburbanLayout).
- *
- * Buildings narrower than `least` (map px) are left out, the others staying
- * where they are: a perimeter or open building narrower along its front, or
- * less deep; a building of a row, a sparse building or a house narrower in
- * either direction (see geometry.minWidth).
- */
-export function blockBuildings(b: Block, least: number): BlockBuilding[] {
-  const { w, h } = blockFrame(b);
-  const { outline, mains } = blockShape(w, h, b.chamfered);
-  const toMap = blockPoint(b);
-  const r = b.randomness / 100;
-  // A building along the outline, with its width: the lesser of its front and its depth.
-  const sized = (bb: BlockBuilding, front: number, depth: number) => ({ ...bb, width: Math.min(front, depth) });
-  const local: (BlockBuilding & { width?: number })[] = b.pattern === "sparse" ? sparseBuildings(b)
-    : b.pattern === "suburban" ? suburbanLayout(b).houses : (() => {
-    const band = perimeterBand(outline);
-    const depth = (Math.min(w, h) / 2) * (b.depth / 100);
-    const random = seededRandom(b.seed);
-    const deep = () => Math.min(Math.min(w, h) / 2, depth * (1 + (random() * r) / 3));
-    // Placed along the courtyard, then straight out to the outline (see perimeterBand.outerOf).
-    const ring = courtyard(band, depth);
-    if (!ring) return rowBuildings(b, w, h, outline, random, deep);
-    const margin = depth / 2;
-    const loop = ring.innerTotal;
-    const offset = b.shift[0] * loop;
-    if (packed(b)) {
-      const cuts = perimeterCuts(ring, mains, b.count);
-      const n = cuts.length;
-      const moved = cuts.map((s, i) => {
-        const gap = Math.min(s - (cuts[i - 1] ?? cuts[n - 1] - loop), (cuts[i + 1] ?? cuts[0] + loop) - s);
-        // A cut keeps half the depth from the courtyard's corners: corner buildings stay L-shaped.
-        return band.outerOf(ring, s + (random() * r * gap) / 6 + offset, margin);
-      }).filter((s, i, all) => i === 0 || s > all[i - 1] + 1e-9);
-      const m = moved.length;
-      return moved.map((s, i) => {
-        const [end, d] = [i + 1 < m ? moved[i + 1] : moved[0] + band.total, deep()];
-        return sized(band.slice(s, end, d), end - s, d);
-      });
+function packedCuts(at: BandAt, weights: number[], total: number, least: number): number[] | null {
+  const sum = weights.reduce((s, w) => s + w, 0);
+  const fractions: number[] = [];
+  weights.reduce((s, w) => (fractions.push(s / sum), s + w), 0);
+  let best: { cuts: number[]; score: number } | null = null;
+  for (let ph = 0; ph < PHASES; ph++) {
+    const start = at.position((ph / PHASES) * at.area);
+    const raw = fractions.map((q) => at.snap(at.position(((ph / PHASES + q) % 1) * at.area)));
+    if (raw.some((s) => s === null)) return null;
+    // Round the outline in order from the first: snapping must not change it.
+    const cuts: number[] = [];
+    for (const s of raw as number[]) {
+      let u = s - Math.floor((s - start) / total) * total;
+      if (cuts.length > 0 && u < cuts[cuts.length - 1] - 1e-9) u += total;
+      cuts.push(u);
     }
-    // Open: slots, each building in the middle of its own.
-    const even = b.cornerBuildings ? null : evenSpacing(ring, b);
-    let placed: { from: number; to: number; depth: number }[];
-    if (even) {
-      // Without corners, evenly spaced: each from its place to as far as its space, or the next
-      // corner, allows; randomness changes its width and moves it within that.
-      const corners = ring.innerStarts;
-      placed = Array.from({ length: b.count }, (_, i) => {
-        const s = even.phase + i * even.step;
-        const lap = Math.floor(s / loop) * loop;
-        const next = [...corners, ...corners.map((c) => c + loop)].map((c) => c + lap)
-          .filter((c) => c > s + even.width - 1e-9).reduce((m, c) => Math.min(m, c), Infinity);
-        const room = Math.min(even.step, next - s);
-        const width = Math.min(room, even.width * (1 + (random() * r) / 3));
-        const from = s + ((random() + 1) / 2) * r * (room - width);
-        return { from, to: from + width, depth: deep() };
-      });
-    } else {
-      let slots: [number, number][];
-      if (b.cornerBuildings) {
-        const cuts = perimeterCuts(ring, mains, b.count);
-        slots = cuts.map((s, i) => [s, i + 1 < cuts.length ? cuts[i + 1] : cuts[0] + loop]);
-      } else {
-        // Between the corners, along the courtyard's sides, as evenly spaced cannot be: not shifted.
-        const counts = shares(b.count, mains.map((k) => ring.spans[k].len), 0);
-        slots = mains.flatMap((k, j) => {
-          const [from, len] = [ring.innerStarts[k], ring.spans[k].len];
-          return Array.from({ length: counts[j] },
-            (_, i): [number, number] => [from + (i * len) / counts[j], from + ((i + 1) * len) / counts[j]]);
-        });
-      }
-      const shift = b.cornerBuildings ? offset : 0;
-      placed = slots.map(([lo, hi]) => {
-        const slot = hi - lo;
-        const width = Math.min(slot, ((1 + (random() * r) / 3) * slot) / (1 + b.spacing / 100));
-        const free = slot - width;
-        const mid = (lo + hi) / 2 + (random() * r * free) / 2 + shift;
-        return { from: mid - width / 2, to: mid + width / 2, depth: deep() };
-      });
-    }
-    return placed.map(({ from, to, depth: d }) => {
-      const [a, z] = [band.outerOf(ring, from, 0), band.outerOf(ring, to, 0, true)];
-      const end = z >= a ? z : z + band.total;
-      // Along one side, no deeper than keeps it rectangular.
-      const depth = band.straightDepth(a, end, d);
-      return sized(band.slice(a, end, depth), end - a, depth);
-    });
-  })();
-  return local.filter((bb) => (bb.width ?? minWidth(bb.outline)) >= least - 1e-9).map((bb) => ({
-    outline: bb.outline.map(toMap),
-    ...(bb.hole ? { hole: bb.hole.map(toMap) } : {}),
-    pieces: bb.pieces.map((p) => p.map(toMap)),
-  }));
-}
-
-/**
- * Open buildings without corners, evenly spaced round the courtyard (see
- * courtyard): all as wide, `step` apart (a building and the space after
- * it, as wide as `spacing` % of it), the first starting at `phase` along
- * it, so that every corner of the courtyard lies in a space between two:
- * none bends round one. Such phases (within a step) make up windows, one
- * at most per corner; the block's shift moves the phase from the middle of
- * the widest, taken to the nearest phase of a window if it is in none.
- * `allowed`: the shift's own phase is in a window. Null if there are none:
- * no even spacing keeps every building off the corners.
- */
-function evenSpacing(ring: ReturnType<ReturnType<typeof perimeterBand>["inner"]>, b: Block):
-  { step: number; width: number; phase: number; allowed: boolean } | null {
-  const loop = ring.innerTotal;
-  const step = loop / b.count;
-  const width = step / (1 + b.spacing / 100);
-  const space = step - width;
-  const within = (x: number) => {
-    const m = x - Math.floor(x / step) * step;
-    return m > step - 1e-9 ? 0 : m;
-  };
-  // A corner lies in a space if the phase is from its place (in a step) to `space` past it.
-  const places = ring.innerStarts.map(within);
-  const windows = places.map((a) => [a, space - Math.max(...places.map((p) => within(a - p)))])
-    .filter(([, len]) => len >= -1e-9).map(([a, len]): [number, number] => [a, Math.max(0, len)]);
-  if (windows.length === 0) return null;
-  const widest = windows.reduce((w, v) => (v[1] > w[1] ? v : w));
-  const wanted = within(widest[0] + widest[1] / 2 + b.shift[0] * loop);
-  // Distance round the step from the phase to a window (0 inside it).
-  const away = (t: number, [a, len]: [number, number]) => {
-    const d = within(t - a);
-    return d <= len + 1e-9 ? 0 : Math.min(d - len, step - d);
-  };
-  const nearest = windows.reduce((w, v) => (away(wanted, v) < away(wanted, w) ? v : w));
-  const gap = away(wanted, nearest);
-  const phase = gap === 0 ? wanted
-    : within(wanted - nearest[0]) - nearest[1] < step - within(wanted - nearest[0])
-      ? nearest[0] + nearest[1] : nearest[0];
-  return { step, width, phase, allowed: gap === 0 };
-}
-
-/**
- * The block's anchor may move or turn its buildings from as they are in
- * `before` to as they are in `b`: a sparse block's, unless one inside it
- * would go out of it (they stop at its edge); an open block's without
- * corners, unless they cannot all keep off the courtyard's corners there,
- * nor at all if they cannot anywhere (see evenSpacing).
- */
-export function blockMoveAllowed(before: Block, b: Block): boolean {
-  if (b.pattern === "sparse") {
-    const [was, now] = [sparseNodes(before), sparseNodes(b)];
-    return was.every((n, i) => !n.inside || now[i].inside);
+    if (cuts[cuts.length - 1] > cuts[0] + total + 1e-9) continue;
+    const lengths = cuts.map((s, i) => (i + 1 < cuts.length ? cuts[i + 1] : cuts[0] + total) - s);
+    if (lengths.some((l) => l < least)) continue;
+    const score = cuts.reduce((sc, s, i) => {
+      const a = at.C(s + lengths[i]) - at.C(s);
+      return sc + (a / ((at.area * weights[i]) / sum) - 1) ** 2;
+    }, 0);
+    if (!best || score < best.score - 1e-9) best = { cuts, score };
   }
-  if (b.pattern !== "open" || b.cornerBuildings || packed(b)) return true;
-  const { w, h } = blockFrame(b);
-  const band = perimeterBand(blockShape(w, h, b.chamfered).outline);
-  const ring = courtyard(band, (Math.min(w, h) / 2) * (b.depth / 100));
-  return ring === null || (evenSpacing(ring, b)?.allowed ?? false);
+  return best ? evenOut(at, best.cuts, weights, true, total, least) : null;
 }
 
 /**
- * The block's buildings are packed as a perimeter block's: it is one, or an
- * open block with no space between buildings (its Corners then not heeded).
+ * A perimeter or open block's buildings in map coordinates, in its outline
+ * merged (see mergeShortSides). The band along the outline, no deeper than
+ * the block's depth (perimeter: at most MAX_BLOCK_DEPTH_METERS; open, the
+ * same, unless all lanes are at least MIN_LANE_METERS wide), is cut
+ * straight across into the buildings, all of roughly one area (randomness
+ * makes the largest up to twice the smallest); never cut near a corner:
+ * a corner's building is bent round it, with courtyard on both arms. Where
+ * the band meets itself (no courtyard), buildings meet back to back. One
+ * building is a ring. Open: each building gives up `spacing` % of its area
+ * to lanes, half at either end, its ends cut straight across. Fewer
+ * buildings if any would be narrower along its inner side than a building
+ * may be, down to one.
  */
-function packed(b: Block): boolean {
-  return b.pattern === "perimeter" || b.spacing === 0;
-}
-
-/**
- * A perimeter or open block's buildings with no courtyard (100 deep), in its
- * own frame: two rows of rectangles along its longer sides, back to back
- * along its middle line, the first row taking the odd one (one building:
- * the whole block); each row divided evenly, as a side round a courtyard
- * is, with the same randomness. A chamfered block's cuts clip its end
- * buildings. The shift does not move them: they have nowhere to go round.
- */
-function rowBuildings(b: Block, w: number, h: number, outline: Point[], random: () => number,
-  deep: () => number): BlockBuilding[] {
+function bandBuildings(b: Block, st: MapStyle): BlockBuilding[] {
+  const least = minBuildingWidth(st);
+  const poly = mergeShortSides(blockOutline(b), least);
+  if (poly.length < 3) return [];
+  const bd = band(poly);
+  if (!bd) return [];
+  const cap = toPixels(MAX_BLOCK_DEPTH_METERS, st);
+  const lane = toPixels(MIN_LANE_METERS, st);
   const r = b.randomness / 100;
-  const along = w >= h;
-  const [len, across] = along ? [w, h] : [h, w];
-  const rows = b.count === 1 ? [1] : [Math.ceil(b.count / 2), Math.floor(b.count / 2)];
-  return rows.flatMap((k, row) => {
-    const step = len / k;
-    const cuts = [0, ...Array.from({ length: k - 1 }, (_, i) => (i + 1) * step + (random() * r * step) / 6), len];
-    return cuts.slice(1).map((hi, i) => {
-      let [lo, top] = [cuts[i], hi];
-      if (!packed(b)) {
-        const slot = top - lo;
-        const width = Math.min(slot, ((1 + (random() * r) / 3) * slot) / (1 + b.spacing / 100));
-        const mid = (lo + top) / 2 + (random() * r * (slot - width)) / 2;
-        [lo, top] = [mid - width / 2, mid + width / 2];
+  const open = b.pattern === "open" ? b.spacing / 100 : 0;
+  const lay = (count: number, depth: number): { buildings: BlockBuilding[]; lanes: number[] } | null => {
+    const random = seededRandom(b.seed);
+    // Random values are in [-1, 1): weights from 1 to 2, depths from half the depth to all of it.
+    const weights = Array.from({ length: count }, () => 1.5 + (r / 2) * random());
+    const depths = Array.from({ length: count }, () => depth * (1 - (r * (random() + 1)) / 4));
+    // Courtyard frontage, or back to back across the band, but no corner's wedge.
+    const at = bandAt(bd, depth, (f, top, hi) => {
+      const other = f.others[top];
+      return hi >= depth - bd.tol || (other !== (f.k + 1) % bd.n && other !== (f.k + bd.n - 1) % bd.n);
+    }, depth / 2);
+    if (count === 1) return { buildings: [at.ring(poly, depths[0])], lanes: [] };
+    const cuts = packedCuts(at, weights, bd.total, least);
+    if (!cuts) return null;
+    const buildings: BlockBuilding[] = [];
+    const lanes: number[] = [];
+    let lastEnd: number | null = null;
+    let firstStart: number | null = null;
+    for (let i = 0; i < cuts.length; i++) {
+      let [s, e] = [cuts[i], i + 1 < cuts.length ? cuts[i + 1] : cuts[0] + bd.total];
+      if (s >= bd.total) [s, e] = [s - bd.total, e - bd.total];
+      if (open > 0) {
+        const [ca, ce] = [at.C(s), at.C(e)];
+        const give = ((ce - ca) * open) / 2;
+        // Each end where a cut may go nearest its share, within the building: never past a corner.
+        const within = (t: number) => {
+          const p = at.snap(t)!;
+          const u = p < s - bd.tol ? p + bd.total : p;
+          return Math.min(e, Math.max(s, u));
+        };
+        const [s2, e2] = [within(at.position(ca + give)), within(at.position(ce - give))];
+        if (e2 <= s2 + bd.tol) continue;
+        [s, e] = [s2, e2];
       }
-      const depth = rows.length === 1 ? across : deep();
-      const [v1, v2] = row === 0 ? [0, depth] : [across - depth, across];
-      const rect = ([[lo, v1], [top, v1], [top, v2], [lo, v2]] as Point[])
-        .map(([u, v]): Point => (along ? [u, v] : [v, u]));
-      const shape = b.chamfered ? convexIntersection(rect, outline) : rect;
-      return { outline: shape, pieces: [shape] };
-    }).filter((bb) => bb.outline.length >= 3);
+      const bb = at.building({ s }, { s: e }, depths[i]);
+      if (bb.inner < least - 1e-9 || bb.outline.length < 3) return null;
+      if (lastEnd !== null) lanes.push(s - lastEnd);
+      firstStart ??= s;
+      lastEnd = e;
+      buildings.push({ outline: bb.outline, pieces: bb.pieces });
+    }
+    if (firstStart !== null && lastEnd !== null && buildings.length > 1) lanes.push(firstStart + bd.total - lastEnd);
+    return { buildings, lanes };
+  };
+  for (let count = Math.max(1, b.count); count >= 1; count--) {
+    const capped = lay(count, Math.min(b.depth, cap));
+    if (!capped) continue;
+    // Lanes wide enough light the buildings from the side: they may be deeper.
+    if (open > 0 && b.depth > cap && capped.lanes.length > 0 && capped.lanes.every((l) => l >= lane - 1e-9)) {
+      const deep = lay(count, b.depth);
+      if (deep) return deep.buildings;
+    }
+    return capped.buildings;
+  }
+  return [];
+}
+
+// ---------- suburban blocks ----------
+
+/** Where the ray from o along d meets segment ab: t along the ray (d's lengths), u along ab (0 to 1). */
+function rayHit(o: Point, d: Point, a: Point, b: Point): { t: number; u: number } | null {
+  const e = sub(b, a);
+  const den = cross(d[0], d[1], e[0], e[1]);
+  if (Math.abs(den) < 1e-12) return null;
+  const w = sub(a, o);
+  const u = cross(w[0], w[1], d[0], d[1]) / den;
+  return u >= -1e-9 && u <= 1 + 1e-9 ? { t: cross(w[0], w[1], e[0], e[1]) / den, u } : null;
+}
+
+/** A clockwise polygon's sides: start, unit direction, inward normal, length, and position along the outline. */
+function sidesOf(poly: Point[]) {
+  let s = 0;
+  return poly.map((a, k) => {
+    const b = poly[(k + 1) % poly.length];
+    const len = dist(a, b);
+    const e: Point = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+    const side = { a, e, n: [-e[1], e[0]] as Point, len, start: s };
+    s += len;
+    return side;
   });
 }
 
 /**
- * A sparse block's buildings in its own frame, one per node of its grid
- * (see blockBuildings), whether wholly inside its outline or not.
+ * A suburban block's central line, from the outline to the outline: the
+ * longest path through its straight skeleton's inner points (the skeleton's
+ * lines running to the corners left out), each end carried straight on, along
+ * its last stretch, to the outline. With one inner point only, or a path
+ * shorter than a quarter of the block's length, the line through its middle
+ * along the length of the block's frame (see blockFrame; a square's along
+ * its first side). Its points,
+ * and its ends' positions along the outline (see sidesOf). Null if it cannot
+ * be made.
+ */
+function centralLine(poly: Point[]): { line: Point[]; from: number; to: number } | null {
+  const n = poly.length;
+  const sk = straightSkeleton(poly);
+  const adj = new Map<number, { to: number; len: number }[]>();
+  for (const [a, b] of sk.arcs) {
+    if (a < n || b < n) continue;
+    const len = dist(sk.nodes[a], sk.nodes[b]);
+    adj.set(a, [...(adj.get(a) ?? []), { to: b, len }]);
+    adj.set(b, [...(adj.get(b) ?? []), { to: a, len }]);
+  }
+  const farthest = (from: number) => {
+    const d = new Map([[from, 0]]);
+    const prev = new Map<number, number>();
+    const stack = [from];
+    while (stack.length > 0) {
+      const u = stack.pop()!;
+      for (const { to, len } of adj.get(u) ?? []) {
+        if (d.has(to)) continue;
+        d.set(to, d.get(u)! + len);
+        prev.set(to, u);
+        stack.push(to);
+      }
+    }
+    let best = from;
+    d.forEach((v, k) => {
+      if (v > d.get(best)!) best = k;
+    });
+    return { best, prev };
+  };
+  const sides = sidesOf(poly);
+  let path: Point[];
+  if (adj.size === 0) {
+    if (sk.nodes.length <= n) return null;
+    path = [sk.nodes[n]];
+  } else {
+    const a = farthest(adj.keys().next().value!).best;
+    const { best: z, prev } = farthest(a);
+    path = [sk.nodes[z]];
+    for (let u = z; u !== a;) {
+      u = prev.get(u)!;
+      path.push(sk.nodes[u]);
+    }
+  }
+  /** Where the ray from p along d first meets the outline: the point and its position along it. */
+  const out = (p: Point, d: Point): { q: Point; s: number } | null => {
+    const l = Math.hypot(d[0], d[1]);
+    if (l < 1e-12) return null;
+    const dir: Point = [d[0] / l, d[1] / l];
+    let best: { t: number; s: number } | null = null;
+    for (const sd of sides) {
+      const hit = rayHit(p, dir, sd.a, [sd.a[0] + sd.e[0] * sd.len, sd.a[1] + sd.e[1] * sd.len]);
+      if (hit && hit.t > 1e-9 && (!best || hit.t < best.t)) best = { t: hit.t, s: sd.start + Math.min(1, Math.max(0, hit.u)) * sd.len };
+    }
+    return best && { q: [p[0] + dir[0] * best.t, p[1] + dir[1] * best.t], s: best.s };
+  };
+  let d0: Point;
+  let d1: Point;
+  const frame = blockFrame({ points: poly });
+  if (path.length === 1 || dist(path[0], path[path.length - 1]) < Math.max(frame.w, frame.h) / 4) {
+    // No direction of its own: through its middle, along the block's length.
+    const mid: Point = [path.reduce((s, p) => s + p[0], 0) / path.length, path.reduce((s, p) => s + p[1], 0) / path.length];
+    path = [mid];
+    const along = frame.w >= frame.h ? frame.u : frame.v;
+    [d0, d1] = [[-along[0], -along[1]], along];
+  } else {
+    d0 = sub(path[0], path[1]);
+    d1 = sub(path[path.length - 1], path[path.length - 2]);
+  }
+  const [e0, e1] = [out(path[0], d0), out(path[path.length - 1], d1)];
+  if (!e0 || !e1 || Math.abs(e0.s - e1.s) < 1e-9) return null;
+  return { line: [e0.q, ...path, e1.q], from: e0.s, to: e1.s };
+}
+
+/** A plot's front: side k of the outline (merged), from and to along it. */
+interface Front { k: number; from: number; to: number }
+
+/**
+ * A suburban block's plots in map coordinates: its outline merged (see
+ * mergeShortSides) split by its central line (see centralLine) into two
+ * sides, each cut straight across, from the outline to the central line,
+ * into plots of roughly one area (randomness makes the largest up to twice
+ * the smallest), none less than a building may be wide along the outline.
+ * Cuts are made only where they reach the central line without meeting
+ * the outline or one another; a plot round a corner bends round it. The
+ * count is the total, the sides sharing it by their areas; one plot is the
+ * whole block. Also each plot's front (the side of the outline it has most
+ * of).
+ */
+function suburbanLayout(b: Block, st: MapStyle): { plots: Point[][]; fronts: Front[] } {
+  const least = minBuildingWidth(st);
+  const poly = mergeShortSides(blockOutline(b), least);
+  if (poly.length < 3) return { plots: [], fronts: [] };
+  const sides = sidesOf(poly);
+  const total = sides.reduce((s, sd) => s + sd.len, 0);
+  const frontOf = (s0: number, s1: number): Front => {
+    let front: Front = { k: 0, from: 0, to: 0 };
+    for (let lap = -1; lap <= 1; lap++) {
+      sides.forEach((sd, k) => {
+        const start = sd.start + lap * total;
+        const [from, to] = [Math.max(s0, start) - start, Math.min(s1, start + sd.len) - start];
+        if (to - from > front.to - front.from + 1e-9) front = { k, from, to };
+      });
+    }
+    return front;
+  };
+  const whole = { plots: [poly], fronts: [frontOf(0, total)] };
+  const central = b.count > 1 ? centralLine(poly) : null;
+  if (!central) return whole;
+  const { line } = central;
+  const ts = [0];
+  line.slice(1).forEach((p, i) => ts.push(ts[i] + dist(line[i], p)));
+  const length = ts[ts.length - 1];
+  /** The central line's points strictly between t and u, in order from t. */
+  const lineBetween = (t: number, u: number): Point[] => {
+    const inside = line.filter((_, i) => ts[i] > Math.min(t, u) + 1e-9 && ts[i] < Math.max(t, u) - 1e-9);
+    return t < u ? inside : inside.reverse();
+  };
+  const at = (s: number): { p: Point; k: number } => {
+    const r = s - Math.floor(s / total) * total;
+    let k = sides.length - 1;
+    while (k > 0 && sides[k].start > r + 1e-12) k--;
+    const sd = sides[k];
+    const x = r - sd.start;
+    return { p: [sd.a[0] + sd.e[0] * x, sd.a[1] + sd.e[1] * x], k };
+  };
+  /** The outline's vertices strictly between positions s and u (u past s). */
+  const corners = (s: number, u: number): Point[] => {
+    const out: Point[] = [];
+    for (let lap = Math.floor(s / total); lap <= Math.floor(u / total); lap++) {
+      sides.forEach((sd) => {
+        const v = sd.start + lap * total;
+        if (v > s + 1e-9 && v < u - 1e-9) out.push(sd.a);
+      });
+    }
+    return out;
+  };
+  /** A cut: at s along the outline, from o straight across to q, t along the central line. */
+  interface Cut { s: number; o: Point; q: Point; t: number }
+  const cutAt = (s: number): Cut | null => {
+    const { p, k } = at(s);
+    const dir = sides[k].n;
+    let toLine: { t: number; along: number } | null = null;
+    line.slice(1).forEach((q, i) => {
+      const hit = rayHit(p, dir, line[i], q);
+      if (hit && hit.t > 1e-9 && (!toLine || hit.t < toLine.t)) toLine = { t: hit.t, along: ts[i] + hit.u * (ts[i + 1] - ts[i]) };
+    });
+    if (!toLine) return null;
+    const { t: reach, along } = toLine as { t: number; along: number };
+    const blocked = sides.some((sd, j) => {
+      if (j === k) return false;
+      const hit = rayHit(p, dir, sd.a, [sd.a[0] + sd.e[0] * sd.len, sd.a[1] + sd.e[1] * sd.len]);
+      return hit !== null && hit.t > 1e-6 * total && hit.t < reach - 1e-9;
+    });
+    return blocked ? null : { s, o: p, q: [p[0] + dir[0] * reach, p[1] + dir[1] * reach], t: along };
+  };
+  const crossing = (a: Cut, c: Cut) => {
+    const s1 = cross(a.q[0] - a.o[0], a.q[1] - a.o[1], c.o[0] - a.o[0], c.o[1] - a.o[1]);
+    const s2 = cross(a.q[0] - a.o[0], a.q[1] - a.o[1], c.q[0] - a.o[0], c.q[1] - a.o[1]);
+    const s3 = cross(c.q[0] - c.o[0], c.q[1] - c.o[1], a.o[0] - c.o[0], a.o[1] - c.o[1]);
+    const s4 = cross(c.q[0] - c.o[0], c.q[1] - c.o[1], a.q[0] - c.o[0], a.q[1] - c.o[1]);
+    return s1 * s2 < -1e-9 && s3 * s4 < -1e-9;
+  };
+  /** The plot between two cuts (b past a along the outline). */
+  const plotOf = (a: Cut, c: Cut): Point[] => cancelSpikes([a.o, ...corners(a.s, c.s), c.o, c.q,
+    ...lineBetween(c.t, a.t), a.q], 1e-9 * total);
+  const [f, g] = [central.from, central.to < central.from ? central.to + total : central.to];
+  // The two sides: round the outline from one end of the central line to the other.
+  const halves = [
+    { start: { s: f, o: line[0], q: line[0], t: 0 }, end: { s: g, o: line[line.length - 1], q: line[line.length - 1], t: length } },
+    { start: { s: g, o: line[line.length - 1], q: line[line.length - 1], t: length }, end: { s: f + total, o: line[0], q: line[0], t: 0 } },
+  ];
+  const areas = halves.map((h) => Math.abs(signedArea(plotOf(h.start, h.end))));
+  const counts = shares(b.count, areas, 1);
+  const random = seededRandom(b.seed);
+  const r = b.randomness / 100;
+  const plots: Point[][] = [];
+  const fronts: Front[] = [];
+  halves.forEach((h, side) => {
+    const m = counts[side];
+    const weights = Array.from({ length: m }, () => 1.5 + (r / 2) * random()); // from 1 to 2
+    const sum = weights.reduce((s, w) => s + w, 0);
+    // Where it may be cut, every so often along its outline, and the area up to there.
+    const span = h.end.s - h.start.s;
+    const steps = Math.max(50, Math.min(1500, Math.ceil(span / (least / 10))));
+    const rising = h.end.t > h.start.t;
+    const samples: (Cut & { area: number })[] = [];
+    for (let i = 1; i < steps; i++) {
+      const c = cutAt(h.start.s + (span * i) / steps);
+      if (!c) continue;
+      samples.push({ ...c, area: Math.abs(signedArea(plotOf(h.start, c))) });
+    }
+    // A plot from a side's end is no triangle: it has a corner of the outline or a bend of the central line.
+    const bent = (a: Cut, c: Cut) => corners(a.s, c.s).length > 0 || lineBetween(c.t, a.t).length > 0;
+    const fits = (c: Cut, before: Cut, after: Cut) => c.s >= before.s + least && c.s <= after.s - least
+      && (rising ? c.t >= before.t - 1e-9 && c.t <= after.t + 1e-9 : c.t <= before.t + 1e-9 && c.t >= after.t - 1e-9)
+      && !crossing(c, before) && !crossing(c, after)
+      && (before !== h.start || bent(before, c)) && (after !== h.end || bent(c, after));
+    const areaOf = (c: Cut) => (c === h.start ? 0 : c === h.end ? areas[side] : (c as Cut & { area: number }).area);
+    const nearest = (want: number, before: Cut, after: Cut): Cut | null => samples.reduce<Cut & { area: number } | null>(
+      (best, c) => (fits(c, before, after) && (!best || Math.abs(c.area - want) < Math.abs(best.area - want)) ? c : best), null);
+    // From the start, each by its share of the area; then evened out between their neighbours.
+    const cuts: Cut[] = [h.start];
+    let acc = 0;
+    for (let j = 0; j + 1 < m; j++) {
+      acc += weights[j];
+      const c = nearest((areas[side] * acc) / sum, cuts[cuts.length - 1], h.end);
+      if (c) cuts.push(c);
+    }
+    cuts.push(h.end);
+    for (let round = 0; round < EVENING_ROUNDS; round++) {
+      let moved = false;
+      for (let i = 1; i < cuts.length - 1; i++) {
+        const [wa, wb] = [weights[i - 1], weights[i]];
+        const [ca, cb] = [areaOf(cuts[i - 1]), areaOf(cuts[i + 1])];
+        const c = nearest(ca + ((cb - ca) * wa) / (wa + wb), cuts[i - 1], cuts[i + 1]);
+        if (c && c !== cuts[i]) {
+          cuts[i] = c;
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+    cuts.slice(1).forEach((c, j) => {
+      const plot = plotOf(cuts[j], c);
+      if (plot.length < 3) return;
+      plots.push(plot);
+      fronts.push(frontOf(cuts[j].s, c.s));
+    });
+  });
+  return { plots, fronts };
+}
+
+/** The convex shape's corners are inside the polygon or on its outline, and no side of the polygon crosses its sides. */
+function holds(poly: Point[], shape: Point[]): boolean {
+  const [x0, y0, x1, y1] = boundingBox(poly);
+  const tol = 1e-7 * (Math.hypot(x1 - x0, y1 - y0) || 1);
+  const onOutline = (p: Point) => poly.some((a, i) => {
+    const b = poly[(i + 1) % poly.length];
+    const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+    return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy) < tol;
+  });
+  if (!shape.every((p) => pointInPolygon(p, poly) || onOutline(p))) return false;
+  const crosses = (a: Point, b: Point, c: Point, d: Point) => {
+    const s1 = cross(b[0] - a[0], b[1] - a[1], c[0] - a[0], c[1] - a[1]);
+    const s2 = cross(b[0] - a[0], b[1] - a[1], d[0] - a[0], d[1] - a[1]);
+    const s3 = cross(d[0] - c[0], d[1] - c[1], a[0] - c[0], a[1] - c[1]);
+    const s4 = cross(d[0] - c[0], d[1] - c[1], b[0] - c[0], b[1] - c[1]);
+    return s1 * s2 < -1e-12 && s3 * s4 < -1e-12;
+  };
+  return poly.every((a, i) => {
+    const b = poly[(i + 1) % poly.length];
+    return shape.every((c, j) => !crosses(a, b, c, shape[(j + 1) % shape.length]));
+  });
+}
+
+/**
+ * A suburban block's houses: on each plot (see suburbanLayout), a rectangle
+ * of the proportions of the box of the plot's part along its front (the
+ * side of the outline it has most of), `spacing` % smaller in each
+ * direction, in the middle of its width, `offset` % of the depth the house
+ * leaves free behind its front. It keeps clear of the plot's sides and back
+ * by half the space the spacing leaves (in the box's smaller direction), so
+ * houses never touch: one that does not is moved toward the front, then made
+ * smaller, until it does. Randomness changes a house's size by up to a third
+ * and moves it across and into its plot.
+ */
+function suburbanHouses(b: Block, st: MapStyle): BlockBuilding[] {
+  const poly = mergeShortSides(blockOutline(b), minBuildingWidth(st));
+  const { plots, fronts } = suburbanLayout(b, st);
+  const random = seededRandom(b.seed ^ 0x5bd1e995);
+  const r = b.randomness / 100;
+  const houses: BlockBuilding[] = [];
+  plots.forEach((plot, i) => {
+    const { k, from: x0, to: x1 } = fronts[i];
+    const size = Math.min(1, (1 - b.spacing / 100) * (1 + (random() * r) / 3));
+    const [move, set] = [random(), random()];
+    const o = poly[k];
+    const next = poly[(k + 1) % poly.length];
+    const len = dist(o, next);
+    const e: Point = [(next[0] - o[0]) / len, (next[1] - o[1]) / len];
+    const nn: Point = [-e[1], e[0]];
+    const local = clipBy(clipBy(plot.map((p): Point => [dot(sub(p, o), e), dot(sub(p, o), nn)]),
+      (p) => p[0] - x0), (p) => x1 - p[0]);
+    if (local.length < 3) return;
+    const ys = local.map((p) => p[1]);
+    const [lx, hx, ly, hy] = [x0, x1, Math.min(...ys), Math.max(...ys)];
+    const [width, depth] = [hx - lx, hy - ly];
+    if (size * width * size * depth < 1e-9) return;
+    const clear = ((b.spacing / 100) * Math.min(width, depth)) / 2;
+    const toMap = ([x, y]: Point): Point => [o[0] + x * e[0] + y * nn[0], o[1] + x * e[1] + y * nn[1]];
+    const offset = Math.min(1, Math.max(0, b.offset / 100 + (set * r) / 2));
+    /** The house at the scale, `back` of its offset from the front, grown by `grow` at its sides and back. */
+    const rectAt = (scale: number, back: number, grow: number): Point[] => {
+      const [hw, hd] = [width * size * scale, depth * size * scale];
+      const mid = (lx + hx) / 2 + (move * r * (width - hw)) / 2;
+      const from = ly + offset * back * Math.max(0, depth - hd - clear);
+      return ([[mid - hw / 2 - grow, from], [mid + hw / 2 + grow, from], [mid + hw / 2 + grow, from + hd + grow],
+        [mid - hw / 2 - grow, from + hd + grow]] as Point[]).map(toMap);
+    };
+    const fit = (scale: number): Point[] | null => {
+      for (let step = 8; step >= 0; step--) {
+        if (holds(plot, rectAt(scale, step / 8, clear))) return rectAt(scale, step / 8, 0);
+      }
+      return null;
+    };
+    let house = fit(1);
+    if (!house) {
+      let [lo, hi] = [0, 1];
+      for (let j = 0; j < 20; j++) {
+        const m = (lo + hi) / 2;
+        if (fit(m)) lo = m;
+        else hi = m;
+      }
+      house = lo > 1e-3 ? fit(lo) : null;
+    }
+    if (house) houses.push({ outline: house, pieces: [house] });
+  });
+  return houses;
+}
+
+// ---------- sparse blocks ----------
+
+/**
+ * A sparse block's frame: the smallest rectangle round its polygon (of the
+ * directions of its sides and its hull's, the first side's when as small):
+ * its corner nearest the start of both directions, their unit vectors u
+ * (along) and v (across, u turned clockwise on screen), and its width and
+ * height.
+ */
+export function blockFrame(b: Pick<Block, "points">): { origin: Point; u: Point; v: Point; w: number; h: number } {
+  const pts = b.points;
+  const hull = convexHull(pts);
+  const dirs = [...pts.map((p, i) => sub(pts[(i + 1) % pts.length], p)), ...hull.map((p, i) => sub(hull[(i + 1) % hull.length], p))];
+  let best: { origin: Point; u: Point; v: Point; w: number; h: number } | null = null;
+  for (const d of dirs) {
+    const l = Math.hypot(d[0], d[1]);
+    if (l < 1e-9) continue;
+    const u: Point = [d[0] / l, d[1] / l];
+    const v: Point = [0 - u[1], u[0]]; // never -0
+    const us = pts.map((p) => dot(p, u));
+    const vs = pts.map((p) => dot(p, v));
+    const [mu, mv] = [Math.min(...us), Math.min(...vs)];
+    const [w, h] = [Math.max(...us) - mu, Math.max(...vs) - mv];
+    if (!best || w * h < best.w * best.h * (1 - 1e-9)) {
+      best = { origin: [mu * u[0] + mv * v[0], mu * u[1] + mv * v[1]], u, v, w, h };
+    }
+  }
+  return best ?? { origin: pts[0] ?? [0, 0], u: [1, 0], v: [0, 1], w: 0, h: 0 };
+}
+
+/** The block's point at (x, y) in its frame (see blockFrame). */
+function framePoint(b: Pick<Block, "points">): (p: Point) => Point {
+  const { origin: [ox, oy], u, v } = blockFrame(b);
+  return ([x, y]) => [ox + x * u[0] + y * v[0], oy + x * u[1] + y * v[1]];
+}
+
+/**
+ * A sparse block's buildings in its frame (see blockFrame), one per node of
+ * its grid of rows and columns over the frame, whether wholly inside its
+ * outline or not.
  */
 function sparseNodes(b: Block): { corners: Point[]; inside: boolean }[] {
-  const { w, h } = blockFrame(b);
-  const { outline } = blockShape(w, h, b.chamfered);
+  const { origin, u, v, w, h } = blockFrame(b);
+  const outline = blockOutline(b).map((p): Point => [dot(sub(p, origin), u), dot(sub(p, origin), v)]);
   const [cw, ch] = [w / b.columns, h / b.rows];
   const r = b.randomness / 100;
   const keep = 1 - b.spacing / 100;
   const a = (b.angle * Math.PI) / 180;
   const [cos, sin] = [Math.abs(Math.cos(a)), Math.abs(Math.sin(a))];
   const [sx, sy] = b.shift;
-  return Array.from({ length: b.columns * b.rows }, (_, n) => {
-    const [i, j] = [n % b.columns, Math.floor(n / b.columns)];
+  return Array.from({ length: b.columns * b.rows }, (_, k) => {
+    const [i, j] = [k % b.columns, Math.floor(k / b.columns)];
     // Each building's random values its own, whatever the shift.
     const random = seededRandom((b.seed + Math.imul(i, 73856093) + Math.imul(j, 19349663)) >>> 0);
     let bw = Math.min(cw, cw * keep * (1 + (random() * r) / 3));
@@ -546,86 +1264,67 @@ function sparseNodes(b: Block): { corners: Point[]; inside: boolean }[] {
     const cy = (j + 0.5 + sy) * ch + (random() * r * (ch - eh)) / 2;
     const corners = ([[-1, -1], [1, -1], [1, 1], [-1, 1]] as Point[]).map(([dx, dy]) =>
       rotatePoint([cx + (dx * bw) / 2, cy + (dy * bh) / 2], [cx, cy], a));
-    return { corners, inside: corners.every((p) => inConvex(p, outline)) };
+    return { corners, inside: holds(outline, corners) };
   });
-}
-
-/** A sparse block's buildings in its own frame (see blockBuildings): those wholly inside it. */
-function sparseBuildings(b: Block): BlockBuilding[] {
-  return sparseNodes(b).filter((n) => n.inside).map(({ corners }) => ({ outline: corners, pieces: [corners] }));
 }
 
 /**
- * A suburban block's plots and houses in its own frame. The block is split
- * along its middle, parallel to its longer sides, into two rows of plots
- * back to back, the first row taking the odd one; one plot is the whole
- * block. Each row is divided evenly, randomness moving each cut by up to a
- * sixth of a plot's width. A plot's front is on its row's outer side,
- * the street. Its house is a rectangle of the plot's proportions, `spacing`
- * % smaller in each direction, in the middle of the plot's width, `offset`
- * % of the depth the house leaves free behind its front. Randomness
- * changes a house's size by up to a third and moves it across and into
- * its plot. Houses shrunk to points are left out.
+ * The block's anchor may move or turn its buildings from as they are in
+ * `before` to as they are in `b`: a sparse block's, unless one inside it
+ * would go out of it (they stop at its edge). Others have no anchor.
  */
-function suburbanLayout(b: Block): { plots: Point[][]; houses: BlockBuilding[] } {
+export function blockMoveAllowed(before: Block, b: Block): boolean {
+  if (b.pattern !== "sparse") return false;
+  const [was, now] = [sparseNodes(before), sparseNodes(b)];
+  return was.every((n, i) => !n.inside || now[i].inside);
+}
+
+/** A sparse block's anchor (see Block.shift): the first node of its grid, moved by the shift. */
+export function blockAnchor(b: Block): Point {
   const { w, h } = blockFrame(b);
-  const r = b.randomness / 100;
-  const random = seededRandom(b.seed);
-  const along = w >= h;
-  const [len, across] = along ? [w, h] : [h, w];
-  const rows = b.count === 1 ? [1] : [Math.ceil(b.count / 2), Math.floor(b.count / 2)];
-  const depth = across / rows.length;
-  const plots: Point[][] = [];
-  const houses: BlockBuilding[] = [];
-  // In the block's frame, u along its longer sides and v across them.
-  const rect = (u1: number, u2: number, v1: number, v2: number) =>
-    ([[u1, v1], [u2, v1], [u2, v2], [u1, v2]] as Point[]).map(([u, v]): Point => (along ? [u, v] : [v, u]));
-  rows.forEach((k, row) => {
-    const step = len / k;
-    const cuts = [0, ...Array.from({ length: k - 1 }, (_, i) => (i + 1) * step + (random() * r * step) / 6), len];
-    // The row's front (its street side) and the direction into its plots.
-    const [front, inward] = row === 0 ? [0, 1] : [across, -1];
-    cuts.slice(1).forEach((hi, i) => {
-      const lo = cuts[i];
-      const width = hi - lo;
-      plots.push(rect(lo, hi, front, front + inward * depth));
-      const size = Math.min(1, (1 - b.spacing / 100) * (1 + (random() * r) / 3));
-      const [hw, hd] = [width * size, depth * size];
-      if (hw * hd < 1e-9) return;
-      const mid = (lo + hi) / 2 + (random() * r * (width - hw)) / 2;
-      const set = Math.min(1, Math.max(0, b.offset / 100 + (random() * r) / 2)) * (depth - hd);
-      const [v1, v2] = [front + inward * set, front + inward * (set + hd)];
-      const house = rect(mid - hw / 2, mid + hw / 2, Math.min(v1, v2), Math.max(v1, v2));
-      houses.push({ outline: house, pieces: [house] });
-    });
-  });
-  return { plots, houses };
+  return framePoint(b)([(0.5 + b.shift[0]) * (w / b.columns), (0.5 + b.shift[1]) * (h / b.rows)]);
+}
+
+// ---------- all patterns ----------
+
+/**
+ * The buildings of a city block (see Block), in map coordinates.
+ *
+ * Perimeter and open: see bandBuildings. Sparse: one at each node of the
+ * grid of rows and columns over its frame (see blockFrame), as large as its
+ * cell less the spacing, shifted by `shift` cells and turned by `angle`,
+ * shrunk to fit its cell; those not wholly inside the outline, or narrower
+ * than a building may be, are left out. Randomness changes sizes by up to a
+ * third and moves each within its cell. Suburban: a house on each plot (see
+ * suburbanHouses), none narrower than a building may be.
+ */
+export function blockBuildings(b: Block, st: MapStyle): BlockBuilding[] {
+  const least = minBuildingWidth(st);
+  if (b.pattern === "perimeter" || b.pattern === "open") return bandBuildings(b, st);
+  const toMap = framePoint(b);
+  const local = b.pattern === "sparse"
+    ? sparseNodes(b).filter((n) => n.inside).map(({ corners }) => corners.map(toMap))
+    : suburbanHouses(b, st).map((h) => h.outline);
+  return local.filter((o) => minWidth(o) >= least - 1e-9).map((outline) => ({ outline, pieces: [outline] }));
 }
 
 /** A suburban block's plots (see suburbanLayout), in map coordinates. */
-export function suburbanPlots(b: Block): Point[][] {
-  const toMap = blockPoint(b);
-  return suburbanLayout(b).plots.map((p) => p.map(toMap));
+export function suburbanPlots(b: Block, st: MapStyle): Point[][] {
+  return suburbanLayout(b, st).plots;
 }
 
 /**
- * A city block's anchor (see Block.shift): perimeter and open, halfway
- * through the buildings' depth across the middle of the top side, moved
- * along the outline by the shift; sparse, the first node of its grid, moved
- * by the shift.
+ * How many buildings the block has fewer than asked, none being narrower
+ * than a building may be: perimeter and open, of its number; suburban, of
+ * its number of houses; sparse, those inside it left out as too narrow.
  */
-export function blockAnchor(b: Block): Point {
-  const { w, h } = blockFrame(b);
-  const toMap = blockPoint(b);
+export function blockShortfall(b: Block, st: MapStyle): number {
   if (b.pattern === "sparse") {
-    return toMap([(0.5 + b.shift[0]) * (w / b.columns), (0.5 + b.shift[1]) * (h / b.rows)]);
+    return sparseNodes(b).filter((n) => n.inside).length - blockBuildings(b, st).length;
   }
-  const { outline } = blockShape(w, h, b.chamfered);
-  const band = perimeterBand(outline);
-  const depth = (Math.min(w, h) / 2) * (b.depth / 100);
-  // Placed as the buildings are, along the courtyard (see blockBuildings).
-  const ring = courtyard(band, depth) ?? band.inner(0);
-  const { k, x } = band.at(band.outerOf(ring, ring.spans[0].len / 2 + b.shift[0] * ring.innerTotal, 0));
-  const { a, e, n } = band.edges[k];
-  return toMap([a[0] + x * e[0] + (n[0] * depth) / 2, a[1] + x * e[1] + (n[1] * depth) / 2]);
+  if (b.pattern === "open" && b.spacing > 0) {
+    // Lanes may take whole buildings: counted as laid out with none.
+    return Math.max(0, b.count - bandBuildings({ ...b, spacing: 0 }, st).length);
+  }
+  return Math.max(0, b.count - blockBuildings(b, st).length);
 }

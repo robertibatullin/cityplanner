@@ -29,7 +29,7 @@ function bigMap(): CityMap {
     map.addBuilding("rectangle", [[x + 420, y + 120], [x + 470, y + 120], [x + 470, y + 160], [x + 420, y + 160]]);
     map.addPark([[x + 400, y + 400], [x + 520, y + 410], [x + 500, y + 520]]);
     map.addBlock(i % 2 ? "perimeter" : "sparse", [[x + 550, y + 550], [x + 650, y + 550], [x + 650, y + 630],
-      [x + 550, y + 630]]);
+      [x + 550, y + 630]], 14);
     map.addLandmark("Church", x + 600, y + 300);
   }
   return map;

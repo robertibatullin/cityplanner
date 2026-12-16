@@ -6,7 +6,8 @@ import { type Editor } from "./editor";
 import { type Junction, lawnOutline, type Point, splitLine } from "./geometry";
 import {
   type Block, BOULEVARD_METERS, type Fringe, type Grid, type InterchangeType, isWater, type LabelMode, LANDMARK_KINDS, type LandmarkKind,
-  type Layers, MAX_BLOCK_COUNT, mayBeBoulevard, MIN_STREET_METERS, mustBePedestrian, type ObjectRef,
+  type Layers, MAX_BLOCK_COUNT, MAX_BLOCK_DEPTH_METERS, mayBeBoulevard, MIN_BUILDING_METERS, MIN_STREET_METERS,
+  mustBePedestrian, type ObjectRef,
   PEDESTRIAN_METERS, possibleLayers, type Square, type Street, upperIn, validLayers, wayLevels, wayName,
 } from "./model";
 import { DISTRICT_COLORS, type MapStyle, toMeters, toPixels } from "./style";
@@ -332,38 +333,46 @@ function gridProperties(editor: Editor, g: Grid): Properties {
 
 /**
  * A city block's properties: Chamfered (not suburban), Randomness, then by
- * pattern: perimeter, the number and depth of its buildings; open, these,
- * their spacing and Corners; sparse, its numbers of rows and columns and
- * the spacing; suburban, the number of houses, spacing and House offset.
- * Set all at once (see setBlock).
+ * pattern: perimeter, the number of its buildings and their depth (m, at
+ * most MAX_BLOCK_DEPTH_METERS); open, these (the depth not limited) and the
+ * spacing; sparse, its numbers of rows and columns and the spacing;
+ * suburban, the number of houses, spacing and House offset. Set all at once
+ * (see setBlock).
  */
 function blockProperties(editor: Editor, b: Block): Properties {
-  type Key = "count" | "rows" | "columns" | "depth" | "spacing" | "offset" | "randomness";
+  type Key = "count" | "rows" | "columns" | "spacing" | "offset" | "randomness";
+  const st = editor.map.style;
   const number = (label: string, key: Key, min: number, max: number): [FormField, Key] =>
     [{ label, type: "number", value: b[key], min, max, whole: true }, key];
   const count = number("Number of buildings", "count", 1, MAX_BLOCK_COUNT);
-  const depth = number("Depth", "depth", 0, 100);
   const spacing = number("Spacing", "spacing", 0, 100);
   const numbers = [
     number("Randomness", "randomness", 0, 100),
-    ...(b.pattern === "perimeter" ? [count, depth]
-      : b.pattern === "open" ? [count, depth, spacing]
-        : b.pattern === "suburban" ? [count, spacing, number("House offset", "offset", 0, 100)]
-          : [number("Number of rows", "rows", 1, MAX_BLOCK_COUNT),
-            number("Number of columns", "columns", 1, MAX_BLOCK_COUNT), spacing]),
+    ...(b.pattern === "perimeter" || b.pattern === "open" ? [count]
+      : b.pattern === "suburban" ? [count, spacing, number("House offset", "offset", 0, 100)]
+        : [number("Number of rows", "rows", 1, MAX_BLOCK_COUNT),
+          number("Number of columns", "columns", 1, MAX_BLOCK_COUNT), spacing]),
   ];
-  const toggles: (readonly [string, "chamfered" | "cornerBuildings"])[] = [
-    ...(b.pattern === "suburban" ? [] : [["Chamfered", "chamfered"] as const]),
-    ...(b.pattern === "open" ? [["Corners", "cornerBuildings"] as const] : []),
-  ];
+  const deep = b.pattern === "perimeter" || b.pattern === "open";
+  const depthLabel = "Depth (m)";
+  const depth: FormField = {
+    label: depthLabel, type: "number", value: toMeters(b.depth, st), min: MIN_BUILDING_METERS,
+    ...(b.pattern === "perimeter" ? { max: MAX_BLOCK_DEPTH_METERS } : {}),
+  };
+  const toggles = b.pattern === "suburban" ? [] : ["Chamfered"];
   return {
     fields: [
-      ...toggles.map(([label, key]): FormField => ({ label, type: "checkbox", value: b[key] })),
+      ...toggles.map((label): FormField => ({ label, type: "checkbox", value: b.chamfered })),
       ...numbers.map(([field]) => field),
+      ...(deep ? [depth] : []),
+      ...(b.pattern === "open" ? [spacing[0]] : []),
     ],
     apply: (v) => editor.setBlock(b, Object.fromEntries([
-      ...toggles.map(([label, key]) => [key, v(label) === "true"]),
+      ...toggles.map((label) => ["chamfered", v(label) === "true"]),
       ...numbers.map(([field, key]) => [key, Number(v(field.label))]),
+      // Left as shown, the depth stays exactly as deep, with no rounding from meters.
+      ...(deep ? [["depth", v(depthLabel) === String(depth.value) ? b.depth : toPixels(Number(v(depthLabel)), st)]] : []),
+      ...(b.pattern === "open" ? [["spacing", Number(v(spacing[0].label))]] : []),
     ])),
   };
 }

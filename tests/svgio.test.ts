@@ -87,12 +87,19 @@ describe("SVG file format", () => {
 
   it("round-trips city blocks", () => {
     const m = new CityMap();
-    const b = m.addBlock("sparse", [[0, 0], [200, 0], [200, 100], [0, 100]]);
+    const b = m.addBlock("sparse", [[0, 0], [200, 0], [200, 100], [0, 100]], 14);
     Object.assign(b, { chamfered: true, randomness: 30, shift: [0.25, -1.5], angle: 30, rows: 2, name: "Old town" });
-    m.addBlock("open", [[300, 0], [500, 0], [500, 100], [300, 100]]).cornerBuildings = false;
-    m.addBlock("suburban", [[0, 200], [200, 200], [200, 300], [0, 300]]).offset = 70;
+    m.addBlock("open", [[300, 0], [500, 0], [520, 100], [400, 140], [300, 100]], 12.5).spacing = 30;
+    m.addBlock("suburban", [[0, 200], [200, 200], [200, 300], [0, 300]], 14).offset = 70;
     const loaded = parseMap(serializeMap(m));
     expect(loaded.blocks).toEqual(m.blocks);
+  });
+
+  it("reads city blocks from before polygonal ones: the depth in % of half the box's smaller side", () => {
+    const m = new CityMap();
+    m.addBlock("perimeter", [[0, 0], [200, 0], [200, 100], [0, 100]], 14);
+    const old = serializeMap(m).replace(/ data-building-depth="[^"]*"/, ' data-depth="40" data-corner-buildings="true"');
+    expect(parseMap(old).blocks[0].depth).toBeCloseTo(20); // 40 % of 50
   });
 
   it("keeps the map's scale, 1 m per px in files from before it", () => {
@@ -114,7 +121,7 @@ describe("SVG file format", () => {
 
   it("reads city blocks from before suburban ones with the default house offset", () => {
     const m = new CityMap();
-    m.addBlock("perimeter", [[0, 0], [200, 0], [200, 100], [0, 100]]);
+    m.addBlock("perimeter", [[0, 0], [200, 0], [200, 100], [0, 100]], 14);
     const loaded = parseMap(serializeMap(m).replace(/ data-offset="[^"]*"/, ""));
     expect(loaded.blocks[0].offset).toBe(BLOCK_OFFSET);
   });

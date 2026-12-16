@@ -504,23 +504,24 @@ export interface Station extends Park {
 
 /**
  * Patterns of a city block's buildings: perimeter, packed along its outline
- * round a courtyard; open, along its outline with space between them;
+ * round a courtyard; open, along its outline with lanes between them;
  * sparse, at the nodes of a grid of rows and columns; suburban, one house
- * on each plot of a green block split along its middle.
+ * on each plot of a green block split along its central line.
  */
 export const BLOCK_PATTERNS = ["perimeter", "open", "sparse", "suburban"] as const;
 export type BlockPattern = (typeof BLOCK_PATTERNS)[number];
 
 /**
- * A city block: a rectangle by its box corners TL, TR, BR, BL (or the
- * octagon cut from it, if chamfered) filled with buildings of a pattern (see
- * geometry.blockBuildings). The buildings are not objects of the map: the
+ * A city block: a polygon by its vertices (no corner sharper than 45°
+ * inside, no concave one wider than 225°: see blocks.blockAnglesFit; its
+ * convex corners cut off, if chamfered) filled with buildings of a pattern
+ * (see blocks.blockBuildings). The buildings are not objects of the map: the
  * block draws them, anew whenever it changes, and is selected, moved and
  * overlaps as one. Nameless when drawn.
  */
 export interface Block extends Park {
   pattern: BlockPattern;
-  /** The rectangle's corners are cut off: its buildings fill an octagon. */
+  /** The polygon's convex corners are cut off (see blocks.blockOutline). */
   chamfered: boolean;
   /** 0 to 100: how much the buildings' sizes and places vary at random. */
   randomness: number;
@@ -529,8 +530,8 @@ export interface Block extends Park {
   /** Perimeter, open and suburban: number of buildings, corner buildings included. */
   count: number;
   /**
-   * Perimeter and open: 0 to 100, depth of the buildings, in % of half the
-   * block's smaller side (100: no courtyard is left).
+   * Perimeter and open: depth of the buildings from the outline, map px
+   * (perimeter: no deeper than MAX_BLOCK_DEPTH_METERS; see blocks.blockBuildings).
    */
   depth: number;
   /**
@@ -546,15 +547,12 @@ export interface Block extends Park {
    * back on the plot's back edge).
    */
   offset: number;
-  /** Open: buildings stand at the corners, bent round them. */
-  cornerBuildings: boolean;
   /** Sparse: numbers of rows and columns of the grid. */
   rows: number;
   columns: number;
   /**
-   * Perimeter and open: how far the buildings are shifted round the block,
-   * as a fraction of the courtyard's outline (see geometry.blockBuildings); sparse: how far right and down (in the
-   * block's own directions), as fractions of a grid cell.
+   * Sparse: how far the buildings are shifted right and down (in the
+   * block's frame: see blocks.blockFrame), as fractions of a grid cell.
    */
   shift: [number, number];
   /** Sparse: the buildings' turn around their centres, degrees clockwise on screen. */
@@ -564,13 +562,23 @@ export interface Block extends Park {
 /** Most buildings, rows or columns of a city block. */
 export const MAX_BLOCK_COUNT = 25;
 
-/** Number of buildings, depth and spacing of a new city block, per pattern. */
-export const BLOCK_DEFAULTS: Record<BlockPattern, Pick<Block, "count" | "depth" | "spacing">> = {
-  perimeter: { count: 8, depth: 50, spacing: 0 },
-  open: { count: 8, depth: 50, spacing: 50 },
-  sparse: { count: 8, depth: 50, spacing: 40 },
-  suburban: { count: 8, depth: 50, spacing: 50 },
+/** Number of buildings and spacing of a new city block, per pattern. */
+export const BLOCK_DEFAULTS: Record<BlockPattern, Pick<Block, "count" | "spacing">> = {
+  perimeter: { count: 8, spacing: 0 },
+  open: { count: 8, spacing: 50 },
+  sparse: { count: 8, spacing: 40 },
+  suburban: { count: 8, spacing: 50 },
 };
+
+/**
+ * Deepest a perimeter block's buildings may be, meters: lit from the street
+ * and the courtyard only, as Vienna's and Berlin's are (about 12 to 14 m).
+ * Also a new block's depth.
+ */
+export const MAX_BLOCK_DEPTH_METERS = 14;
+
+/** Narrowest lane between an open block's buildings that lights them from the side, meters. */
+export const MIN_LANE_METERS = 3;
 
 /** House offset of a new city block (see Block.offset). */
 export const BLOCK_OFFSET = 20;
@@ -1327,14 +1335,14 @@ export class CityMap {
   }
 
   /**
-   * A nameless city block of the pattern and box corners (see Block), of the
-   * pattern's default numbers (see BLOCK_DEFAULTS, BLOCK_GRID).
+   * A nameless city block of the pattern, polygon and depth (map px; see
+   * Block), of the pattern's default numbers (see BLOCK_DEFAULTS, BLOCK_GRID).
    */
-  addBlock(pattern: BlockPattern, points: Point[]): Block {
+  addBlock(pattern: BlockPattern, points: Point[], depth: number): Block {
     const block: Block = {
       id: nextId(this.blocks), name: "", points, labelDx: 0, labelDy: 0, pattern, chamfered: false,
-      randomness: 0, seed: Math.floor(Math.random() * 2 ** 32), ...BLOCK_DEFAULTS[pattern],
-      cornerBuildings: true, rows: BLOCK_GRID[0], columns: BLOCK_GRID[1], shift: [0, 0], angle: 0,
+      randomness: 0, seed: Math.floor(Math.random() * 2 ** 32), ...BLOCK_DEFAULTS[pattern], depth,
+      rows: BLOCK_GRID[0], columns: BLOCK_GRID[1], shift: [0, 0], angle: 0,
       offset: BLOCK_OFFSET,
     };
     this.blocks.push(block);

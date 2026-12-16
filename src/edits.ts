@@ -47,8 +47,8 @@ export function tooShort(points: Point[], index: number): boolean {
  * a landmark its position. The last point moves the whole object; the
  * others reshape it, or rotate it around the last one. A fringe has only its
  * ends, on its shoreline. A street grid has its vertices, its anchor (see
- * grids.gridAnchor) and centre; a city block its box corners, anchor (see
- * blocks.blockAnchor; a suburban block has none) and centre. A railway
+ * grids.gridAnchor) and centre; a city block its vertices, anchor (a
+ * sparse block's only: see blocks.blockAnchor) and centre. A railway
  * network has its station's corners, the points of its railways but their
  * ends attached to the station, and the station's centre.
  */
@@ -63,7 +63,7 @@ export function controlPoints(map: CityMap, ref: ObjectRef): Point[] {
   }
   if (ref.kind === "block") {
     const b = map.get("block", ref.id)!;
-    return [...b.points, ...(b.pattern === "suburban" ? [] : [blockAnchor(b)]), areaCenter(b)];
+    return [...b.points, ...(b.pattern === "sparse" ? [blockAnchor(b)] : []), areaCenter(b)];
   }
   if (ref.kind === "fringe") {
     const f = map.get("fringe", ref.id)!;

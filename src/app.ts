@@ -38,7 +38,7 @@ function openHelp(): void {
 /** Settings of the editor that a tool's variant sets with the tool (see variant). */
 type ToolSettings = Partial<Pick<Editor,
   "shapeKind" | "castleTowers" | "gridType" | "gridWater" | "fringeType" | "waterwayShape" | "landmarkKind"
-  | "blockPattern">>;
+  | "blockPattern" | "blockRectangle">>;
 
 /**
  * A choice of a drawing tool: a variant of a tool family (see
@@ -151,7 +151,11 @@ const TOOL_FAMILIES: ToolFamily[] = [
   },
   {
     label: "City block", group: "Buildings", icon: TOOL_ICONS.block,
-    variants: BLOCK_PATTERNS.map((pattern) => variant(capitalized(pattern), "block", { blockPattern: pattern })),
+    variants: BLOCK_PATTERNS.map((pattern) => ({
+      label: capitalized(pattern),
+      variants: [variant("Polygon", "block", { blockPattern: pattern, blockRectangle: false }),
+        variant("Rectangle", "block", { blockPattern: pattern, blockRectangle: true })],
+    })),
   },
   { ...variant("District", "district", {}, "D"), group: "Areas", icon: TOOL_ICONS.district },
   { ...variant("Park", "park", {}, "K"), group: "Areas", icon: TOOL_ICONS.park },
@@ -688,7 +692,8 @@ export class App {
           : "Railway network: click a corner of the station";
       case "block": {
         const what = `City block (${ed.blockPattern})`;
-        return drawing ? `${what}: click opposite corner` + cancel : `${what}: click a corner`;
+        if (ed.blockRectangle) return drawing ? `${what}: click opposite corner` + cancel : `${what}: click a corner`;
+        return drawing ? `${what}: click vertices` + finish : `${what}: click first vertex${BLOCK_HINT}`;
       }
       case "polyline":
       case "curve":

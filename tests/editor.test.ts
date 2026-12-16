@@ -4138,6 +4138,7 @@ describe("City block", () => {
   const ref = { kind: "block", id: 1 } as const;
   function drawBlock(pattern: "perimeter" | "open" | "sparse" | "suburban", x = 0, y = 0): void {
     editor.blockPattern = pattern;
+    editor.blockRectangle = true;
     editor.tool = "block";
     editor.boxClick(x, y);
     editor.boxClick(x + 200, y + 100);
@@ -4145,34 +4146,58 @@ describe("City block", () => {
   }
   const buildings = () => host.querySelectorAll('g.buildings path[data-block="1"]');
 
-  it("leaves out buildings narrower than 5 m, told once", () => {
+  it("lays out fewer buildings than asked if they would be narrower than 5 m, told once", () => {
     const tell = vi.spyOn(editor, "tell").mockImplementation(() => {});
-    editor.map.style.metersPerPixel = 0.1; // 5 m: 50 px
-    drawBlock("perimeter"); // 8 buildings 25 deep
+    editor.map.style.metersPerPixel = 0.1; // 5 m: 50 px; the block 20 m by 10 m
+    drawBlock("perimeter");
     expect(tell).toHaveBeenCalledOnce();
-    expect(buildings()).toHaveLength(0);
-    editor.map.style.metersPerPixel = 1;
-    editor.setBlock(editor.map.blocks[0], { depth: 60 }); // all kept: no message
-    expect(buildings()).toHaveLength(8);
+    expect(tell.mock.calls[0][0]).toMatch(/fewer than asked fit in the block: none is narrower than 5 m/);
+    const fitted = buildings().length;
+    expect(fitted).toBeGreaterThan(0);
+    expect(fitted).toBeLessThan(8);
+    // Asked for no more than fit: no message.
+    editor.setBlock(editor.map.blocks[0], { count: fitted });
     expect(tell).toHaveBeenCalledOnce();
-    // Separated, only those kept become buildings.
-    editor.map.style.metersPerPixel = 0.1;
     editor.separateBlock(editor.map.blocks[0]);
-    expect(editor.map.buildings).toHaveLength(0);
+    expect(editor.map.buildings).toHaveLength(fitted);
   });
 
-  it("is drawn by its corners as buildings, and selected by any of them", () => {
+  it("is drawn by its corners as buildings, 14 m deep, and selected by any of them", () => {
     drawBlock("perimeter");
     expect(editor.map.blocks[0]).toMatchObject({
-      pattern: "perimeter", name: "", points: [[0, 0], [200, 0], [200, 100], [0, 100]],
+      pattern: "perimeter", name: "", points: [[0, 0], [200, 0], [200, 100], [0, 100]], depth: 14,
     });
     expect(buildings()).toHaveLength(8);
     expect(editor.objectAt(buildings()[3])).toEqual(ref);
     editor.select(ref);
-    // Its corners, anchor and centre.
-    expect(host.querySelectorAll("circle.handle")).toHaveLength(6);
-    expect(host.querySelector("circle.handle.anchor")).not.toBeNull();
+    // Its vertices and centre: no anchor.
+    expect(host.querySelectorAll("circle.handle")).toHaveLength(5);
+    expect(host.querySelector("circle.handle.anchor")).toBeNull();
     expect(host.querySelector("polygon.block")!.classList.contains("selected")).toBe(true);
+  });
+
+  it("is drawn as a polygon by its vertices; one with too sharp or too wide a corner is refused", () => {
+    const tell = vi.spyOn(editor, "tell").mockImplementation(() => {});
+    editor.blockPattern = "perimeter";
+    editor.tool = "block";
+    expect(editor.blockRectangle).toBe(false);
+    // A concave corner of 224° inside: allowed.
+    for (const p of [[0, 0], [200, 0], [200, 160], [100, 120], [0, 160]] as Point[]) editor.polygonClick(...p);
+    editor.finishDrawing();
+    expect(editor.map.blocks).toHaveLength(1);
+    expect(editor.map.blocks[0].points).toHaveLength(5);
+    expect(buildings().length).toBeGreaterThan(0);
+    // 270° inside: refused, as a corner of 30° is.
+    for (const p of [[300, 0], [500, 0], [500, 200], [400, 200], [400, 100], [300, 100]] as Point[]) {
+      editor.polygonClick(...p);
+    }
+    editor.finishDrawing();
+    expect(editor.map.blocks).toHaveLength(1);
+    expect(tell).toHaveBeenLastCalledWith("A city block's corners are from 45° to 225° inside.");
+    editor.cancel();
+    for (const p of [[300, 300], [600, 300], [600, 140]] as Point[]) editor.polygonClick(...p);
+    editor.finishDrawing();
+    expect(editor.map.blocks).toHaveLength(1);
   });
 
   it("may not have its buildings overlap a building", () => {
@@ -4182,42 +4207,24 @@ describe("City block", () => {
     expect(editor.map.blocks).toHaveLength(0);
     expect(alert).toHaveBeenCalledWith(CLASH_MESSAGES.block);
     editor.cancel();
-    // In its courtyard it fits; moved onto the building, refused.
+    // In its courtyard (14 to 86 down) it fits; moved onto the building, refused.
     editor.map.buildings[0].points = [[90, 45], [110, 45], [110, 55], [90, 55]];
     drawBlock("perimeter");
     expect(editor.map.blocks).toHaveLength(1);
-    expect(editor.moveControlPoint(ref, 5, [100, 50], [100, 80])).toBe(false);
-    expect(editor.moveControlPoint(ref, 5, [100, 50], [300, 300])).toBe(true);
+    expect(editor.moveControlPoint(ref, 4, [100, 50], [100, 85])).toBe(false);
+    expect(editor.moveControlPoint(ref, 4, [100, 50], [300, 300])).toBe(true);
   });
 
-  it("resizes by a corner, rotates by a corner, and turns its buildings by the anchor", () => {
+  it("moves its vertices, keeping its corners from 45° to 225°, and rotates by a vertex", () => {
     drawBlock("perimeter");
-    expect(editor.moveControlPoint(ref, 2, [200, 100], [300, 200])).toBe(true);
-    expect(editor.map.blocks[0].points).toEqual([[0, 0], [300, 0], [300, 200], [0, 200]]);
-    // The anchor does not move by a left drag; right-dragged, it shifts the buildings round.
-    expect(editor.moveControlPoint(ref, 4, [150, 25], [160, 25])).toBe(false);
-    expect(editor.rotateControlPoint(ref, 4, [150, 0], [200, 100])).toBe(true); // a quarter turn
-    expect(editor.map.blocks[0].shift[0]).toBeCloseTo(0.25);
-    expect(editor.map.blocks[0].points[0]).toEqual([0, 0]);
-    // A corner turns the whole block.
+    expect(editor.moveControlPoint(ref, 2, [200, 100], [250, 150])).toBe(true);
+    expect(editor.map.blocks[0].points).toEqual([[0, 0], [200, 0], [250, 150], [0, 100]]);
+    // A corner of 14°: refused.
+    expect(editor.moveControlPoint(ref, 2, [250, 150], [600, 100])).toBe(false);
+    expect(editor.map.blocks[0].points[2]).toEqual([250, 150]);
+    // Ctrl+drag resizes it round its centre (see the free-form polygons' test); a vertex turns it whole.
     expect(editor.rotateControlPoint(ref, 0, [0, 0], [300, 0])).toBe(true);
-    expect(editor.map.blocks[0].points[0][0]).toBeCloseTo(300);
-  });
-
-  it("open without corners: the anchor turns its buildings only where they keep off the corners", () => {
-    drawBlock("open");
-    Object.assign(editor.map.blocks[0], { cornerBuildings: false, spacing: 25 }); // 8, 40 wide, 10 apart
-    const b = editor.map.blocks[0];
-    const at = (deg: number): [number, number] => {
-      const a = (deg * Math.PI) / 180;
-      return [100 + 37.5 * Math.sin(a), 50 - 37.5 * Math.cos(a)]; // round the centre, from the anchor
-    };
-    // 2° turns them 400 × 2/360 = 2.2 along the courtyard: within the 5 allowed either way.
-    expect(editor.rotateControlPoint(ref, 4, at(0), at(2))).toBe(true);
-    expect(b.shift[0]).toBeCloseTo(2 / 360);
-    // 4° more would take them 6.7 round: skipped.
-    expect(editor.rotateControlPoint(ref, 4, at(2), at(6))).toBe(false);
-    expect(b.shift[0]).toBeCloseTo(2 / 360);
+    expect(editor.map.blocks[0].points[0][0]).not.toBeCloseTo(0);
   });
 
   it("sparse: the anchor shifts its buildings in its own directions, stopping at the edge, and turns them", () => {
@@ -4240,16 +4247,20 @@ describe("City block", () => {
     rightClick(buildings()[0]);
     expect(menuButtons().map((b) => b.textContent)).toEqual(["Properties…", "Separate", "Delete city block"]);
     closeContextMenu();
-    let asked = await openProperties(buildings()[0], { "Number of buildings": 5, Chamfered: true });
+    let asked = await openProperties(buildings()[0], { "Number of buildings": 5, Chamfered: true, "Depth (m)": 12 });
     expect(asked.title).toBe("City block properties");
-    expect(fieldLabels(asked)).toEqual(["Chamfered", "Corners", "Randomness", "Number of buildings", "Depth",
-      "Spacing"]);
-    expect(editor.map.blocks[0]).toMatchObject({ count: 5, chamfered: true });
+    expect(fieldLabels(asked)).toEqual(["Chamfered", "Randomness", "Number of buildings", "Depth (m)", "Spacing"]);
+    expect(editor.map.blocks[0]).toMatchObject({ count: 5, chamfered: true, depth: 12 });
     expect(buildings()).toHaveLength(5);
     editor.undo();
-    expect(editor.map.blocks[0]).toMatchObject({ chamfered: false });
+    expect(editor.map.blocks[0]).toMatchObject({ chamfered: false, depth: 14 });
     expect(editor.map.blocks[0].count).not.toBe(5);
     editor.redo();
+    editor.map.blocks[0].pattern = "perimeter";
+    editor.select(ref);
+    asked = await openProperties(buildings()[0]);
+    // A perimeter block is no deeper than 14 m.
+    expect(asked.fields.find((f) => f.label === "Depth (m)")).toMatchObject({ min: 5, max: 14 });
     editor.map.blocks[0].pattern = "sparse";
     editor.select(ref);
     asked = await openProperties(buildings()[0]);
@@ -4264,10 +4275,10 @@ describe("City block", () => {
     expect(editor.selection).toMatchObject({ kind: "group" });
   });
 
-  it("suburban: no anchor, no Chamfered; Separate leaves its ground as a park", async () => {
+  it("suburban: no anchor, no Chamfered; Separate leaves its ground as parks", async () => {
     drawBlock("suburban");
     editor.select(ref);
-    // Corners and centre only: the centre (index 4) moves it whole.
+    // Vertices and centre only: the centre (index 4) moves it whole.
     expect(editor.controlPoints(ref)).toHaveLength(5);
     expect(host.querySelectorAll("circle.handle.anchor")).toHaveLength(0);
     expect(editor.moveControlPoint(ref, 4, [100, 50], [110, 50])).toBe(true);
@@ -4276,10 +4287,13 @@ describe("City block", () => {
     const asked = await openProperties(buildings()[0], { "House offset": 100 });
     expect(fieldLabels(asked)).toEqual(["Randomness", "Number of buildings", "Spacing", "House offset"]);
     expect(editor.map.blocks[0].offset).toBe(100);
+    // Its houses, not the plots' outlines.
+    const houses = host.querySelectorAll('g.buildings path[data-block="1"]:not([fill="none"])').length;
+    expect(houses).toBe(8);
     rightClick(buildings()[0]);
     clickItem("Separate");
     expect(editor.map.blocks).toEqual([]);
-    expect(editor.map.buildings).toHaveLength(8);
+    expect(editor.map.buildings).toHaveLength(houses);
     // Each plot a nameless park.
     expect(editor.map.parks).toHaveLength(8);
     expect(editor.map.parks.every((p) => p.name === "")).toBe(true);
@@ -4327,6 +4341,16 @@ describe("block selection", () => {
     editor.tool = "district";
     altClick(300, 200);
     expect(rounded(editor.map.districts[0].points)).toEqual(block);
+    // A city block of the polygon tool (its buildings may not overlap the building); the rectangle tool takes none.
+    editor.map.buildings.length = 0;
+    editor.tool = "block";
+    editor.blockRectangle = true;
+    altClick(300, 200);
+    expect(editor.map.blocks).toHaveLength(0);
+    editor.cancel();
+    editor.blockRectangle = false;
+    altClick(300, 200);
+    expect(rounded(editor.map.blocks[0].points)).toEqual(block);
   });
 
   it("makes a curved polygon follow the block, its corners sharp", () => {

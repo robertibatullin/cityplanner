@@ -74,7 +74,6 @@ import {
   type Way, findMeeting, keeperOf, type Meeting, meetingsOf, upperAt,
   isWater, type Landmark, pairKey, type Park, type Road, roadKind, type Sea,
   type Shore, type ShoreEnd, type Square, type SquareType, type Station, type Street,
-  minBuildingWidth,
 } from "./model";
 import {
   AREA_FONT_SCALE, AREA_LABEL_COLOR, AREA_LETTER_SPACING, BORDER_COLOR, BORDER_FILL, BORDER_STROKE_WIDTH, TITLE_FRAME_WIDTH,
@@ -1265,10 +1264,10 @@ function renderStation(doc: Document, s: Station, st: MapStyle): SVGPolygonEleme
 
 /**
  * A city block: its main shape, its outline, not drawn, holding its values
- * (data-points its box corners); then its buildings (see
- * geometry.blockBuildings), drawn as buildings, a ring with its hole. A
- * suburban block's outline is filled as a park and its plots are outlined
- * in thin lines (see geometry.suburbanPlots), under its houses.
+ * (data-points its polygon, data-building-depth its depth, map px); then its
+ * buildings (see blocks.blockBuildings), drawn as buildings, a ring with its
+ * hole. A suburban block's outline is filled as a park and its plots are
+ * outlined in thin lines (see blocks.suburbanPlots), under its houses.
  */
 function renderBlock(doc: Document, b: Block, st: MapStyle): SVGElement[] {
   const id = String(b.id);
@@ -1278,8 +1277,8 @@ function renderBlock(doc: Document, b: Block, st: MapStyle): SVGElement[] {
     "data-pattern": b.pattern,
     "data-chamfered": String(b.chamfered),
     "data-randomness": b.randomness, "data-seed": String(b.seed),
-    "data-count": b.count, "data-depth": b.depth, "data-spacing": b.spacing,
-    "data-corner-buildings": String(b.cornerBuildings), "data-rows": b.rows, "data-columns": b.columns,
+    "data-count": b.count, "data-building-depth": fmt(b.depth), "data-spacing": b.spacing,
+    "data-rows": b.rows, "data-columns": b.columns,
     "data-shift": `${fmt(b.shift[0])} ${fmt(b.shift[1])}`, "data-angle": b.angle,
     "data-offset": b.offset,
     "data-points": pointsAttr(b.points),
@@ -1288,11 +1287,11 @@ function renderBlock(doc: Document, b: Block, st: MapStyle): SVGElement[] {
   const ring = (points: Point[]) => `${pathData(points)}Z`;
   const plots = suburban
     ? [svgEl(doc, "path", {
-      "data-block": id, d: suburbanPlots(b).map(ring).join(""), fill: "none",
+      "data-block": id, d: suburbanPlots(b, st).map(ring).join(""), fill: "none",
       stroke: st.parkLabelColor, "stroke-width": PARK_STROKE_WIDTH, "stroke-linejoin": "round",
     })]
     : [];
-  return [main, ...plots, ...blockBuildings(b, minBuildingWidth(st)).map((bb) => svgEl(doc, "path", {
+  return [main, ...plots, ...blockBuildings(b, st).map((bb) => svgEl(doc, "path", {
     "data-block": id, d: ring(bb.outline) + (bb.hole ? ring(bb.hole) : ""), "fill-rule": "evenodd",
     fill: st.buildingFill, stroke: st.streetStroke,
     "stroke-width": STREET_STROKE_WIDTH, "stroke-linejoin": "round",

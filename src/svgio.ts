@@ -232,17 +232,21 @@ function parseBlock(el: Element): Block {
   if (shift.length !== 2 || shift.some((s) => !Number.isFinite(s))) {
     malformed("data-shift", el.getAttribute("data-shift") ?? "");
   }
+  const points = parsePoints(el, "data-points", 3);
+  // Files from before polygonal blocks kept the depth in % of half the box's smaller side.
+  const depth = el.hasAttribute("data-building-depth") ? requiredNumber(el, "data-building-depth")
+    : (Math.min(Math.hypot(points[1][0] - points[0][0], points[1][1] - points[0][1]),
+      Math.hypot(points[3][0] - points[0][0], points[3][1] - points[0][1])) / 2) * (requiredNumber(el, "data-depth") / 100);
   return {
     ...parseArea(el, "block"),
-    points: parsePoints(el, "data-points", 4, 4),
+    points,
     pattern,
     chamfered: el.getAttribute("data-chamfered") === "true",
     randomness: requiredNumber(el, "data-randomness"),
     seed: requiredNumber(el, "data-seed"),
     count: whole("data-count", 1),
-    depth: requiredNumber(el, "data-depth"),
+    depth,
     spacing: requiredNumber(el, "data-spacing"),
-    cornerBuildings: el.getAttribute("data-corner-buildings") === "true",
     rows: whole("data-rows", 1),
     columns: whole("data-columns", 1),
     shift: [shift[0], shift[1]],

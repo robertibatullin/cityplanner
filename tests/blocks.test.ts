@@ -1,293 +1,225 @@
 import { describe, expect, it } from "vitest";
-import { boundingBox, convexIntersection, type Point, signedArea } from "../src/geometry";
-import { blockAnchor, blockBuildings, blockMoveAllowed, blockOutline, suburbanPlots } from "../src/blocks";
+import { convexIntersection, type Point, pointInPolygon, polygonCenter, signedArea } from "../src/geometry";
+import {
+  blockAnchor, blockAnglesFit, type BlockBuilding, blockBuildings, blockFrame, blockMoveAllowed, blockOutline,
+  blockShortfall, suburbanPlots,
+} from "../src/blocks";
 import { type Block, type BlockPattern, CityMap } from "../src/model";
+import { DEFAULT_STYLE, type MapStyle } from "../src/style";
 
-/** The block's buildings, none left out as too narrow. */
-const laidOut = (b: Block) => blockBuildings(b, 0);
+const st: MapStyle = { ...DEFAULT_STYLE, metersPerPixel: 1 };
+const SQUARE: Point[] = [[0, 0], [100, 0], [100, 100], [0, 100]];
+const RECT: Point[] = [[0, 0], [200, 0], [200, 100], [0, 100]];
+/** A block with a concave corner of 224° inside at the bottom. */
+const NOTCHED: Point[] = [[0, 0], [200, 0], [200, 160], [100, 120], [0, 160]];
 
-describe("city block", () => {
-  const block =(pattern: BlockPattern, more: Partial<Block> = {}): Block => {
-    const b = new CityMap().addBlock(pattern, [[0, 0], [200, 0], [200, 100], [0, 100]]);
-    return Object.assign(b, { randomness: 0, ...more });
-  };
-  const area = (bb: { outline: Point[]; hole?: Point[] }) =>
-    Math.abs(signedArea(bb.outline)) - (bb.hole ? Math.abs(signedArea(bb.hole)) : 0);
-  const piecesArea = (bb: { pieces: Point[][] }) => bb.pieces.reduce((s, p) => s + Math.abs(signedArea(p)), 0);
-  const round = (points: Point[]) => points.map(([x, y]) => [Math.round(x * 1e6) / 1e6, Math.round(y * 1e6) / 1e6]);
+function block(pattern: BlockPattern, points: Point[], more: Partial<Block> = {}): Block {
+  return Object.assign(new CityMap().addBlock(pattern, points, 14), { randomness: 0, ...more });
+}
+const area = (p: Point[]) => Math.abs(signedArea(p));
+const areaOf = (bb: BlockBuilding) => area(bb.outline) - (bb.hole ? area(bb.hole) : 0);
+const piecesArea = (bb: BlockBuilding) => bb.pieces.reduce((s, p) => s + area(p), 0);
+/** No two buildings overlap: their convex pieces meet at their edges only. */
+function apart(bs: BlockBuilding[]): boolean {
+  return bs.every((a, i) => bs.slice(i + 1).every((b) =>
+    a.pieces.every((p) => b.pieces.every((q) => area(convexIntersection(p, q)) < 1e-6))));
+}
+/** Distance from the point to the polygon's outline. */
+function depthIn(p: Point, poly: Point[]): number {
+  return Math.min(...poly.map((a, i) => {
+    const b = poly[(i + 1) % poly.length];
+    const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy)));
+    return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+  }));
+}
 
-  it("leaves out buildings narrower than the least width, the others where they were", () => {
-    // Perimeter, 6 buildings 25 deep: fronts of about 50 to 75 along the courtyard.
-    const b = block("perimeter", { count: 6, depth: 50 });
-    expect(blockBuildings(b, 25)).toHaveLength(6);
-    expect(blockBuildings(b, 26)).toEqual([]); // less deep
-    // Sparse: 4 columns, cells 50 wide, buildings 30 by 15 (spacing 40).
-    const sparse = block("sparse", { rows: 4, columns: 4, spacing: 40 });
-    expect(blockBuildings(sparse, 15)).toEqual(laidOut(sparse));
-    expect(blockBuildings(sparse, 16)).toEqual([]);
-    // Suburban, 9 plots 50 deep: 5 on the top row, 40 wide, 4 on the bottom one, 50 wide; houses
-    // half that: 20 and 25 wide, 25 deep. The top row's are left out.
-    const suburban = block("suburban", { count: 9, spacing: 50 });
-    const kept = blockBuildings(suburban, 22);
-    expect(kept).toEqual(laidOut(suburban).slice(5));
+describe("city block outline", () => {
+  it("fits with no corner sharper than 45° and no concave one wider than 225°", () => {
+    expect(blockAnglesFit(RECT, st)).toBe(true);
+    expect(blockAnglesFit(NOTCHED, st)).toBe(true);
+    // 45° allowed, 30° not.
+    expect(blockAnglesFit([[0, 100], [100, 0], [200, 0], [200, 100]], st)).toBe(true);
+    expect(blockAnglesFit([[0, 100], [200, 0], [200, 100]], st)).toBe(false);
+    // An L (270° inside its inner corner), a notch of 315°: not.
+    expect(blockAnglesFit([[0, 0], [200, 0], [200, 200], [100, 200], [100, 100], [0, 100]], st)).toBe(false);
+    expect(blockAnglesFit([[0, 0], [200, 0], [200, 200], [100, 100], [60, 200], [0, 200]], st)).toBe(false);
+    // Either direction; a jag shorter than a building may be wide is merged first.
+    expect(blockAnglesFit(NOTCHED.slice().reverse(), st)).toBe(true);
+    expect(blockAnglesFit([[0, 0], [100, 0], [101, 2], [102, 0], [200, 0], [200, 100], [0, 100]], st)).toBe(true);
   });
 
-  it("suburban: a house on each plot, of its proportions, set back by the offset", () => {
-    // 5 houses: 3 plots on the top row, 2 on the bottom one, each 50 deep. Spacing 50: houses half
-    // the plot's width and depth, in the middle of its width.
-    const bs = laidOut(block("suburban", { count: 5, spacing: 50, offset: 0 }));
-    expect(bs).toHaveLength(5);
-    const third = 200 / 3;
-    expect(round(bs[0].outline)).toEqual(round([[third / 4, 0], [third * 0.75, 0], [third * 0.75, 25], [third / 4, 25]]));
-    // The bottom row's front is the bottom side.
-    expect(round(bs[3].outline)).toEqual([[25, 75], [75, 75], [75, 100], [25, 100]]);
-    // Offset 100: the back on the plot's back edge, the middle line.
-    const back = laidOut(block("suburban", { count: 5, spacing: 50, offset: 100 }));
-    expect(round(back[0].outline)[2][1]).toBe(50);
-    expect(round(back[3].outline)[0][1]).toBe(50);
-    // Spacing 0 fills the plots; one house is the whole block.
-    expect(laidOut(block("suburban", { count: 4, spacing: 0 })).reduce((s, b) => s + area(b), 0))
-      .toBeCloseTo(200 * 100);
-    expect(round(laidOut(block("suburban", { count: 1, spacing: 0 }))[0].outline))
-      .toEqual([[0, 0], [200, 0], [200, 100], [0, 100]]);
-    // Spacing 100: no houses.
-    expect(laidOut(block("suburban", { spacing: 100 }))).toEqual([]);
-    expect(suburbanPlots(block("suburban", { count: 5 }))).toHaveLength(5);
+  it("chamfered: its convex corners cut off by an eighth of the shorter side there", () => {
+    expect(blockOutline({ points: RECT, chamfered: false, pattern: "perimeter" })).toEqual(RECT);
+    const cut = blockOutline({ points: RECT, chamfered: true, pattern: "perimeter" });
+    expect(cut).toEqual([[0, 12.5], [12.5, 0], [187.5, 0], [200, 12.5], [200, 87.5], [187.5, 100], [12.5, 100],
+      [0, 87.5]]);
+    // A concave corner is not cut; drawn anticlockwise, it runs clockwise.
+    const notched = blockOutline({ points: NOTCHED.slice().reverse(), chamfered: true, pattern: "perimeter" });
+    expect(notched).toHaveLength(9);
+    expect(notched).toContainEqual([100, 120]);
+    expect(signedArea(notched)).toBeGreaterThan(0);
   });
+});
 
-  it("suburban: randomness keeps each house within its plot", () => {
-    const b = block("suburban", { count: 9, spacing: 20, offset: 50, randomness: 100 });
-    const plots = suburbanPlots(b);
-    laidOut(b).forEach((bb, i) => {
-      const [x0, y0, x1, y1] = boundingBox(plots[i]);
-      for (const [x, y] of bb.outline) {
-        expect(x).toBeGreaterThanOrEqual(x0 - 1e-9);
-        expect(x).toBeLessThanOrEqual(x1 + 1e-9);
-        expect(y).toBeGreaterThanOrEqual(y0 - 1e-9);
-        expect(y).toBeLessThanOrEqual(y1 + 1e-9);
-      }
-    });
-  });
-
-  it("perimeter: packed round a courtyard, corner buildings bent round the corners", () => {
-    // 6 buildings: 2 on each long side, 1 on each short one; depth 25. Spaced along the
-    // courtyard, 150 x 50: 75 wide on the long sides.
-    const bs = laidOut(block("perimeter", { count: 6, depth: 50 }));
-    expect(bs).toHaveLength(6);
-    expect(round(bs[0].outline)).toEqual([[62.5, 0], [137.5, 0], [137.5, 25], [62.5, 25]]);
-    expect(round(bs[1].outline)).toEqual([[137.5, 0], [200, 0], [200, 50], [175, 50], [175, 25], [137.5, 25]]);
-    // The last runs round the top left corner, to the first.
-    expect(round(bs[5].outline)).toEqual([[0, 50], [0, 0], [62.5, 0], [62.5, 25], [25, 25], [25, 50]]);
-    const total = bs.reduce((s, b) => s + area(b), 0);
-    expect(total).toBeCloseTo(200 * 100 - 150 * 50);
-    for (const b of bs) expect(piecesArea(b)).toBeCloseTo(area(b));
-  });
-
-  it("perimeter: 100 deep leaves no courtyard; one building is a ring; a shift moves them along", () => {
-    const full = laidOut(block("perimeter", { depth: 100 }));
-    expect(full.reduce((s, b) => s + area(b), 0)).toBeCloseTo(200 * 100);
-    const [ring] = laidOut(block("perimeter", { count: 1, depth: 50 }));
-    expect(ring.hole).toHaveLength(4);
-    expect(area(ring)).toBeCloseTo(200 * 100 - 150 * 50);
-    expect(piecesArea(ring)).toBeCloseTo(area(ring));
-    // Shifted by a fraction of the courtyard's outline, 400 long.
-    const shifted = laidOut(block("perimeter", { count: 6, depth: 50, shift: [10 / 400, 0] }));
-    expect(round(shifted[0].outline)).toEqual([[72.5, 0], [147.5, 0], [147.5, 25], [72.5, 25]]);
-  });
-
-  it("perimeter: corner buildings are always L-shaped, reaching along the courtyard", () => {
-    // A square of 8, 50 deep: cuts straight across the courtyard's 100 long sides, 25 and 75 along.
-    const square = (shift: number) => Object.assign(block("perimeter", { count: 8, depth: 50 }),
-      { points: [[0, 0], [200, 0], [200, 200], [0, 200]], shift: [shift, 0] });
-    const bs = laidOut(square(0));
-    expect(round(bs[1].outline)).toEqual([[125, 0], [200, 0], [200, 75], [150, 75], [150, 50], [125, 50]]);
-    // Shifted so that cuts would reach the courtyard's corners: they stop half the depth short.
-    for (const shift of [25 / 400, 0.1, 0.2, 0.3]) {
-      const corners = laidOut(square(shift)).filter((bb) => bb.outline.length > 4);
-      expect(corners).toHaveLength(4);
-      for (const bb of corners) expect(bb.outline).toHaveLength(6);
-    }
-  });
-
-  it("perimeter and open: with no courtyard (100 deep), rectangles in two rows, back to back", () => {
-    const isRectangle = (poly: Point[]) => poly.length === 4 && poly.every((p, i) => {
-      const [q, s] = [poly[(i + 1) % 4], poly[(i + 3) % 4]];
-      return Math.abs((q[0] - p[0]) * (s[0] - p[0]) + (q[1] - p[1]) * (s[1] - p[1])) < 1e-6;
-    });
-    const square: Point[] = [[0, 0], [200, 0], [200, 200], [0, 200]];
-    for (const [pattern, more, count] of [["perimeter", {}, 6], ["perimeter", {}, 7], ["perimeter", {}, 1],
-      ["perimeter", { points: square }, 8], ["perimeter", { randomness: 100 }, 9],
-      ["open", { spacing: 50 }, 6]] as const) {
-      const bs = laidOut(block(pattern, { depth: 100, count, ...more }));
-      expect(bs).toHaveLength(count);
-      for (const bb of bs) expect(isRectangle(bb.outline)).toBe(true);
-    }
-    // 200 x 100, 7: 4 along the top, 3 along the bottom, 50 deep each, to the middle line.
-    const bs = laidOut(block("perimeter", { depth: 100, count: 7 }));
-    expect(round(bs[0].outline)).toEqual([[0, 0], [50, 0], [50, 50], [0, 50]]);
-    expect(bs[4].outline[2][0] - bs[4].outline[0][0]).toBeCloseTo(200 / 3);
-    expect(round(laidOut(block("perimeter", { depth: 100, count: 1 }))[0].outline))
-      .toEqual([[0, 0], [200, 0], [200, 100], [0, 100]]);
-    // Chamfered: the cuts clip the end buildings only.
-    const chamfered = laidOut(block("perimeter", { depth: 100, count: 6, chamfered: true }));
-    expect(chamfered.map((bb) => bb.outline.length)).toEqual([5, 4, 5, 5, 4, 5]);
-  });
-
-  it("perimeter: chamfered fills an octagon, its buildings bent round the cuts", () => {
-    const b = block("perimeter", { count: 6, depth: 100, chamfered: true });
-    const octagon = blockOutline(b);
-    // Each cut takes an eighth of the smaller side at either end.
-    expect(round(octagon.slice(0, 3))).toEqual([[12.5, 0], [187.5, 0], [200, 12.5]]);
-    const total = laidOut(b).reduce((s, bb) => s + area(bb), 0);
-    expect(total).toBeCloseTo(Math.abs(signedArea(octagon)));
-    // So deep that the courtyard has no cut corners left: its outline does not cross itself.
-    for (const depth of [30, 60, 80, 95]) {
-      const bs = laidOut(block("perimeter", { count: 6, depth, chamfered: true }));
-      expect(bs).toHaveLength(6);
-      for (const bb of bs) expect(piecesArea(bb)).toBeCloseTo(area(bb));
-    }
-  });
-
-  it("perimeter: randomness varies widths and depths, the buildings still not overlapping", () => {
-    const b = block("perimeter", { count: 10, depth: 60, randomness: 100 });
-    const bs = laidOut(b);
-    const widths = bs.map((bb) => boundingBox(bb.outline)).map(([x1, , x2]) => x2 - x1);
-    expect(new Set(widths.map((x) => Math.round(x))).size).toBeGreaterThan(2);
-    // Their outer sides still make up the whole outline.
-    for (const bb of bs) expect(piecesArea(bb)).toBeCloseTo(area(bb));
-  });
-
-  it("open: spaced out, with or without the corners", () => {
-    const withCorners = laidOut(block("open", { count: 6, depth: 50, spacing: 100 }));
-    // A 75 wide slot holds a building half as wide in its middle.
-    expect(round(withCorners[0].outline)).toEqual([[81.25, 0], [118.75, 0], [118.75, 25], [81.25, 25]]);
-    const without = laidOut(block("open", { count: 6, depth: 50, spacing: 50, cornerBuildings: false }));
-    expect(without).toHaveLength(6);
-    // Evenly spaced round the courtyard, 400 round: 400 / 6 apart, 44.4 wide, spaces 22.2. The
-    // corners lie 0 and 16.7 along a step: the spaces may start from 16.7 to 22.2 along the
-    // courtyard, unturned in the middle, 19.4: 44.4 along the outline.
-    expect(round(without[0].outline)).toEqual([[44.444444, 0], [88.888889, 0], [88.888889, 25], [44.444444, 25]]);
-    for (const bb of without) expect(bb.outline).toHaveLength(4);
-  });
-
-  it("open: without corners, rectangles whatever the randomness", () => {
-    const isRectangle = (poly: Point[]) => poly.length === 4 && poly.every((p, i) => {
-      const [q, s] = [poly[(i + 1) % 4], poly[(i + 3) % 4]];
-      return Math.abs((q[0] - p[0]) * (s[0] - p[0]) + (q[1] - p[1]) * (s[1] - p[1])) < 1e-6;
-    });
-    for (let seed = 1; seed <= 30; seed++) {
-      for (const chamfered of [false, true]) {
-        const bs = laidOut(block("open", {
-          count: 9, depth: 60, spacing: 30, randomness: 100, cornerBuildings: false, seed, chamfered,
-        }));
-        expect(bs).toHaveLength(9);
-        for (const bb of bs) expect(isRectangle(bb.outline)).toBe(true);
-      }
-    }
-    // Turned all the way round, where allowed: never bent round a corner, nor overlapping another.
-    for (let step = 0; step < 200; step++) {
-      for (const [chamfered, randomness, count] of [[false, 0, 8], [true, 0, 8], [false, 100, 8],
-        [true, 100, 9], [false, 0, 4]] as const) {
-        const b = block("open", {
-          count, depth: 60, spacing: 25, randomness, cornerBuildings: false, chamfered, seed: 7,
-          shift: [step / 200, 0],
-        });
-        if (!blockMoveAllowed(b, b)) continue;
-        const bs = laidOut(b);
-        expect(bs).toHaveLength(count);
-        for (const bb of bs) expect(isRectangle(bb.outline)).toBe(true);
-        bs.forEach((p, i) => bs.slice(i + 1).forEach((q) => {
-          expect(Math.abs(signedArea(convexIntersection(p.outline, q.outline)))).toBeLessThan(1e-6);
-        }));
-      }
-    }
-  });
-
-  it("open: without corners, evenly spaced, the courtyard's corners in the spaces, turned only so", () => {
-    // Courtyard 150 x 50, 400 round: 8 buildings 40 wide, 10 apart (spacing 25%). The corners
-    // lie 0 apart in a step of 50: the spaces may start anywhere from 0 to 10 before them. Unturned,
-    // in the middle: 5 along the courtyard, 30 along the outline.
-    const b = block("open", { count: 8, depth: 50, spacing: 25, cornerBuildings: false });
-    const bs = laidOut(b);
-    expect(round(bs[0].outline)).toEqual([[30, 0], [70, 0], [70, 25], [30, 25]]);
-    expect(round(bs[1].outline)).toEqual([[80, 0], [120, 0], [120, 25], [80, 25]]);
-    expect(round(bs[3].outline)).toEqual([[200, 30], [200, 70], [175, 70], [175, 30]]);
-    // Turned by up to 5 either way, it moves; further, it may not.
-    b.shift = [4 / 400, 0];
-    expect(blockMoveAllowed(b, b)).toBe(true);
-    expect(round(laidOut(b)[0].outline)[0]).toEqual([34, 0]);
-    b.shift = [7 / 400, 0];
-    expect(blockMoveAllowed(b, b)).toBe(false);
-    // A whole step on, the same places again.
-    b.shift = [50 / 400, 0];
-    expect(blockMoveAllowed(b, b)).toBe(true);
-  });
-
-  it("open: without corners, spread over the sides and never turned where even spacing cannot be", () => {
-    // 7 on a 150 x 50 courtyard, 5% spacing: in a step of 400 / 7 the corners lie too far apart
-    // for any spacing to hold them all.
-    const b = block("open", { count: 7, depth: 50, spacing: 5, cornerBuildings: false });
-    const unturned = laidOut(b);
-    expect(unturned).toHaveLength(7);
-    for (let step = 0; step < 100; step++) {
-      b.shift = [step / 100, 0];
-      expect(blockMoveAllowed(b, b)).toBe(false);
-      expect(laidOut(b)).toEqual(unturned);
-    }
-  });
-
-  it("open: with no space between its buildings, as perimeter, corners or not", () => {
-    for (const more of [{}, { cornerBuildings: false }, { randomness: 70 }, { depth: 100, count: 7 },
-      { chamfered: true, shift: [0.1, 0] as [number, number] }]) {
-      const values = { count: 6, depth: 50, spacing: 0, seed: 1, ...more };
-      expect(laidOut(block("open", values))).toEqual(laidOut(block("perimeter", values)));
-    }
-  });
-
-  it("sparse: one at each node, shrunk by the spacing, shifted and turned, inside the block", () => {
-    const b = block("sparse", { rows: 2, columns: 4, spacing: 50 });
-    const bs = laidOut(b);
+describe("perimeter block", () => {
+  it("packs buildings of one area round the courtyard, corner ones bent round the corners", () => {
+    const bs = blockBuildings(block("perimeter", SQUARE), st);
     expect(bs).toHaveLength(8);
-    expect(round(bs[0].outline)).toEqual([[12.5, 12.5], [37.5, 12.5], [37.5, 37.5], [12.5, 37.5]]);
-    expect(blockAnchor(b)).toEqual([25, 25]);
-    // Shifted half a cell right: the last column goes out, partly.
-    b.shift = [0.5, 0];
-    expect(laidOut(b)).toHaveLength(6);
-    expect(blockAnchor(b)).toEqual([50, 25]);
-    // Turned by 45°: shrunk to fit its cell.
-    Object.assign(b, { shift: [0, 0], angle: 45, spacing: 0 });
-    const turned = laidOut(b);
-    expect(turned).toHaveLength(8);
-    const [x1, y1, x2, y2] = boundingBox(turned[0].outline);
-    expect(x2 - x1).toBeCloseTo(50);
-    expect(y2 - y1).toBeCloseTo(50);
+    // The band 14 deep round a courtyard 72 square, in 8 equal shares.
+    for (const bb of bs) expect(areaOf(bb)).toBeCloseTo((100 * 100 - 72 * 72) / 8, 6);
+    expect(bs.map((bb) => bb.outline.length).sort()).toEqual([4, 4, 4, 4, 6, 6, 6, 6]);
+    for (const bb of bs) expect(piecesArea(bb)).toBeCloseTo(areaOf(bb), 6);
+    expect(apart(bs)).toBe(true);
+    // A corner building reaches along the courtyard on both its arms.
+    const corner = bs.find((bb) => bb.outline.length === 6)!;
+    const inner = corner.outline.filter((p) => Math.abs(depthIn(p, SQUARE) - 14) < 1e-6);
+    expect(inner.length).toBeGreaterThanOrEqual(3);
   });
 
-  it("sparse: with randomness, shifted, the same buildings move together, stopping at the edge", () => {
-    const at = (sx: number) => block("sparse",
-      { randomness: 100, seed: 5, rows: 2, columns: 4, spacing: 40, shift: [sx, 0] });
-    const boxes = (b: Block) => laidOut(b).map((bb) => boundingBox(bb.outline));
-    const start = boxes(at(0));
-    expect(start).toHaveLength(8);
-    // Each moves by as much as the shift (a cell is 50), none goes and none comes, while all fit.
-    let last = at(0);
-    let sx = 0;
-    while (blockMoveAllowed(last, at(sx + 0.01))) {
-      sx += 0.01;
-      last = at(sx);
-      const moved = boxes(last);
-      expect(moved).toHaveLength(8);
-      moved.forEach(([x1, y1], i) => {
-        expect(x1).toBeCloseTo(start[i][0] + sx * 50);
-        expect(y1).toBeCloseTo(start[i][1]);
-      });
+  it("is no deeper than 14 m; one building is a ring round the courtyard", () => {
+    const deep = blockBuildings(block("perimeter", SQUARE, { depth: 30 }), st);
+    expect(deep).toEqual(blockBuildings(block("perimeter", SQUARE), st));
+    const [ring] = blockBuildings(block("perimeter", SQUARE, { count: 1 }), st);
+    expect(ring.outline).toEqual(SQUARE);
+    expect(area(ring.hole!)).toBeCloseTo(72 * 72, 6);
+    // On a scale where 14 m is 140 px, 60 px deep leaves no courtyard: the whole block.
+    const fine = { ...st, metersPerPixel: 0.1 };
+    const [whole] = blockBuildings(block("perimeter", SQUARE, { count: 1, depth: 60 }), fine);
+    expect(whole.hole).toBeUndefined();
+    expect(piecesArea(whole)).toBeCloseTo(100 * 100, 6);
+  });
+
+  it("with no courtyard, buildings from either side meet back to back", () => {
+    const narrow: Point[] = [[0, 0], [200, 0], [200, 20], [0, 20]];
+    const b = block("perimeter", narrow);
+    const bs = blockBuildings(b, st);
+    expect(bs.length).toBeGreaterThan(4);
+    expect(bs.reduce((s, bb) => s + piecesArea(bb), 0)).toBeCloseTo(200 * 20, 6);
+    expect(apart(bs)).toBe(true);
+    expect(blockShortfall(b, st)).toBe(8 - bs.length);
+  });
+
+  it("chamfered, concave or random, its buildings fill the band inside the block, never overlapping", () => {
+    for (const b of [block("perimeter", RECT, { chamfered: true }), block("perimeter", NOTCHED),
+      block("perimeter", NOTCHED, { randomness: 100, count: 10 })]) {
+      const outline = blockOutline(b);
+      const bs = blockBuildings(b, st);
+      expect(bs.length).toBe(b.count);
+      expect(apart(bs)).toBe(true);
+      for (const bb of bs) {
+        expect(piecesArea(bb)).toBeCloseTo(areaOf(bb), 6);
+        for (const p of bb.pieces) expect(pointInPolygon(polygonCenter(p), outline)).toBe(true);
+        // 14 in from the sides: in from a concave corner of 224°, 14 / sin(112°).
+        for (const p of bb.outline) expect(depthIn(p, outline)).toBeLessThan(14 / Math.sin((112 * Math.PI) / 180) + 1e-6);
+      }
     }
-    // Stopped where one would go out of the block next.
-    expect(sx).toBeLessThan(0.4);
-    expect(laidOut(at(sx + 0.01)).length).toBeLessThan(8);
   });
 
-  it("has its anchor across the middle of the top side, halfway through the depth", () => {
-    expect(blockAnchor(block("perimeter", { depth: 50 }))).toEqual([100, 12.5]);
+  it("randomness varies the buildings' widths and depths, the largest up to twice the smallest", () => {
+    const bs = blockBuildings(block("perimeter", RECT, { randomness: 100, count: 10 }), st);
+    expect(bs).toHaveLength(10);
+    const areas = bs.map(areaOf);
+    expect(Math.max(...areas) / Math.min(...areas)).toBeGreaterThan(1.1);
+    expect(Math.max(...areas) / Math.min(...areas)).toBeLessThan(4.5);
+    const deepest = bs.map((bb) => Math.max(...bb.outline.map((p) => depthIn(p, RECT))));
+    expect(Math.min(...deepest)).toBeLessThan(13);
+    expect(Math.min(...deepest)).toBeGreaterThanOrEqual(7 - 1e-6);
+    expect(Math.max(...deepest)).toBeLessThanOrEqual(14 + 1e-6);
+  });
+
+  it("has fewer buildings if they would be narrower along the courtyard than a building may be", () => {
+    // The courtyard 288 round: 20 buildings fit 5 px wide, fewer 20 px wide (5 m at 0.25 m per px).
+    const b = block("perimeter", SQUARE, { count: 20 });
+    expect(blockBuildings(b, st)).toHaveLength(20);
+    expect(blockShortfall(b, st)).toBe(0);
+    const fine = { ...st, metersPerPixel: 0.25 };
+    const fitted = blockBuildings(b, fine);
+    expect(fitted.length).toBeLessThan(15);
+    expect(fitted.length).toBeGreaterThan(4);
+    expect(blockShortfall(b, fine)).toBe(20 - fitted.length);
+  });
+});
+
+describe("open block", () => {
+  it("gives up its spacing to lanes between the buildings, their ends cut straight across", () => {
+    const packed = blockBuildings(block("open", RECT, { spacing: 0 }), st);
+    expect(packed).toEqual(blockBuildings(block("perimeter", RECT), st));
+    const bs = blockBuildings(block("open", RECT, { spacing: 50 }), st);
+    expect(bs).toHaveLength(8);
+    expect(apart(bs)).toBe(true);
+    const total = (list: BlockBuilding[]) => list.reduce((s, bb) => s + areaOf(bb), 0);
+    expect(total(bs) / total(packed)).toBeGreaterThan(0.4);
+    expect(total(bs) / total(packed)).toBeLessThan(0.75);
+  });
+
+  it("may be deeper than 14 m if all lanes are at least 3 m wide", () => {
+    const big: Point[] = [[0, 0], [300, 0], [300, 300], [0, 300]];
+    const deepest = (bs: BlockBuilding[]) => Math.max(...bs.flatMap((bb) => bb.outline.map((p) => depthIn(p, big))));
+    expect(deepest(blockBuildings(block("open", big, { spacing: 50, depth: 30 }), st))).toBeCloseTo(30, 6);
+    // Lanes of a few px... a 1 % spacing leaves lanes narrower than 3 m: capped.
+    expect(deepest(blockBuildings(block("open", big, { spacing: 1, depth: 30 }), st))).toBeCloseTo(14, 6);
+  });
+});
+
+describe("suburban block", () => {
+  it("is split into plots along its central line, each with a house inside it", () => {
+    const b = block("suburban", RECT);
+    const plots = suburbanPlots(b, st);
+    expect(plots).toHaveLength(8);
+    expect(plots.reduce((s, p) => s + area(p), 0)).toBeCloseTo(200 * 100, 6);
+    const houses = blockBuildings(b, st);
+    expect(houses.length).toBeGreaterThan(4);
+    for (const h of houses) {
+      expect(plots.some((p) => h.outline.every((q) => pointInPolygon(q, p) || depthIn(q, p) < 1e-6))).toBe(true);
+    }
+    // One plot is the whole block.
+    expect(suburbanPlots(block("suburban", RECT, { count: 1 }), st)).toEqual([RECT]);
+    // Spacing 100: no houses.
+    expect(blockBuildings(block("suburban", RECT, { spacing: 100 }), st)).toEqual([]);
+  });
+
+  it("splits a concave block, and keeps random houses within their plots", () => {
+    const b = block("suburban", NOTCHED, { randomness: 100, spacing: 20, offset: 50 });
+    const plots = suburbanPlots(b, st);
+    expect(plots.length).toBeGreaterThan(4);
+    expect(plots.reduce((s, p) => s + area(p), 0)).toBeCloseTo(area(NOTCHED), 6);
+    for (const h of blockBuildings(b, st)) {
+      expect(plots.some((p) => h.outline.every((q) => pointInPolygon(q, p) || depthIn(q, p) < 1e-6))).toBe(true);
+    }
+  });
+});
+
+describe("sparse block", () => {
+  it("has one building at each node of its grid over its frame, shrunk by the spacing, inside the block", () => {
+    const bs = blockBuildings(block("sparse", RECT, { rows: 2, columns: 4, spacing: 40 }), st);
+    expect(bs).toHaveLength(8);
+    // Cells 50 by 50, buildings 30 by 30, in the middle of each.
+    expect(bs[0].outline).toEqual([[10, 10], [40, 10], [40, 40], [10, 40]]);
+    // In a concave block, only those wholly inside it.
+    const notched = blockBuildings(block("sparse", NOTCHED, { rows: 4, columns: 4, spacing: 20 }), st);
+    expect(notched.length).toBeLessThan(16);
+    for (const bb of notched) for (const p of bb.outline) expect(pointInPolygon(p, NOTCHED)).toBe(true);
+  });
+
+  it("lays its grid in the smallest rectangle round it, along its first side when as small", () => {
+    expect(blockFrame({ points: RECT })).toEqual({ origin: [0, 0], u: [1, 0], v: [0, 1], w: 200, h: 100 });
+    const a = Math.PI / 6;
+    const turned = RECT.map(([x, y]): Point => [x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a)]);
+    const frame = blockFrame({ points: turned });
+    expect(frame.u[0]).toBeCloseTo(Math.cos(a));
+    expect(frame.w).toBeCloseTo(200);
+    expect(frame.h).toBeCloseTo(100);
+  });
+
+  it("has an anchor at its first node, moving all buildings together, stopping at the edge", () => {
+    const b = block("sparse", RECT, { rows: 2, columns: 4, spacing: 40 });
+    expect(blockAnchor(b)).toEqual([25, 25]);
+    expect(blockAnchor({ ...b, shift: [0.1, 0] })).toEqual([30, 25]);
+    // 10 px of room each way: a fifth of a cell is the most.
+    expect(blockMoveAllowed(b, { ...b, shift: [0.2, 0] })).toBe(true);
+    expect(blockMoveAllowed(b, { ...b, shift: [0.25, 0] })).toBe(false);
+    // Others have no anchor.
+    expect(blockMoveAllowed(block("perimeter", RECT), block("perimeter", RECT))).toBe(false);
   });
 });
