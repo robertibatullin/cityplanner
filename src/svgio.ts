@@ -423,7 +423,13 @@ function parseLabelPositions(g: Element): number[] {
   return labels.length > 0 ? labels : [0.5];
 }
 
+/** Files of version 1.0.8 and before called the architectural monument "Museum". */
+function adoptLandmarkKind(el: Element, attr: string): void {
+  if (el.getAttribute(attr) === "Museum") el.setAttribute(attr, "Architectural monument");
+}
+
 function parseLandmark(g: Element): Landmark {
+  adoptLandmarkKind(g, "data-kind");
   const kind = parseEnum<LandmarkKind | IconlessKind>(g, "data-kind", [...LANDMARK_KINDS, ...ICONLESS_KINDS]);
   return {
     id: requiredNumber(g, "data-landmark"),
@@ -471,6 +477,7 @@ function parseShaped<S extends AnyShape>(
 }
 
 function parseBuilding(el: Element): Building {
+  adoptLandmarkKind(el, "data-icon");
   const icon = el.getAttribute("data-icon") as LandmarkKind | null;
   if (icon !== null && !LANDMARK_KINDS.includes(icon)) malformed("data-icon", icon);
   return { ...parseShaped<BuildingShape>(el, "building", BUILDING_SHAPES), icon };

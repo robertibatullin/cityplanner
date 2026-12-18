@@ -52,8 +52,8 @@ describe("Menu bar", () => {
     expect(menuLabels("Buildings", "Building").slice(-2)).toEqual(["H-shape", "Castle"]);
     expect(menuLabels("Buildings", "Building", "Castle", "Rectangle")).toEqual(["Plain corners", "Bastions", "Round towers"]);
     expect(menuLabels("Areas")).toEqual(["District", "Park"]);
-    expect(menuLabels("Landmark")).toEqual(["Church", "Factory", "Government", "Monument", "Museum", "Science",
-      "Theatre"]);
+    expect(menuLabels("Landmark")).toEqual(["Architectural monument", "Church", "Factory", "Government", "Monument", "Mosque",
+      "Science", "Synagogue", "Theatre"]);
   });
 
   it("chooses a tool with its settings, and checks it and its groups", () => {

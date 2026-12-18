@@ -6,7 +6,7 @@ import {
   alignInnerCorners, areaCenter, bastionOutline, boundingBox, type Box, boxesOverlap, castleParts, closedCurvePoints,
   closeLine,
   convexPieces, curvePoints, edgeCorners, edgeDistance, fitSea, joinLines, type Junction, junctionKey,
-  minWidth, narrowestPart, nearestEdgePoint, pathLength, type Point, pointInPolygon, pointOnPath, polygonCenter,
+  minWidth, narrowestPart, nearestEdgePoint, nearestOnPath, pathLength, type Point, pointInPolygon, pointOnPath, polygonCenter,
   projectOnPath, resizeBox, roadOutline, roadSides, rotatePoint, seaOutline, shapeBox,
   shapeFits, shapeOutline, sharedAreas, signedArea, splitLine, squareCorner, stationEnds, symmetricShape,
   turnRadius, withShapeCache, loopRadius, MIN_LOOP_RADIUS, isWet, junctionMiddle,
@@ -17,7 +17,8 @@ import {
 } from "./blocks";
 import {
   controlPoints, fitGrid, fitStation, freeLabelPos, labelPosAt, labelsApart, mapPoints,
-  MIN_STREET_LENGTH, movableRefs, pageMap, partFrame, shiftObject, stationPoint, stationRailways, tooShort,
+  MIN_STREET_LENGTH, movableRefs, pageMap, partFrame, type PointList, shiftObject, stationPoint, stationRailways, tooShort,
+  withoutPoint, withPoint,
 } from "./edits";
 import { curvedControls, enclosureAt } from "./enclosure";
 import { fringeCourse, isBay, nearestShoreEnd, onWater, shorePoint, type ShoreRun, shoreRuns } from "./shores";
@@ -145,6 +146,16 @@ export const CLASH_MESSAGES = {
 type Shaped = keyof typeof CLASH_MESSAGES;
 
 export const LABEL_OVERLAP_MESSAGE = "There is no room for another label anywhere along it: labels cannot overlap.";
+
+/** Deleting and inserting points (see Editor.deletePoint, insertPoint), refused. */
+export const FEW_POINTS_MESSAGE = "A line keeps at least 2 points, a polygon 3: this point cannot be deleted.";
+export const FIXED_POINT_MESSAGE =
+  "A shoreline's ends, on the canvas edge, and a railway's end at its station cannot be deleted.";
+export const CLOSE_POINTS_MESSAGE = "Two points of a line or polygon cannot be this close.";
+export const POINT_SHAPE_MESSAGE = "The shape this would give is not allowed.";
+
+/** A double click this close (screen px) to a polygon's outline puts a point in there (see Editor.insertPoint). */
+const POINT_REACH = 8;
 
 /** New water may not lie all on water, nor new land all on land (see Editor.wrongSurface). */
 export const SURFACE_MESSAGES = {
@@ -456,6 +467,8 @@ export class Editor {
    * resting mouse, so the keys go on moving it.
    */
   private hovered: { ref: ObjectRef; index: number } | null = null;
+  /** Where the mouse was last over the drawing area, window px (see renameDrawn). */
+  private mouseAt: Point = [0, 0];
   /** The junctions of the map as drawn. */
   junctions: Junction[] = [];
   /** The map as last laid out (see render.mapLayout): how its ways meet at its junctions, their interchanges. */
@@ -494,6 +507,8 @@ export class Editor {
     host.addEventListener("contextmenu", (e) => this.onContextMenu(e));
     document.addEventListener("mousemove", (e) => this.onDragMove(e));
     document.addEventListener("mouseup", () => this.onDragEnd());
+    // Caught first, before the press is handled anywhere (see dropMissedDrag).
+    document.addEventListener("mousedown", () => this.dropMissedDrag(), true);
     this.redraw();
   }
 
@@ -1295,9 +1310,11 @@ export class Editor {
     const points: Point[] = [[sx, sy], [x, y]];
     if (this.waterWrong(points)) return;
     this.saveUndo();
-    this.drawn(this.map.addStreet(points));
+    const street = this.map.addStreet(points);
+    this.drawn(street);
     this.pending = [];
     this.changed();
+    this.renameDrawn({ kind: "street", id: street.id });
   }
 
   /** The waterway tool would draw a waterway all on water: alerts (see wrongSurface). */
@@ -1308,6 +1325,17 @@ export class Editor {
   /** The street just drawn: made a waterway if the waterway tool drew it. */
   private drawn(street: Street): void {
     if (this.currentTool === "waterway") this.map.asWaterway(street);
+  }
+
+  /**
+   * An object just drawn, its name given automatically ("Street #n"): its
+   * name editor opens at once, since such a name is usually changed right
+   * away (see editName): over its label, or with none on screen, where the
+   * mouse was last. Nameless objects (see hasName) open none. Call it once
+   * the map is drawn anew (after changed).
+   */
+  private renameDrawn(ref: ObjectRef): void {
+    if (this.hasName(ref)) this.editName(ref, this.mouseAt);
   }
 
   /**
@@ -1322,9 +1350,10 @@ export class Editor {
       const { points, clockwise, corners } = this.seaOf(this.pending, [x, y]);
       if (this.wrongSurface(seaInnerPoints(points), !this.map.openSea)) return;
       this.saveUndo();
-      this.map.addSea(points, clockwise, corners);
+      const sea = this.map.addSea(points, clockwise, corners);
       this.pending = [];
       this.changed();
+      this.renameDrawn({ kind: "sea", id: sea.id });
       return;
     }
     if (this.pending.length === 0) {
@@ -1408,9 +1437,10 @@ export class Editor {
       return;
     }
     this.saveUndo();
-    this.map.addFringe(this.fringeType, course);
+    const fringe = this.map.addFringe(this.fringeType, course);
     this.pending = [];
     this.changed();
+    this.renameDrawn({ kind: "fringe", id: fringe.id });
   }
 
   /**
@@ -1426,14 +1456,16 @@ export class Editor {
   }
 
   /**
-   * Place a landmark of the current kind at (x, y). One with no icon opens
-   * the name editor, to type its label: at window point `at` if given.
+   * Place a landmark of the current kind at (x, y); its name editor opens
+   * (see renameDrawn): over its label, or with none on screen, at window
+   * point `at` if given.
    */
   placeLandmark(x: number, y: number, at?: Point): void {
     this.saveUndo();
     const l = this.map.addLandmark(this.landmarkKind, x, y);
     this.changed();
-    if (isIconless(l.kind)) this.editName({ kind: "landmark", id: l.id }, at);
+    if (at) this.mouseAt = at;
+    this.renameDrawn({ kind: "landmark", id: l.id });
   }
 
   /**
@@ -1465,9 +1497,11 @@ export class Editor {
     }
     if (this.waterWrong(corners)) return;
     this.saveUndo();
-    this.drawn(this.map.addRing(corners));
+    const ring = this.map.addRing(corners);
+    this.drawn(ring);
     this.pending = [];
     this.changed();
+    this.renameDrawn({ kind: "street", id: ring.id });
   }
 
   /**
@@ -1502,16 +1536,17 @@ export class Editor {
     if (tool === "basin" && this.wrongSurface(points, true)) return;
     this.saveUndo();
     const basinShape = this.shapeKind as BasinShape;
-    if (tool === "building") this.map.addBuilding(shape, points);
-    else if (tool === "castle") this.map.addCastle(castle.shape, castle.towers, castle.points);
-    else if (tool === "square") this.map.addSquare(shape as ShapeKind, points);
-    else if (tool === "island") this.map.addIsland(basinShape, points, this.islandType(points));
-    else {
-      const bay = isBay(shapeOutline(basinShape, points), this.map.shores());
-      this.map.addBasin(basinShape, points, bay);
-    }
+    const added: ObjectRef = tool === "building" ? { kind: "building", id: this.map.addBuilding(shape, points).id }
+      : tool === "castle" ? { kind: "castle", id: this.map.addCastle(castle.shape, castle.towers, castle.points).id }
+      : tool === "square" ? { kind: "square", id: this.map.addSquare(shape as ShapeKind, points).id }
+      : tool === "island" ? { kind: "island", id: this.map.addIsland(basinShape, points, this.islandType(points)).id }
+      : {
+        kind: "basin",
+        id: this.map.addBasin(basinShape, points, isBay(shapeOutline(basinShape, points), this.map.shores())).id,
+      };
     this.pending = [];
     this.changed();
+    this.renameDrawn(added);
   }
 
   /**
@@ -2035,12 +2070,17 @@ export class Editor {
       if (pts.length >= 3) this.addBlock(pts);
       return;
     }
+    let added: ObjectRef | null = null;
     if (this.drawsOpenLine) {
       if (pts.length < 2) return;
       if (this.waterWrong(pts)) return;
       this.saveUndo();
       if (tool === "railway") this.map.addRailway(pts);
-      else this.drawn(this.map.addStreet(pts, this.drawsCurve ? innerIndexes(pts) : []));
+      else {
+        const street = this.map.addStreet(pts, this.drawsCurve ? innerIndexes(pts) : []);
+        this.drawn(street);
+        added = { kind: "street", id: street.id };
+      }
     } else if (this.drawsShape && !this.drawsBox) {
       if (pts.length >= 3) this.addShape(pts);
       return;
@@ -2048,8 +2088,8 @@ export class Editor {
       if (pts.length < 3) return;
       if (tool === "district" && !this.districtStepAllowed(pts[pts.length - 1], pts[0])) return;
       this.saveUndo();
-      if (tool === "park") this.map.addPark(pts);
-      else if (tool === "district") this.map.addDistrict(pts);
+      if (tool === "park") added = { kind: "park", id: this.map.addPark(pts).id };
+      else if (tool === "district") added = { kind: "district", id: this.map.addDistrict(pts).id };
       else fitGrid(this.map, this.map.addGrid(this.gridType, pts, this.gridWater));
     } else if (tool === "area" || tool === "population") {
       if (pts.length < 3) return;
@@ -2067,6 +2107,7 @@ export class Editor {
     }
     this.pending = [];
     this.changed();
+    if (added) this.renameDrawn(added);
   }
 
   toMapPoint(clientX: number, clientY: number): Point | null {
@@ -2079,6 +2120,7 @@ export class Editor {
   private onClick(e: MouseEvent): void {
     // With Space held, the left button pans (see startPan).
     if (e.button !== 0 || this.currentTool === "select" || this.spaceHeld) return;
+    this.mouseAt = [e.clientX, e.clientY];
     this.noGridSnap = e.altKey;
     const raw = this.toMapPoint(e.clientX, e.clientY);
     if (!raw) return;
@@ -2099,6 +2141,7 @@ export class Editor {
 
   private onMouseMove(e: MouseEvent): void {
     this.hovered = this.handleAt(e.target) ?? null;
+    this.mouseAt = [e.clientX, e.clientY];
     if (!this.preview) return;
     this.noGridSnap = e.altKey;
     const p = this.toMapPoint(e.clientX, e.clientY);
@@ -2255,6 +2298,17 @@ export class Editor {
       this.editName(named, [e.clientX, e.clientY]);
       return;
     }
+    // A double click on the selected object's line or outline puts a point in there (see insertPoint).
+    const sel0 = this.selection;
+    const twice = e.detail >= 2 && !e.ctrlKey && !handle ? this.objectAt(target) : undefined;
+    const at = twice && sel0 && "id" in sel0 && sel0.kind !== "label" && sameRef(sel0, twice)
+      ? this.toMapPoint(e.clientX, e.clientY) : null;
+    // A railway network's: into the railway double-clicked, not its station.
+    const into = twice?.kind === "station" ? this.partAt(target) : twice;
+    if (into && into.kind !== "station" && at && this.onOutline(into, at) && this.insertPoint(into, at)) {
+      e.preventDefault();
+      return;
+    }
     if (handle) {
       const along = e.ctrlKey
         ? this.moveAlong(handle.ref, handle.index) ?? this.moveSquare(handle.ref, handle.index)
@@ -2352,6 +2406,19 @@ export class Editor {
       box.remove();
       if (corners) this.selectInBox(...corners);
     });
+  }
+
+  /**
+   * A press while a drag or pan is still on: the release that should have
+   * ended it was missed (released outside the window, the window losing
+   * focus meanwhile). It ends now, as released where it was, but a drag that
+   * had not moved is no click: its click (in Layout, making the page under
+   * the old press active) would otherwise run at this press's release, far
+   * from where it was pressed.
+   */
+  private dropMissedDrag(): void {
+    if (this.drag) this.drag.click = undefined;
+    if (this.drag || this.pan) this.onDragEnd();
   }
 
   private onDragMove(e: MouseEvent): void {
@@ -3172,6 +3239,7 @@ export class Editor {
       station.railways.push(railway.id);
     }
     this.changed();
+    this.renameDrawn({ kind: "station", id: station.id });
   }
 
   // ---------- groups ----------
@@ -3679,12 +3747,203 @@ export class Editor {
   }
 
   /**
+   * The object's points that Delete deletes and a double click inserts (see
+   * deletePoint, insertPoint), or null if it has none to change so: those of
+   * a street, waterway or railway, not a ring (`ring` for a closed one, its
+   * first point repeated last; `least`, the fewest points it keeps, that
+   * repeat not counted), of a seashore's shoreline (a curve, all its inner
+   * points controls), and the vertices of a park, district, street or
+   * waterway grid, city block, or a polygon or curved polygon building,
+   * castle, square, basin or island. `fixed`: the points that cannot be
+   * deleted: a shoreline's ends, on the canvas edge, and a network railway's
+   * end attached to its station.
+   */
+  private pointList(ref: ObjectRef): { list: PointList; ring: boolean; least: number; fixed: number[] } | null {
+    if (ref.kind === "street") {
+      const s = this.map.get("street", ref.id);
+      if (!s || s.ring) return null;
+      return s.closed
+        ? { list: { points: s.points.slice(0, -1), controls: s.controls }, ring: true, least: 3, fixed: [] }
+        : {
+          list: { points: s.points, controls: s.controls }, ring: false, least: 2,
+          fixed: this.map.stationOf(s.id) ? [0] : [],
+        };
+    }
+    if (ref.kind === "sea") {
+      const sea = this.map.get("sea", ref.id);
+      if (!sea || sea.points.length < 2) return null;
+      const last = sea.points.length - 1;
+      return { list: { points: sea.points, controls: innerIndexes(sea.points) }, ring: false, least: 2, fixed: [0, last] };
+    }
+    const k = ref.kind;
+    const polygonal = k === "park" || k === "district" || k === "grid" || k === "block" || k === "building"
+      || k === "castle" || k === "square" || k === "basin" || k === "island";
+    const area = polygonal ? this.map.get(k, ref.id) : undefined;
+    if (!area || !("points" in area) || ("shape" in area && isBoxShape(area.shape as AnyShape))) return null;
+    return { list: { points: area.points, controls: [] }, ring: true, least: 3, fixed: [] };
+  }
+
+  /**
+   * The object and index of its point (see pointList) that handle `index`
+   * of the selected object stands for, or null if none: a railway
+   * network's railway points (see edits.stationPoint), not its station's
+   * corners or centre; a centre, anchor or box corner stands for none.
+   */
+  private handlePoint(ref: ObjectRef, index: number): { ref: ObjectRef; index: number } | null {
+    if (ref.kind === "station") {
+      const s = this.map.get("station", ref.id);
+      if (!s || index < 4 || index >= this.controlPoints(ref).length - 1) return null;
+      const [r, k] = stationPoint(this.map, s, index);
+      return { ref: { kind: "street", id: r.id }, index: k };
+    }
+    const form = this.pointList(ref);
+    return form && index < form.list.points.length ? { ref, index } : null;
+  }
+
+  /**
+   * Give the object the points (see pointList): a closed street's first
+   * repeated last, never a control; a grid's streets laid out anew; a
+   * district's shared vertices left to the caller. Unless refused (see
+   * mayMove), with a message. One undo step.
+   */
+  private setPointList(ref: ObjectRef, { points, controls }: PointList): boolean {
+    if (ref.kind === "street") {
+      const s = this.map.get("street", ref.id)!;
+      this.saveUndo();
+      s.points = s.closed ? [...points, points[0]] : points;
+      s.controls = s.closed ? controls.filter((c) => c !== 0) : controls;
+    } else {
+      this.clashed = null;
+      if (!this.mayMove(ref, points)) {
+        this.tell(this.clashed ? CLASH_MESSAGES[this.clashed] : POINT_SHAPE_MESSAGE);
+        return false;
+      }
+      this.saveUndo();
+      const area = this.map.get(ref.kind, ref.id) as Park;
+      area.points = points;
+      if (ref.kind === "grid") fitGrid(this.map, this.map.get("grid", ref.id)!);
+      if (ref.kind === "sea") fitSea(this.map.get("sea", ref.id)!, this.map.width, this.map.height);
+    }
+    // Water and islands take what drawing them so would give (see settleSurfaces).
+    const refused = this.settleSurfaces([ref]);
+    if (refused) this.map = this.undoStack.pop()!;
+    this.changed();
+    if (refused) this.tell(refused);
+    return !refused;
+  }
+
+  /**
+   * Delete with the mouse over a handle of a point of the selected object
+   * (see pointList): that point goes. A curve reshapes, the points next to
+   * it keeping their roles; an end of a line takes its end segment with it.
+   * Refused, with a message, for a shoreline's end or a network railway's
+   * end at its station (see pointList), if a line would keep fewer than 2
+   * points, a polygon fewer than 3, two points of a line would come closer
+   * than MIN_STREET_LENGTH, or the shape would be refused as a drag of its
+   * points is (see mayMove). A vertex districts share goes from all of them.
+   * One undo step.
+   */
+  deletePoint(ref: ObjectRef, index: number): void {
+    const form = this.pointList(ref);
+    if (!form || index >= form.list.points.length) return;
+    const { list, ring, least, fixed } = form;
+    if (fixed.includes(index)) {
+      this.tell(FIXED_POINT_MESSAGE);
+      return;
+    }
+    if (list.points.length <= least) {
+      this.tell(FEW_POINTS_MESSAGE);
+      return;
+    }
+    const left = withoutPoint(list, index, ring);
+    if (!ring && index > 0 && index < list.points.length - 1 && tooShort(left.points, index - 1)) {
+      this.tell(CLOSE_POINTS_MESSAGE);
+      return;
+    }
+    if (ref.kind !== "district") {
+      this.setPointList(ref, left);
+      return;
+    }
+    const at = list.points[index];
+    const sharing = this.map.districts.filter((d) => d.points.some((p) => samePoint(p, at)));
+    if (sharing.some((d) => d.points.length <= least)) {
+      this.tell(FEW_POINTS_MESSAGE);
+      return;
+    }
+    this.saveUndo();
+    for (const d of sharing) d.points = d.points.filter((p) => !samePoint(p, at));
+    this.changed();
+  }
+
+  /**
+   * A double click on the selected object's line or outline (see pointList),
+   * at map point p: a point is put in there, on the segment between the two
+   * points next to it nearest p (see edits.withPoint): a control between
+   * curve controls, a corner on a straight segment. Refused, with a
+   * message, as close as MIN_STREET_LENGTH to either, or where the shape
+   * would be refused (see mayMove). On an edge districts share, the point
+   * goes into all of them. Returns false if the object has no such points.
+   */
+  insertPoint(ref: ObjectRef, p: Point): boolean {
+    const form = this.pointList(ref);
+    if (!form) return false;
+    const { list, ring } = form;
+    const added = withPoint(list, p, ring);
+    if (!added) {
+      this.tell(CLOSE_POINTS_MESSAGE);
+      return true;
+    }
+    if (ref.kind !== "district") {
+      this.setPointList(ref, added);
+      return true;
+    }
+    const { points, index } = added;
+    const [a, b, at] = [points[index - 1], points[(index + 1) % points.length], points[index]];
+    this.saveUndo();
+    const d = this.map.get("district", ref.id)!;
+    for (const e of this.map.districts) {
+      if (e === d) {
+        e.points = points;
+        continue;
+      }
+      const n = e.points.length;
+      const i = e.points.findIndex((v, k) => (samePoint(v, a) && samePoint(e.points[(k + 1) % n], b))
+        || (samePoint(v, b) && samePoint(e.points[(k + 1) % n], a)));
+      if (i >= 0) e.points = [...e.points.slice(0, i + 1), at, ...e.points.slice(i + 1)];
+    }
+    this.changed();
+    return true;
+  }
+
+  /**
+   * The map point p is on the selected object's line, or within POINT_REACH
+   * screen px of its outline (see insertPoint): its outline as drawn, a
+   * curved polygon's curve, a seashore's shoreline (not the canvas edge).
+   */
+  private onOutline(ref: ObjectRef, p: Point): boolean {
+    if (ref.kind === "street") return true; // clicked on its band
+    const area = this.map.get(ref.kind, ref.id);
+    if (!area || !("points" in area)) return false;
+    const ring = "shape" in area ? shapeOutline(area.shape, area.points) : area.points;
+    const outline = ref.kind === "sea" ? curvePoints(area.points) : [...ring, ring[0]];
+    return nearestOnPath(outline, p).dist <= POINT_REACH / this.zoom;
+  }
+
+  /**
    * Delete the selected object, or objects, or group, in Draw. Names and junctions
    * belong to streets: not deletable. A railway of a railway network goes
-   * only with the whole network.
+   * only with the whole network. With the mouse over the handle of one of
+   * the selected object's points, that point only (see deletePoint).
    */
   deleteSelected(): void {
+    const hovered = this.hovered;
     const sel = this.selection;
+    const point = this.currentMode === "draw" && this.currentTool === "select" && hovered && sel && "id" in sel
+      && sel.kind !== "label" && sameRef(sel, hovered.ref) ? this.handlePoint(hovered.ref, hovered.index) : null;
+    if (point) {
+      this.deletePoint(point.ref, point.index);
+      return;
+    }
     if (this.currentMode !== "draw" || !sel || sel.kind === "label" || sel.kind === "junction"
       || sel.kind === "interchange") {
       return;

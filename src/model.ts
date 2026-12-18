@@ -154,7 +154,7 @@ export function hasLabel(o: { name: string; labelMode?: LabelMode }): boolean {
 }
 
 export const LANDMARK_KINDS = [
-  "Monument", "Church", "Museum", "Theatre", "Government", "Factory", "Science",
+  "Monument", "Church", "Mosque", "Synagogue", "Architectural monument", "Theatre", "Government", "Factory", "Science",
 ] as const;
 export type LandmarkKind = (typeof LANDMARK_KINDS)[number];
 

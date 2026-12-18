@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeContextMenu } from "../src/contextMenu";
 import { type FormField } from "../src/dialogs";
 import {
-  CLASH_MESSAGES, Editor, ISLAND_QUAY_MESSAGE, LABEL_OVERLAP_MESSAGE, MIN_PAGE_SIZE, OTHER_SHORE_MESSAGE, PASTE_OFFSET, SLOT_MESSAGES,
+  CLASH_MESSAGES, Editor, FEW_POINTS_MESSAGE, FIXED_POINT_MESSAGE, ISLAND_QUAY_MESSAGE, LABEL_OVERLAP_MESSAGE, MIN_PAGE_SIZE, OTHER_SHORE_MESSAGE, PASTE_OFFSET, SLOT_MESSAGES,
   SMALL_PAGE_MESSAGE, SURFACE_MESSAGES,
 } from "../src/editor";
 import { findJunctions, narrowestPart, pairJunctions, type Point, shapeOutline } from "../src/geometry";
@@ -29,6 +29,7 @@ beforeEach(() => {
 
 afterEach(() => {
   closeContextMenu();
+  document.querySelector("input.name-editor")?.remove(); // one an object drawn opened
   host.remove();
   vi.restoreAllMocks();
 });
@@ -41,6 +42,11 @@ function meet(a: Way, b: Way, n = 0): number | null {
 function drawStreet(): void {
   editor.streetClick(0, 50);
   editor.streetClick(200, 50);
+}
+
+/** Close the name editor an object just drawn opened (see Editor.renameDrawn), keeping its name. */
+function closeNameEditor(): void {
+  document.querySelector("input.name-editor")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
 }
 
 function rightClick(el: Element): void {
@@ -712,10 +718,35 @@ describe("Street label", () => {
 
   beforeEach(() => {
     drawStreet();
+    // A street just drawn opens its name editor: closed here, its name kept.
+    expect(nameEditor()?.value).toBe("Street #1");
+    closeNameEditor();
     editor.tool = "select";
   });
 
   afterEach(() => nameEditor()?.remove());
+
+  it("opens its name editor when its street is drawn, over the label", () => {
+    nameEditor()?.remove();
+    editor.tool = "street";
+    editor.streetClick(100, 300);
+    editor.streetClick(400, 300);
+    expect(editor.selection).toEqual({ kind: "label", of: "street", id: 2 });
+    const input = nameEditor()!;
+    expect(input.value).toBe("Street #2");
+    input.value = "Elm";
+    key(input, "Enter");
+    expect(editor.map.streets[1].name).toBe("Elm");
+  });
+
+  it("opens no name editor for a nameless object drawn: a railway", () => {
+    editor.tool = "railway";
+    editor.curveClick(100, 300);
+    editor.curveClick(400, 300);
+    editor.finishDrawing();
+    expect(editor.map.streets[1].type).toBe("railway");
+    expect(nameEditor()).toBeNull();
+  });
 
   it("is selected with its street when clicked, and edited in place when double-clicked", () => {
     clickLabel();
@@ -786,11 +817,141 @@ describe("Street label", () => {
   });
 });
 
+describe("Points deleted and inserted", () => {
+  /** The mouse over handle `index` of the selected object, then Delete. */
+  function deleteAt(index: number): void {
+    host.querySelector(`circle.handle[data-handle="${index}"]`)!
+      .dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+    editor.deleteSelected();
+  }
+
+  /** A double click at map (x, y) on the element (the view maps window px 1:1). */
+  function doubleClickAt(el: Element, x: number, y: number): void {
+    for (const detail of [1, 2]) {
+      el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, detail, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    }
+  }
+
+  it("Delete over a handle deletes a line's point, not the line; an end takes its segment; at least 2 stay", () => {
+    const s = editor.map.addStreet([[0, 0], [100, 0], [200, 100], [300, 100]], [1, 2]);
+    editor.tool = "select";
+    editor.select({ kind: "street", id: s.id });
+    deleteAt(1);
+    expect(editor.map.streets[0]).toMatchObject({ points: [[0, 0], [200, 100], [300, 100]], controls: [1] });
+    deleteAt(2);
+    expect(editor.map.streets[0]).toMatchObject({ points: [[0, 0], [200, 100]], controls: [] });
+    let told = "";
+    editor.tell = (m) => { told = m; };
+    deleteAt(0);
+    expect(editor.map.streets[0].points).toHaveLength(2);
+    expect(told).toBe(FEW_POINTS_MESSAGE);
+    editor.undo();
+    expect(editor.map.streets[0].points).toHaveLength(3);
+    // Not over a handle: the street itself goes.
+    editor.select({ kind: "street", id: s.id });
+    host.querySelector("rect.land")!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+    editor.deleteSelected();
+    expect(editor.map.streets).toHaveLength(0);
+  });
+
+  it("a double click on the selected line puts a point in: a corner on a straight one, one undo step", () => {
+    const s = editor.map.addStreet([[0, 100], [400, 100]]);
+    editor.redraw();
+    editor.tool = "select";
+    editor.select({ kind: "street", id: s.id });
+    doubleClickAt(host.querySelector("g.street polygon")!, 150, 104);
+    expect(editor.map.streets[0]).toMatchObject({ points: [[0, 100], [150, 100], [400, 100]], controls: [] });
+    editor.undo();
+    expect(editor.map.streets[0].points).toHaveLength(2);
+  });
+
+  it("a polygon's vertex deleted and one inserted on its outline; a district's shared ones in both", () => {
+    const left = editor.map.addDistrict([[0, 0], [200, 0], [200, 100], [200, 200], [0, 200]]);
+    editor.map.addDistrict([[200, 0], [400, 0], [400, 200], [200, 200], [200, 100]]);
+    editor.redraw();
+    editor.tool = "select";
+    editor.select({ kind: "district", id: left.id });
+    deleteAt(2); // (200, 100), shared
+    expect(editor.map.districts.map((d) => d.points.length)).toEqual([4, 4]);
+    expect(editor.map.districts[1].points).not.toContainEqual([200, 100]);
+    // Put back on the shared edge: in both.
+    editor.insertPoint({ kind: "district", id: left.id }, [203, 60]);
+    expect(editor.map.districts[0].points).toEqual([[0, 0], [200, 0], [200, 60], [200, 200], [0, 200]]);
+    expect(editor.map.districts[1].points).toEqual([[200, 0], [400, 0], [400, 200], [200, 200], [200, 60]]);
+    // A park: a double click inside, far from the outline, puts none in.
+    const park = editor.map.addPark([[500, 0], [700, 0], [700, 200], [500, 200]]);
+    editor.redraw();
+    editor.select({ kind: "park", id: park.id });
+    doubleClickAt(host.querySelector(`[data-park="${park.id}"]`)!, 600, 100);
+    expect(editor.map.parks[0].points).toHaveLength(4);
+    doubleClickAt(host.querySelector(`[data-park="${park.id}"]`)!, 600, 3);
+    expect(editor.map.parks[0].points).toEqual([[500, 0], [600, 0], [700, 0], [700, 200], [500, 200]]);
+  });
+
+  it("a seashore's shoreline: inner points deleted and inserted as a curve's; its ends on the canvas edge not deleted", () => {
+    editor.map.width = 800;
+    editor.map.height = 600;
+    const sea = editor.map.addSea([[0, 300], [200, 250], [400, 350], [600, 250], [800, 300]], true, []);
+    editor.redraw();
+    editor.tool = "select";
+    editor.select({ kind: "sea", id: sea.id });
+    let told = "";
+    editor.tell = (m) => { told = m; };
+    deleteAt(0);
+    deleteAt(4);
+    expect(editor.map.seas[0].points).toHaveLength(5);
+    expect(told).toBe(FIXED_POINT_MESSAGE);
+    deleteAt(2);
+    expect(editor.map.seas[0].points).toEqual([[0, 300], [200, 250], [600, 250], [800, 300]]);
+    expect(editor.insertPoint({ kind: "sea", id: sea.id }, [400, 255])).toBe(true);
+    expect(editor.map.seas[0].points).toEqual([[0, 300], [200, 250], [400, 250], [600, 250], [800, 300]]);
+  });
+
+  it("a network railway: its points deleted and inserted, but not its end at the station", () => {
+    const station = editor.map.addStation([[100, 100], [200, 100], [200, 140], [100, 140]], 1);
+    const r = editor.map.addRailway([[100, 120], [0, 120], [-100, 200]]);
+    station.railways.push(r.id);
+    editor.redraw();
+    editor.tool = "select";
+    editor.select({ kind: "station", id: station.id });
+    // Handles: the station's 4 corners, then the railway's points but its attached end, then the centre.
+    deleteAt(4); // the railway's point (0, 120)
+    expect(editor.map.streets[0].points).toEqual([[100, 120], [-100, 200]]);
+    let told = "";
+    editor.tell = (m) => { told = m; };
+    deleteAt(4); // its free end: 2 points stay
+    expect(told).toBe(FEW_POINTS_MESSAGE);
+    expect(editor.map.streets[0].points).toHaveLength(2);
+    // A double click on the railway puts a point into it; the attached end is never deleted.
+    editor.insertPoint({ kind: "street", id: r.id }, [0, 160]);
+    const [start, inserted, end] = editor.map.streets[0].points;
+    expect([start, end]).toEqual([[100, 120], [-100, 200]]);
+    expect(inserted[0]).toBeCloseTo(0);
+    expect(inserted[1]).toBeCloseTo(160);
+    editor.deletePoint({ kind: "street", id: r.id }, 0);
+    expect(told).toBe(FIXED_POINT_MESSAGE);
+    expect(editor.map.streets[0].points[0]).toEqual([100, 120]);
+    // A station's corner stands for no point: Delete there deletes the network.
+    deleteAt(0);
+    expect([editor.map.stations.length, editor.map.streets.length]).toEqual([0, 0]);
+  });
+
+  it("a box shape has no points to delete: Delete over a corner deletes the building", () => {
+    const b = editor.map.addBuilding("rectangle", [[0, 0], [100, 0], [100, 60], [0, 60]]);
+    editor.tool = "select";
+    editor.select({ kind: "building", id: b.id });
+    deleteAt(0);
+    expect(editor.map.buildings).toHaveLength(0);
+  });
+});
+
 describe("Junction", () => {
   beforeEach(() => {
     drawStreet(); // (0,50)-(200,50)
     editor.streetClick(100, 0);
     editor.streetClick(100, 200);
+    closeNameEditor();
     editor.tool = "select";
   });
 
@@ -1040,15 +1201,15 @@ describe("Street control points", () => {
 describe("Landmark", () => {
   beforeEach(() => {
     editor.tool = "landmark";
-    editor.landmarkKind = "Museum";
+    editor.landmarkKind = "Architectural monument";
     editor.placeLandmark(100, 100);
   });
 
   it("is placed by a click and drawn as an icon over the streets", () => {
-    expect(editor.map.landmarks[0]).toMatchObject({ kind: "Museum", name: "Museum #1", x: 100 });
+    expect(editor.map.landmarks[0]).toMatchObject({ kind: "Architectural monument", name: "Architectural monument #1", x: 100 });
     const icon = host.querySelector('g.landmark[data-landmark="1"]')!;
     expect(icon.parentElement!.getAttribute("class")).toBe("landmarks");
-    expect(host.querySelector('text.label[data-landmark="1"]')?.textContent).toBe("Museum #1");
+    expect(host.querySelector('text.label[data-landmark="1"]')?.textContent).toBe("Architectural monument #1");
   });
 
   it("is selected, moved with its label, and deleted", () => {
@@ -1101,7 +1262,7 @@ describe("Landmark", () => {
     expect(host.querySelector("text.label[data-building]")).not.toBeNull();
     // Saved as the map's setting: the landmark kept as data, not shown.
     const saved = parseMap(serializeMap(editor.map));
-    expect([saved.iconsShown, saved.landmarks[0].name]).toEqual([false, "Museum #1"]);
+    expect([saved.iconsShown, saved.landmarks[0].name]).toEqual([false, "Architectural monument #1"]);
     editor.undo(); // one undo step
     expect(editor.map.iconsShown).toBe(true);
     expect(host.querySelector('text.label[data-landmark="1"]')).not.toBeNull();
@@ -1414,6 +1575,17 @@ describe("Draw and Layout", () => {
     // A label is selected, not a page activated.
     click(150, 150, host.querySelector('text.label[data-park="1"]')!);
     expect([editor.page, editor.selection]).toEqual([null, { kind: "park", id: 1 }]);
+  });
+
+  it("activates no page by a press whose release was missed, at a later release elsewhere", () => {
+    setUp();
+    newPage([100, 100, 300, 300]);
+    editor.setPage(null);
+    mouse("mousedown", 250, 250, host.querySelector("rect.land")!); // released outside the window: no mouseup
+    // The next press, outside the drawing area (the menu bar), and its release.
+    mouse("mousedown", 900, 5, document.body);
+    release();
+    expect(editor.page).toBeNull();
   });
 
   it("resizes the active page by a corner, the opposite one fixed, within the canvas; Ctrl keeps its proportions", () => {
@@ -2282,7 +2454,7 @@ describe("Building and square", () => {
     const building = () => host.querySelector("polygon.building")!;
     const asked = await openProperties(building(), { "Landmark icon": "Church" });
     expect(fieldLabels(asked)).toEqual(["Landmark icon"]);
-    expect(asked.fields[0]).toMatchObject({ value: "None", options: ["None", "Monument", "Church", "Museum", "Theatre",
+    expect(asked.fields[0]).toMatchObject({ value: "None", options: ["None", "Monument", "Church", "Mosque", "Synagogue", "Architectural monument", "Theatre",
       "Government", "Factory", "Science"] });
     expect(editor.map.buildings[0]).toMatchObject({ icon: "Church", labelDy: 20 });
     expect(host.querySelector('g.buildings path[data-building="1"]')).not.toBeNull();
@@ -2575,7 +2747,7 @@ describe("Groups", () => {
   it("a box selects the objects wholly inside it; an empty box nothing", () => {
     drawStreet(); // (0,50)-(200,50)
     editor.map.addLandmark("Church", 100, 100);
-    editor.map.addLandmark("Museum", 300, 100);
+    editor.map.addLandmark("Architectural monument", 300, 100);
     editor.tool = "select";
     editor.selectInBox([250, 0], [-10, 120]);
     expect(editor.selection).toEqual({
@@ -3705,6 +3877,7 @@ describe("Basins and bays, moved water and islands", () => {
     box("basin", 100, 100, 500, 500); // Basin #1, id 1
     box("island", 700, 100, 800, 200); // Hill #1, id 2
     box("island", 900, 100, 1000, 200); // Hill #2, id 3
+    closeNameEditor();
     editor.map.islands[1].name = "Mount Rose";
     expect(editor.map.islands.map((i) => i.type)).toEqual(["hill", "hill"]);
     dragCentre({ kind: "island", id: 2 }, 750, 150, 300, 300);

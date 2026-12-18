@@ -153,9 +153,9 @@ describe("CityMap", () => {
   it("names landmarks per kind, places their labels below them", () => {
     const m = new CityMap();
     m.addLandmark("Church", 0, 0);
-    m.addLandmark("Museum", 0, 0);
+    m.addLandmark("Architectural monument", 0, 0);
     const c2 = m.addLandmark("Church", 10, 20);
-    expect(m.landmarks.map((l) => l.name)).toEqual(["Church #1", "Museum #1", "Church #2"]);
+    expect(m.landmarks.map((l) => l.name)).toEqual(["Church #1", "Architectural monument #1", "Church #2"]);
     expect(c2).toMatchObject({ id: 3, labelDx: 0, labelDy: LANDMARK_LABEL_OFFSET });
   });
 

@@ -42,6 +42,17 @@
         (Edit &gt; Preferences…), it turns in steps.</li>
       <li>The <b>arrow keys</b> move the handle under the mouse by one cell of the coordinate grid, or by 1 pixel
         when it is hidden.</li>
+      <li><b>Deleting and inserting points</b>, of a street, waterway or railway (not a ring), of a railway of a
+        station (its end at the station is never deleted), of a seashore's shoreline (its ends, on the canvas edge,
+        are never deleted), and of a park, district, street or waterway grid, city block, or polygon or curved polygon
+        building, castle, square, basin or island. <kbd>Delete</kbd> with the mouse over a point's handle deletes
+        that point, not the object: a curve just reshapes there, the points next to it keeping their roles; a
+        line's end takes the segment to it away. A line keeps at least 2 points, a polygon 3. Double-click the
+        selected object's line, or near its outline, to put a point in there: on a straight segment it is a
+        corner, keeping the shape; among a curve's points it is one more curve point, so the curve bends a little
+        differently. A district's vertex shared with another goes from both, and a point put on a shared edge
+        goes into both. A change the shape may not take (a building too narrow, a block's corner too sharp,
+        an overlap) is refused, with a message.</li>
     </ul>
     <p>Squares, buildings, castles, railway stations and city blocks may not overlap others of their kind; a building,
       station or block's building neither another of these. A drag may pass over others, but if it ends with
@@ -51,7 +62,9 @@
       it got when drawn.</p>
 
     <h2>Renaming</h2>
-    <p>Double-click a label to rename its object: type the name and press Enter; Esc keeps the old one. An object
+    <p>An object just drawn opens its name's text box at once, its name given ("Street #1") selected, so typing
+      replaces it; Enter keeps the name typed, Esc the one given. Later,
+      double-click a label to rename its object: type the name and press Enter; Esc keeps the old one. An object
       with no label on screen is renamed by Rename… in its menu. Grids, city blocks, railways and thickets have no
       names.</p>
 
@@ -110,7 +123,7 @@
     <p>For a grid: its streets become streets of their own, and the grid is gone. For a city block: its buildings
       become buildings of their own (a suburban block's plots, parks).</p>
     <h3>Delete</h3>
-    <p>Deletes the object, as the Delete key does. A railway of a network is deleted only with its network.</p>
+    <p>Deletes the object, as the Delete key does when the mouse is not over a point's handle. A railway of a network is deleted only with its network.</p>
 
     <h2 id="junction">The junction's menu</h2>
     <figure>

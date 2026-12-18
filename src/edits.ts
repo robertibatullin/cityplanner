@@ -7,7 +7,7 @@
 
 import { blockAnchor, blockOutline } from "./blocks";
 import {
-  areaCenter, bandPieces, type Box, convexPieces, fitSea, pathLength, type Point, pointOnPath, polygonCenter, polylineOutside,
+  areaCenter, bandPieces, type Box, convexPieces, fitSea, nearestOnPath, pathLength, type Point, pointOnPath, polygonCenter, polylineOutside,
   projectOnPath, projectOnStreet, roadOutline, roadPieces, shapeOutline, sharedAreas, stationEnds, streetCenter,
   streetPath,
 } from "./geometry";
@@ -36,6 +36,59 @@ export function tooShort(points: Point[], index: number): boolean {
   const [x, y] = points[index];
   return [points[index - 1], points[index + 1]].some((q) =>
     q !== undefined && Math.hypot(x - q[0], y - q[1]) < MIN_STREET_LENGTH);
+}
+
+/** A line's or polygon's points, and the indexes of those that are curve controls. */
+export interface PointList {
+  points: Point[];
+  controls: number[];
+}
+
+/**
+ * The line or polygon (`ring`: a polygon, its last point joined to its first)
+ * without point `index`, its controls renumbered. A curve's control taken
+ * away, the curve reshapes, the points next to it keeping their roles; an
+ * open line's new end is never a control, so an end taken away takes the
+ * segment to it.
+ */
+export function withoutPoint({ points, controls }: PointList, index: number, ring: boolean): PointList {
+  const kept = points.filter((_, i) => i !== index);
+  const last = kept.length - 1;
+  return {
+    points: kept,
+    controls: controls.filter((c) => c !== index).map((c) => (c > index ? c - 1 : c))
+      .filter((c) => ring || (c > 0 && c < last)),
+  };
+}
+
+/**
+ * The line or polygon (`ring`: its last point joined to its first) with a
+ * point put in where p falls on the nearest segment between two points next
+ * to each other; a control if either of the two is one, so a curve stays a
+ * curve, and a corner on a straight segment. Returns the new list and the
+ * point's index; null if it would come closer than MIN_STREET_LENGTH to
+ * either of the two.
+ */
+export function withPoint({ points, controls }: PointList, p: Point, ring: boolean): (PointList & { index: number }) | null {
+  const n = points.length;
+  let best: { dist: number; k: number; at: Point } | null = null;
+  for (let k = 0; k < (ring ? n : n - 1); k++) {
+    const [a, b] = [points[k], points[(k + 1) % n]];
+    const { dist, at, length } = nearestOnPath([a, b], p);
+    const t = length === 0 ? 0 : at / length;
+    if (!best || dist < best.dist) best = { dist, k, at: [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])] };
+  }
+  if (!best) return null;
+  const { k, at } = best;
+  const next = (k + 1) % n;
+  if ([points[k], points[next]].some((q) => Math.hypot(q[0] - at[0], q[1] - at[1]) < MIN_STREET_LENGTH)) return null;
+  const index = k + 1;
+  const control = controls.includes(k) || controls.includes(next);
+  return {
+    points: [...points.slice(0, index), at, ...points.slice(index)],
+    controls: [...controls.map((c) => (c >= index ? c + 1 : c)), ...(control ? [index] : [])].sort((a, b) => a - b),
+    index,
+  };
 }
 
 /**

@@ -639,7 +639,7 @@ describe("SVG file format", () => {
     const m = new CityMap();
     m.addStreet([[0, 200], [300, 200]]);
     m.addPark([[200, 100], [300, 100], [300, 150], [200, 150]]);
-    m.addLandmark("Museum", 150, 100);
+    m.addLandmark("Architectural monument", 150, 100);
     expect(serializeMap(m)).not.toContain("pages"); // none: nothing written
     m.pages = [
       {
@@ -670,7 +670,7 @@ describe("SVG file format", () => {
   it("round-trips districts and icons hidden, kept as data, not shown; older files show both", () => {
     const m = new CityMap();
     m.addDistrict([[0, 0], [300, 0], [300, 300], [0, 300]]);
-    m.addLandmark("Museum", 150, 100);
+    m.addLandmark("Architectural monument", 150, 100);
     m.addLandmark("Label", 150, 200).name = "Old Bridge";
     m.addBuilding("rectangle", [[400, 400], [460, 400], [460, 440], [400, 440]]).icon = "Church";
     const shown = serializeMap(m);
@@ -684,10 +684,21 @@ describe("SVG file format", () => {
     expect([loaded.districts.length, loaded.landmarks.length, loaded.buildings[0].icon]).toEqual([1, 2, "Church"]);
     const doc = new DOMParser().parseFromString(text, "image/svg+xml");
     expect(doc.querySelector("g.districts")!.getAttribute("display")).toBe("none");
-    expect(doc.querySelector('g.landmark[data-kind="Museum"]')!.getAttribute("display")).toBe("none");
+    expect(doc.querySelector('g.landmark[data-kind="Architectural monument"]')!.getAttribute("display")).toBe("none");
     expect(doc.querySelector("path[data-building]")).toBeNull();
     // Only the text label is shown: no district label, no landmark's with an icon.
     expect(Array.from(doc.querySelectorAll("text.label"), (t) => t.textContent)).toEqual(["Old Bridge", "Building #1"]);
+  });
+
+  it("reads an older file's Museum, landmark or building icon, as an architectural monument; its name kept", () => {
+    const m = new CityMap();
+    m.addLandmark("Architectural monument", 150, 100).name = "Museum #1";
+    m.addBuilding("rectangle", [[400, 400], [460, 400], [460, 440], [400, 440]]).icon = "Architectural monument";
+    const old = serializeMap(m).replace(/"Architectural monument"/g, '"Museum"');
+    expect(old).toContain('data-icon="Museum"');
+    const loaded = parseMap(old);
+    expect(loaded.landmarks[0]).toMatchObject({ kind: "Architectural monument", name: "Museum #1" });
+    expect(loaded.buildings[0].icon).toBe("Architectural monument");
   });
 
   it("refuses a page of a malformed box or ref, and drops label values of objects not on the map", () => {
@@ -782,14 +793,14 @@ describe("SVG file format", () => {
     const m = new CityMap();
     const b = m.addBuilding("rectangle", BOX);
     expect(parse(m).querySelectorAll(`[data-building="${b.id}"]`)).toHaveLength(2); // + label
-    b.icon = "Museum";
+    b.icon = "Architectural monument";
     const shapes = parse(m).querySelectorAll(`g.buildings [data-building="${b.id}"]`);
     expect(shapes).toHaveLength(2);
     expect(shapes[0].getAttribute("stroke")).toBe(m.style.streetStroke);
     expect(shapes[1].getAttribute("transform")).toBe("translate(150 130)");
     // An H-shape's in the centre of its outline: a U, its 40 x 40 notch at the top.
     const u = m.addBuilding("hshape", [...BOX, [130, 140], [130, 160]]);
-    u.icon = "Museum";
+    u.icon = "Architectural monument";
     const icon = parse(m).querySelector(`g.buildings path[data-building="${u.id}"]`)!;
     const [x, y] = icon.getAttribute("transform")!.match(/[\d.]+/g)!.map(Number);
     expect(x).toBeCloseTo(150);

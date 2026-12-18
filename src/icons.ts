@@ -19,9 +19,14 @@ function disc(cx: number, cy: number, r: number): string {
 /** Landmark icons, drawn on landmarks and on buildings given one. */
 export const LANDMARK_ICONS: Record<LandmarkKind, string> = {
   Monument: "M-2-9H2L3 5H5V8H-5V5H-3Z",
-  Church: "M-5 0H5V8H-5ZM-6 0L0-5L6 0ZM-0.8-10H0.8V-5H-0.8ZM-2.5-8.6H-0.8V-7.2H-2.5Z"
-    + "M0.8-8.6H2.5V-7.2H0.8Z",
-  Museum: "M-7-3L0-8L7-3ZM-6-2H-4V5H-6ZM-1-2H1V5H-1ZM4-2H6V5H4ZM-7 6H7V8H-7Z",
+  // A Latin cross: its foot longer than its other arms.
+  Church: "M-1.3-9H1.3V-5.5H5V-2.9H1.3V9H-1.3V-2.9H-5V-5.5H-1.3Z",
+  // A crescent, open to the right: the circle of radius 8 less one of radius 7 shifted right by 3.
+  Mosque: "M4-6.93A8 8 0 1 0 4 6.93A7 7 0 1 1 4-6.93Z",
+  // A six-pointed star (the Star of David), points up and down.
+  Synagogue: "M0-9L2.6-4.5H7.79L5.2 0L7.79 4.5H2.6L0 9L-2.6 4.5H-7.79L-5.2 0L-7.79-4.5H-2.6Z",
+  // A portico: a pediment over columns.
+  "Architectural monument": "M-7-3L0-8L7-3ZM-6-2H-4V5H-6ZM-1-2H1V5H-1ZM4-2H6V5H4ZM-7 6H7V8H-7Z",
   Theatre: "M-7 0A7 7 0 1 1 7 0A7 7 0 1 1-7 0Z"
     + "M-4-2A1.5 1.5 0 1 1-1-2A1.5 1.5 0 1 1-4-2Z"
     + "M1-2A1.5 1.5 0 1 1 4-2A1.5 1.5 0 1 1 1-2Z"

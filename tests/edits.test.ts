@@ -1,13 +1,43 @@
 import { describe, expect, it } from "vitest";
 import {
   controlPoints, cropMap, freeLabelPos, labelsApart, mapPoints, movableRefs, pageMap, shiftObject,
-  stationRailways,
+  stationRailways, withoutPoint, withPoint,
 } from "../src/edits";
 import { areaCenter, type Point, pointInPolygon } from "../src/geometry";
 import { labelSpot } from "../src/labels";
 import { CityMap, DEFAULT_SCALE_BAR, DEFAULT_TITLE, isWater, type Page } from "../src/model";
 import { renderMap } from "../src/render";
 import { fringeCourse, fringeShores, shoreRuns } from "../src/shores";
+
+describe("points deleted and inserted", () => {
+  const curve: Point[] = [[0, 0], [100, 0], [200, 100], [300, 100], [400, 0]]; // controls 1, 2, 3
+
+  it("delete a point: controls renumbered, an open line's new end no control", () => {
+    expect(withoutPoint({ points: curve, controls: [1, 2, 3] }, 2, false))
+      .toEqual({ points: [[0, 0], [100, 0], [300, 100], [400, 0]], controls: [1, 2] });
+    // The first end gone: the control next to it is the new end, the end segment lost.
+    expect(withoutPoint({ points: curve, controls: [1, 2, 3] }, 0, false))
+      .toEqual({ points: curve.slice(1), controls: [1, 2] });
+    expect(withoutPoint({ points: curve, controls: [1, 2, 3] }, 4, false).controls).toEqual([1, 2]);
+    // A polygon's first vertex: the rest stay, in order.
+    expect(withoutPoint({ points: [[0, 0], [100, 0], [100, 100], [0, 100]], controls: [] }, 0, true).points)
+      .toEqual([[100, 0], [100, 100], [0, 100]]);
+  });
+
+  it("insert a point on the nearest segment: a corner on a straight one, a control among controls", () => {
+    const polyline: Point[] = [[0, 0], [100, 0], [100, 100]];
+    expect(withPoint({ points: polyline, controls: [] }, [50, 8], false))
+      .toEqual({ points: [[0, 0], [50, 0], [100, 0], [100, 100]], controls: [], index: 1 });
+    expect(withPoint({ points: curve, controls: [1, 2, 3] }, [250, 103], false))
+      .toEqual({ points: [...curve.slice(0, 3), [250, 100], ...curve.slice(3)], controls: [1, 2, 3, 4], index: 3 });
+    // A polygon's closing edge, from its last vertex to its first.
+    const square: Point[] = [[0, 0], [100, 0], [100, 100], [0, 100]];
+    expect(withPoint({ points: square, controls: [] }, [-3, 50], true))
+      .toEqual({ points: [...square, [0, 50]], controls: [], index: 4 });
+    // Too close to a point next to it.
+    expect(withPoint({ points: polyline, controls: [] }, [3, 0], false)).toBeNull();
+  });
+});
 
 describe("map edits", () => {
   it("move a station with its railways, and a grid's streets with its polygon", () => {
@@ -63,8 +93,8 @@ describe("map edits", () => {
     const inner = map.addPark([[200, 100], [300, 100], [300, 200], [200, 200]]);
     inner.labelDx = 10;
     const cutPark = map.addPark([[450, 100], [600, 100], [600, 200], [450, 200]]);
-    map.addLandmark("Museum", 150, 100);
-    map.addLandmark("Museum", 1000, 700);
+    map.addLandmark("Architectural monument", 150, 100);
+    map.addLandmark("Architectural monument", 1000, 700);
     map.title = { ...DEFAULT_TITLE };
     cropMap(map, [100, 50, 500, 350]);
     expect([map.width, map.height]).toEqual([400, 300]);
@@ -126,7 +156,7 @@ describe("map edits", () => {
     const short = map.addStreet([[400, -100], [400, 30]]);
     short.name = "Short street";
     // A landmark whose label sticks out at the top, and an area name there.
-    const museum = map.addLandmark("Museum", 450, 4);
+    const museum = map.addLandmark("Architectural monument", 450, 4);
     museum.labelDy = -10;
     const area = map.addLandmark("Area", 300, 2);
     area.name = "Old town";
@@ -135,7 +165,7 @@ describe("map edits", () => {
     const [cx, cy] = areaCenter(u);
     expect(pointInPolygon([cx + u.labelDx, cy + u.labelDy], u.points)).toBe(true);
     for (const o of [long, short, museum, area]) expect(o.labelMode).toBeUndefined();
-    expect(map.landmarks.map((l) => l.kind)).toEqual(["Museum", "Area"]);
+    expect(map.landmarks.map((l) => l.kind)).toEqual(["Architectural monument", "Area"]);
     const labelled = (svg: SVGSVGElement, kind: string, id: number) =>
       svg.querySelector(`text.label[data-${kind}="${id}"]`) !== null;
     // In the file: left out where they stick out of the canvas.
