@@ -226,6 +226,18 @@ describe("suburban block", () => {
     expect(Math.max(...houseAreas) / Math.min(...houseAreas)).toBeLessThan(1.25);
   });
 
+  it("keeps its central line straight past a short side at a corner: even plots, a house on each", () => {
+    // A long side turning steeper for its last stretch: its skeleton's path ends with a short turn into that corner.
+    const points: Point[] = [[303.3, 553.5], [278.6, 545.6], [17.3, 491.4], [33.6, 426.2], [315.5, 492.3]];
+    const b = block("suburban", points, { count: 16, spacing: 50, offset: 20 });
+    const double: MapStyle = { ...st, metersPerPixel: 2 };
+    const plots = suburbanPlots(b, double);
+    expect(plots).toHaveLength(16);
+    const plotAreas = plots.map(area);
+    expect(Math.max(...plotAreas) / Math.min(...plotAreas)).toBeLessThan(1.05);
+    expect(blockBuildings(b, double)).toHaveLength(16);
+  });
+
   it("has a house on every plot of an irregular block, wide spacing and randomness notwithstanding", () => {
     const half: MapStyle = { ...st, metersPerPixel: 0.5 };
     const hexagon: Point[] = [[60, 22], [250, 28], [385, 107], [427, 302], [150, 323], [26, 197]];

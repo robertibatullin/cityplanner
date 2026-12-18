@@ -1,7 +1,7 @@
 /** City blocks: their outlines, and the buildings laid out in them (see Block). No DOM. */
 
 import {
-  boundingBox, convexHull, cross, dist, minWidth, type Point, pointInPolygon, rotatePoint, seededRandom,
+  boundingBox, convexHull, cross, dist, minWidth, nearestOnPath, type Point, pointInPolygon, rotatePoint, seededRandom,
   signedArea,
 } from "./geometry";
 import { type Block, MAX_BLOCK_DEPTH_METERS, MIN_LANE_METERS, minBuildingWidth } from "./model";
@@ -1003,8 +1003,10 @@ function sidesOf(poly: Point[]) {
  * A suburban block's central line, from the outline to the outline: the
  * longest path through the inner points of the straight skeleton of its
  * corners (see cornerIndexes: `tol`; the skeleton's lines running to the
- * corners left out), each end carried straight on, along its last stretch,
- * to the outline. With one inner point only, or a path shorter than a
+ * corners left out), its end stretches shorter than their end's distance
+ * from the outline dropped (they only turn into a corner, as at a short side
+ * of a block's corners), each end carried straight on, along its last
+ * stretch, to the outline. With one inner point only, or a path shorter than a
  * quarter of the block's length, the line through its middle along the
  * length of the block's frame (see blockFrame; a square's along its first
  * side). Its points, and its ends' positions along the outline (see
@@ -1053,6 +1055,11 @@ function centralLine(poly: Point[], tol: number): { line: Point[]; from: number;
       u = prev.get(u)!;
       path.push(sk.nodes[u]);
     }
+    // An end stretch shorter than its end's distance from the outline only turns into a corner.
+    const ring = [...corners, corners[0]];
+    const short = (p: Point, q: Point) => dist(p, q) < nearestOnPath(ring, p).dist;
+    while (path.length > 2 && short(path[0], path[1])) path.shift();
+    while (path.length > 2 && short(path[path.length - 1], path[path.length - 2])) path.pop();
   }
   /** Where the ray from p along d first meets the outline: the point and its position along it. */
   const out = (p: Point, d: Point): { q: Point; s: number } | null => {
