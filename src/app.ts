@@ -2,7 +2,9 @@
 
 import { type MenuItem, showContextMenu } from "./contextMenu";
 import { askValue, type FormField, showChoice, showForm, showMessage } from "./dialogs";
-import { Editor, MAX_STATION_RAILWAYS, type Mode, type Tool } from "./editor";
+import {
+  type CanvasAlign, CANVAS_HORIZONTAL, CANVAS_VERTICAL, Editor, MAX_STATION_RAILWAYS, type Mode, type Tool,
+} from "./editor";
 import {
   canChooseSaveTarget, chooseFolder, chooseSaveTarget, downloadFile, type FileType, openFile, writeFile, writeFileIn,
 } from "./files";
@@ -251,6 +253,14 @@ function metersRange(min: number, max: number, st: MapStyle): { min: number; max
 
 function capitalized(word: string): string {
   return word[0].toUpperCase() + word.slice(1);
+}
+
+/** The canvas size form's values (see App.askCanvasSize): width and height, map px, and the content's alignment. */
+function canvasValues(values: string[], st: MapStyle): [number, number, CanvasAlign] {
+  return [toPixels(Number(values[0]), st), toPixels(Number(values[1]), st), {
+    horizontal: values[2].toLowerCase() as CanvasAlign["horizontal"],
+    vertical: values[3].toLowerCase() as CanvasAlign["vertical"],
+  }];
 }
 
 /** The fields of the title's or scale bar's placement: vertical, then horizontal. */
@@ -815,13 +825,21 @@ export class App {
 
   // ---------- Edit and Map menu dialogs ----------
 
+  /**
+   * Map > Canvas size…: its width and height, and how the content is aligned
+   * in it (see Editor.setCanvasSize): left, centre or right, top, centre or
+   * bottom, as it is by default. Refused alignments keep the form open (see
+   * Editor.canvasRefusal).
+   */
   private async askCanvasSize(): Promise<void> {
     const { width, height, style: st } = this.editor.map;
     const values = await showForm("Canvas size", [
       { label: "Width (m)", type: "number", value: toMeters(width, st), ...metersRange(100, 20000, st) },
       { label: "Height (m)", type: "number", value: toMeters(height, st), ...metersRange(100, 20000, st) },
-    ]);
-    if (values) this.editor.setCanvasSize(toPixels(Number(values[0]), st), toPixels(Number(values[1]), st));
+      { label: "Horizontal alignment", type: "select", value: "Left", options: CANVAS_HORIZONTAL.map(capitalized) },
+      { label: "Vertical alignment", type: "select", value: "Top", options: CANVAS_VERTICAL.map(capitalized) },
+    ], (vs) => this.editor.canvasRefusal(...canvasValues(vs, st)));
+    if (values) this.editor.setCanvasSize(...canvasValues(values, st));
   }
 
   private async askColors(): Promise<void> {

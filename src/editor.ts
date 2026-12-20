@@ -4,7 +4,7 @@ import { type MenuItem, showContextMenu } from "./contextMenu";
 import { type FormCheck, type FormField } from "./dialogs";
 import {
   alignInnerCorners, areaCenter, bastionOutline, boundingBox, type Box, boxesOverlap, castleParts, closedCurvePoints,
-  closeLine,
+  closeLine, defaultArc,
   convexPieces, curvePoints, edgeCorners, edgeDistance, fitSea, joinLines, type Junction, junctionKey,
   minWidth, narrowestPart, nearestEdgePoint, nearestOnPath, pathLength, type Point, pointInPolygon, pointOnPath, polygonCenter,
   projectOnPath, resizeBox, roadOutline, roadSides, rotatePoint, seaOutline, shapeBox,
@@ -25,7 +25,7 @@ import { fringeCourse, isBay, nearestShoreEnd, onWater, shorePoint, type ShoreRu
 import { gridFrame } from "./grids";
 import { askStreetWidth, junctionMenu, objectMenu } from "./menus";
 import {
-  type AnyShape, type Basin, type BasinShape, type Block, type BlockPattern,
+  type AnyShape, type Arc, type Basin, type BasinShape, type Block, type BlockPattern, type ShapeData,
   type Border, type Building, type BuildingShape, type Castle,
   DEFAULT_BORDER, DEFAULT_SCALE_BAR, DEFAULT_TITLE, sameSlot, type ScaleBar, type Title, type CastleShape, type CastleTowers,
   CityMap, type District, fixedJunction, type Fringe,
@@ -145,6 +145,21 @@ export const CLASH_MESSAGES = {
 } as const;
 type Shaped = keyof typeof CLASH_MESSAGES;
 
+/** Alignments of a canvas's content when it is resized (see Editor.setCanvasSize). */
+export const CANVAS_HORIZONTAL = ["left", "center", "right"] as const;
+export const CANVAS_VERTICAL = ["top", "center", "bottom"] as const;
+export interface CanvasAlign {
+  horizontal: (typeof CANVAS_HORIZONTAL)[number];
+  vertical: (typeof CANVAS_VERTICAL)[number];
+}
+
+/** A canvas resize refused: a seashore's shoreline ends on the edge that would gain blank space. */
+export const CANVAS_SEASHORE_MESSAGE = (edge: string) =>
+  `A seashore's shoreline ends on the ${edge} edge: the canvas cannot gain blank space there. Choose another alignment.`;
+
+/** A building drawn or changed narrower than a building may be (see minBuildingWidth), refused. */
+export const NARROW_BUILDING_MESSAGE = `No building, nor an arm of one, is narrower than ${MIN_BUILDING_METERS} m.`;
+
 export const LABEL_OVERLAP_MESSAGE = "There is no room for another label anywhere along it: labels cannot overlap.";
 
 /** Deleting and inserting points (see Editor.deletePoint, insertPoint), refused. */
@@ -193,7 +208,7 @@ function clashing(a: Shaped, b: Shaped): boolean {
 }
 
 /** A building, castle, square, station or block, as far as its overlapping others goes. */
-type ShapedLike = Pick<Building | Square, "shape" | "points">
+type ShapedLike = Pick<Building | Square, "shape" | "points" | "arc">
   | Pick<Castle, "shape" | "points" | "towers" | "protrusion"> | Block;
 /** A building, castle, square, station or block of the map or to be added, and its kind. */
 interface ShapedItem {
@@ -222,7 +237,7 @@ const PLACE_STEP = 5;
  */
 function shapedParts(o: ShapedLike, st: MapStyle): Point[][] {
   if ("pattern" in o) return blockBuildings(o, st).flatMap((b) => b.pieces);
-  return "towers" in o ? castleParts(o) : [shapeOutline(o.shape, o.points)];
+  return "towers" in o ? castleParts(o) : [shapeOutline(o)];
 }
 
 export type Selection =
@@ -960,7 +975,7 @@ export class Editor {
     const shown = (size: number) => size * zoom >= Math.min(MIN_SHOWN_SIZE, size);
     const areaShown = (a: Park | Sea | Building | Castle | Square | Basin | Island | Block) => {
       const outline = "corners" in a ? seaOutline(a)
-        : "shape" in a ? shapeOutline(a.shape, a.points) : a.points;
+        : "shape" in a ? shapeOutline(a) : a.points;
       const [x1, y1, x2, y2] = boundingBox(outline);
       return shown(Math.min(x2 - x1, y2 - y1));
     };
@@ -1068,10 +1083,19 @@ export class Editor {
     return tool === "ring" ? "ellipse" : tool === "station" || tool === "block" ? "rectangle" : this.shapeKind;
   }
 
+  /** The narrowest a part of the shape drawn may be (see shapeBox, defaultArc): a building's, map px; others' 0. */
+  private get drawnLeast(): number {
+    return this.currentTool === "building" ? minBuildingWidth(this.map.style) : 0;
+  }
+
   /** The points of the box shape drawn from corner a toward b (see shapeBox): a building's arms no narrower than one may be. */
   private drawnBox(a: Point, b: Point): Point[] {
-    const least = this.currentTool === "building" ? minBuildingWidth(this.map.style) : 0;
-    return shapeBox(this.drawnShape, a, b, least);
+    return shapeBox(this.drawnShape, a, b, this.drawnLeast);
+  }
+
+  /** The shape drawn at these points: of an arc, with a new arc's band (see defaultArc). */
+  private drawnData(shape: AnyShape, points: Point[]): ShapeData {
+    return shape === "arc" ? { shape, points, arc: defaultArc(points, this.drawnLeast) } : { shape, points };
   }
 
   private get drawsCurvedPolygon(): boolean {
@@ -1087,8 +1111,7 @@ export class Editor {
 
   private showPreview(points: Point[]): void {
     if (this.drawsBox && points.length === 2) {
-      const shape = this.drawnShape;
-      const outline = shapeOutline(shape, this.drawnBox(points[0], points[1]));
+      const outline = shapeOutline(this.drawnData(this.drawnShape, this.drawnBox(points[0], points[1])));
       this.preview?.setAttribute("points", pointsAttr([...outline, outline[0]]));
       return;
     }
@@ -1516,9 +1539,10 @@ export class Editor {
     // Only basins and islands are offered a curved polygon, only buildings an
     // L-, T- or H-shape, only castles their towers.
     const shape = this.shapeKind as BuildingShape;
+    const { arc } = this.drawnData(shape, points);
     // A building narrower anywhere than a building may be is not drawn: the click is ignored, with a message.
-    if (tool === "building" && narrowestPart(shape, points) < minBuildingWidth(this.map.style) - 1e-9) {
-      this.tell(`No building, nor an arm of one, is narrower than ${MIN_BUILDING_METERS} m.`);
+    if (tool === "building" && narrowestPart({ shape, points, arc }) < minBuildingWidth(this.map.style) - 1e-9) {
+      this.tell(NARROW_BUILDING_MESSAGE);
       return;
     }
     const bastions = this.castleTowers === "bastion";
@@ -1528,7 +1552,7 @@ export class Editor {
       towers: this.castleTowers,
     };
     if (tool === "building" || tool === "castle" || tool === "square") {
-      if (this.clashTest()([{ kind: tool, obj: tool === "castle" ? castle : { shape, points } }])) {
+      if (this.clashTest()([{ kind: tool, obj: tool === "castle" ? castle : { shape, points, arc } }])) {
         this.tell(CLASH_MESSAGES[tool]);
         return;
       }
@@ -1536,13 +1560,16 @@ export class Editor {
     if (tool === "basin" && this.wrongSurface(points, true)) return;
     this.saveUndo();
     const basinShape = this.shapeKind as BasinShape;
-    const added: ObjectRef = tool === "building" ? { kind: "building", id: this.map.addBuilding(shape, points).id }
+    const added: ObjectRef = tool === "building" ? { kind: "building", id: this.map.addBuilding(shape, points, arc).id }
       : tool === "castle" ? { kind: "castle", id: this.map.addCastle(castle.shape, castle.towers, castle.points).id }
-      : tool === "square" ? { kind: "square", id: this.map.addSquare(shape as ShapeKind, points).id }
-      : tool === "island" ? { kind: "island", id: this.map.addIsland(basinShape, points, this.islandType(points)).id }
+      : tool === "square" ? { kind: "square", id: this.map.addSquare(shape as ShapeKind, points, arc).id }
+      : tool === "island" ? {
+        kind: "island", id: this.map.addIsland(basinShape, points, this.islandType(points), arc).id,
+      }
       : {
         kind: "basin",
-        id: this.map.addBasin(basinShape, points, isBay(shapeOutline(basinShape, points), this.map.shores())).id,
+        id: this.map.addBasin(basinShape, points,
+          isBay(shapeOutline({ shape: basinShape, points, arc }), this.map.shores()), arc).id,
       };
     this.pending = [];
     this.changed();
@@ -1613,7 +1640,7 @@ export class Editor {
         i.type = type;
       } else if (ref.kind === "basin") {
         const b = map.get("basin", ref.id)!;
-        const bay = isBay(shapeOutline(b.shape, b.points), others(b.id));
+        const bay = isBay(shapeOutline(b), others(b.id));
         if (isAutoName(b.name, [bay ? "Basin" : "Bay"])) b.name = map.basinName(bay);
       }
     }
@@ -2533,8 +2560,12 @@ export class Editor {
     } else if (ref.kind === "sea") {
       if (whole) return false;
       const sea = this.map.get("sea", ref.id)!;
-      sea.points = sea.points.map(([x, y], i): Point => (i === index ? [x + dx, y + dy] : [x, y]));
-      fitSea(sea, this.map.width, this.map.height);
+      const { width, height } = this.map;
+      // A shoreline end moved stays on the canvas edge.
+      const end = index === 0 || index === sea.points.length - 1;
+      sea.points = sea.points.map(([x, y], i): Point => (i !== index ? [x, y]
+        : end ? nearestEdgePoint([x + dx, y + dy], width, height) : [x + dx, y + dy]));
+      fitSea(sea, width, height);
     } else if (ref.kind === "street") {
       const s = this.map.get("street", ref.id)!;
       if (s.ring && !whole) {
@@ -2609,13 +2640,14 @@ export class Editor {
   }
 
   /**
-   * A building of the shape at these points is not narrower anywhere than a
-   * building may be (see minBuildingWidth); or narrower than it was before, so
-   * that one made narrow (on another scale) may still be moved and widened.
+   * The building changed so (its points, an arc's band) is not narrower
+   * anywhere than a building may be (see minBuildingWidth); or narrower than
+   * it was before, so that one made narrow (on another scale) may still be
+   * moved and widened.
    */
-  private wideEnough(b: Building, points: Point[]): boolean {
-    const least = Math.min(minBuildingWidth(this.map.style), narrowestPart(b.shape, b.points));
-    return narrowestPart(b.shape, points) >= least - 1e-9;
+  private wideEnough(b: Building, changed: ShapeData): boolean {
+    const least = Math.min(minBuildingWidth(this.map.style), narrowestPart(b));
+    return narrowestPart(changed) >= least - 1e-9;
   }
 
   /**
@@ -2633,7 +2665,10 @@ export class Editor {
     if (!isShaped(ref.kind)) return true;
     const { kind, obj } = this.shapedRef({ kind: ref.kind, id: ref.id });
     if ("shape" in obj && !shapeFits(obj.shape, points)) return false;
-    if (ref.kind === "building" && !this.wideEnough(this.map.get("building", ref.id)!, points)) return false;
+    if (ref.kind === "building") {
+      const b = this.map.get("building", ref.id)!;
+      if (!this.wideEnough(b, { ...b, points })) return false;
+    }
     return !this.clashes([ref], [{ kind, obj: { ...obj, points } }]);
   }
 
@@ -3715,6 +3750,32 @@ export class Editor {
     this.changed();
   }
 
+  /**
+   * Give the arc-shaped building, square, basin or island this band (see
+   * Arc). Refused, with a message, if a building would get narrower than a
+   * building may be (see wideEnough), or a building or square would overlap
+   * one it may not (see clashing). A basin is then a bay or not, as drawing
+   * it so would make it (see settleSurfaces).
+   */
+  setArc(ref: ObjectRef & { kind: "building" | "square" | "basin" | "island" }, arc: Arc): void {
+    const obj = this.map.get(ref.kind, ref.id)!;
+    if (obj.shape !== "arc" || JSON.stringify(obj.arc) === JSON.stringify(arc)) return;
+    const changed = { ...obj, arc };
+    if (ref.kind === "building" && !this.wideEnough(obj as Building, changed)) {
+      this.tell(NARROW_BUILDING_MESSAGE);
+      return;
+    }
+    if ((ref.kind === "building" || ref.kind === "square")
+      && this.clashTest([ref])([{ kind: ref.kind, obj: changed as Building | Square }])) {
+      this.tell(CLASH_MESSAGES[ref.kind]);
+      return;
+    }
+    this.saveUndo();
+    obj.arc = arc;
+    this.settleSurfaces([ref]);
+    this.changed();
+  }
+
   /** Draw the square with a lawn in its middle, or without. */
   setLawn(square: Square, lawn: boolean): void {
     if (square.lawn === lawn) return;
@@ -3736,14 +3797,69 @@ export class Editor {
     this.changed();
   }
 
-  setCanvasSize(width: number, height: number): void {
+  /**
+   * Resize the canvas to width × height (map px), its content aligned so (see
+   * CanvasAlign): left, its left edge kept where it is, so that the canvas
+   * gains or loses its space on the right; centred, half on either side;
+   * right, all on the left; and so vertically. The content, pages' boxes
+   * included, is shifted so; nothing is deleted: what the canvas no longer
+   * holds lies off it, shapes unchanged: a seashore's shoreline end cut off
+   * stays where it is, the sea closed round it (see fitSea). The border
+   * follows the new edges, the title and scale bar keep their places by
+   * them. Refused, with a message, if a seashore's shoreline end would lie
+   * inside the canvas, off its edge (see canvasRefusal).
+   */
+  setCanvasSize(width: number, height: number, align: CanvasAlign = { horizontal: "left", vertical: "top" }): void {
     if (width === this.map.width && height === this.map.height) return;
+    const refusal = this.canvasRefusal(width, height, align);
+    if (refusal) {
+      this.tell(refusal);
+      return;
+    }
     this.saveUndo();
-    this.map.width = width;
-    this.map.height = height;
-    for (const sea of this.map.seas) fitSea(sea, width, height);
-    if (this.map.openSea) fitSea(this.map.openSea, width, height);
+    const map = this.map;
+    const [dx, dy] = this.canvasShift(width, height, align);
+    if (dx !== 0 || dy !== 0) {
+      for (const ref of movableRefs(map, () => true)) shiftObject(map, ref, dx, dy);
+      for (const sea of map.seas) shiftObject(map, { kind: "sea", id: sea.id }, dx, dy);
+      for (const page of map.pages) {
+        const [x1, y1, x2, y2] = page.box;
+        page.box = [x1 + dx, y1 + dy, x2 + dx, y2 + dy];
+      }
+    }
+    map.width = width;
+    map.height = height;
+    for (const sea of map.seas) fitSea(sea, width, height);
+    if (map.openSea) fitSea(map.openSea, width, height);
     this.changed();
+  }
+
+  /** How far the content moves when the canvas is resized to width × height, aligned so (see setCanvasSize). */
+  private canvasShift(width: number, height: number, align: CanvasAlign): Point {
+    const share = (a: string) => (a === "center" ? 0.5 : a === "right" || a === "bottom" ? 1 : 0);
+    return [(width - this.map.width) * share(align.horizontal), (height - this.map.height) * share(align.vertical)];
+  }
+
+  /**
+   * Why the canvas may not be resized to width × height, its content aligned
+   * so (see setCanvasSize), or null if it may: a seashore's shoreline end
+   * would lie inside the canvas, off its edge, the edge nearest it gaining
+   * blank space the shoreline would not reach. An end on the new edge, or
+   * off the canvas (cropped from the view), is allowed.
+   */
+  canvasRefusal(width: number, height: number, align: CanvasAlign): string | null {
+    const [dx, dy] = this.canvasShift(width, height, align);
+    const eps = 1e-6;
+    for (const sea of this.map.seas) {
+      for (const [px, py] of sea.points.length > 0 ? [sea.points[0], sea.points[sea.points.length - 1]] : []) {
+        const [x, y] = [px + dx, py + dy];
+        const gaps: [string, number][] = [["left", x], ["right", width - x], ["top", y], ["bottom", height - y]];
+        if (gaps.every(([, gap]) => gap > eps)) {
+          return CANVAS_SEASHORE_MESSAGE(gaps.reduce((a, b) => (b[1] < a[1] ? b : a))[0]);
+        }
+      }
+    }
+    return null;
   }
 
   /**
@@ -3924,7 +4040,7 @@ export class Editor {
     if (ref.kind === "street") return true; // clicked on its band
     const area = this.map.get(ref.kind, ref.id);
     if (!area || !("points" in area)) return false;
-    const ring = "shape" in area ? shapeOutline(area.shape, area.points) : area.points;
+    const ring = "shape" in area ? shapeOutline(area) : area.points;
     const outline = ref.kind === "sea" ? curvePoints(area.points) : [...ring, ring[0]];
     return nearestOnPath(outline, p).dist <= POINT_REACH / this.zoom;
   }

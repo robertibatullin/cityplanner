@@ -88,16 +88,24 @@
       <img src="img/properties.png" alt="A street's Properties form" />
     </figure>
     <p>All the object's values in one form, set as one undo step. A form refuses values that do not go together,
-      showing why. Objects with no value but their name (parks, basins, islands, stations, landmarks, castles of no
-      round towers) have no Properties, nor do railways.</p>
+      showing why. Objects with no value but their name (parks, basins and islands but arcs, stations, landmarks,
+      castles of no round towers) have no Properties, nor do railways.</p>
     <table>
       <tr><td>Street</td><td>Width (m); Pedestrian (always, if narrower than 3 m); Boulevard (only if 20 m wide
         or more: a strip of park along its middle)</td></tr>
       <tr><td>Waterway, beach, thicket</td><td>Width (m)</td></tr>
       <tr><td>Quay</td><td>Width (m); Pedestrian (always, if narrower than 3 m); Boulevard (only if 20 m wide
         or more: a strip of park along its middle)</td></tr>
-      <tr><td>Square</td><td>Pedestrian; Lawn</td></tr>
-      <tr><td>Building</td><td>Landmark icon</td></tr>
+      <tr><td>Square</td><td>Pedestrian; Lawn. An arc also: Width (m), from 1 m to its box's smaller half side
+        (there the band reaches the centre, a sector), its outer edge kept; Start angle and End angle (°, 0 to 360,
+        clockwise from the top of its box, not the same)</td></tr>
+      <tr><td>Building</td><td>Landmark icon. An arc also: Width (m), from 5 m to its box's smaller half side
+        (there the band reaches the centre, a sector), its outer edge kept; Start angle and End angle (°, 0 to 360,
+        clockwise from the top of its box, not the same); an arc so short that a part of it is narrower than 5 m is
+        refused</td></tr>
+      <tr><td>Basin, island (arcs only)</td><td>Width (m), from 1 m to its box's smaller half side (there the
+        band reaches the centre, a sector), its outer edge kept; Start angle and End angle (°, 0 to 360, clockwise
+        from the top of its box, not the same)</td></tr>
       <tr><td>Castle of round towers</td><td>Tower protrusion</td></tr>
       <tr><td>District</td><td>Color</td></tr>
       <tr><td>Street or waterway grid</td><td>Rectangular: the numbers of horizontal and vertical streets;

@@ -69,10 +69,10 @@ import {
   labelLength, labelPlacement, MIN_LABEL_SIZE, pathLabelBoxes, pathLabelPlacement,
 } from "./labels";
 import {
-  type AnyShape, type Basin, type Block, type Border, type Building, type Castle, type CityMap, type Title, type District, type Fringe, type Grid,
+  type Basin, type Block, type Border, type Building, type Castle, type CityMap, type Title, type District, type Fringe, type Grid,
   hasLabel, type Island, type LabelMode, isIconless, isIsland, isSquare, isTrafficWay, type ScaleBar,
   type Way, findMeeting, keeperOf, type Meeting, meetingsOf, upperAt,
-  isWater, type Landmark, pairKey, type Park, type Road, roadKind, type Sea,
+  isWater, type Landmark, pairKey, type Park, type Road, roadKind, type Sea, type ShapeData,
   type Shore, type ShoreEnd, type Square, type SquareType, type Station, type Street,
 } from "./model";
 import {
@@ -468,7 +468,7 @@ function drawMap(
       (isSquare(r) ? fill : fill.lastElementChild!).setAttribute("mask", cutMask(doc, defs, r, cuts));
     }
     fills.append(fill);
-    const lawn = isSquare(r) && r.lawn ? lawnOutline(r.shape, r.points, st.streetWidth) : null;
+    const lawn = isSquare(r) && r.lawn ? lawnOutline(r, st.streetWidth) : null;
     if (lawn) {
       fills.append(svgEl(doc, "polygon", {
         "data-square": String(r.id), points: pointsAttr(lawn), fill: st.parkFill,
@@ -1494,15 +1494,19 @@ function labelModeAttr(o: { labelMode?: LabelMode }): Record<string, string> {
   return o.labelMode ? { "data-label-mode": o.labelMode } : {};
 }
 
-/** A building's, square's or basin's polygon shows its outline; data-points holds its points. */
+/**
+ * A building's, square's or basin's polygon shows its outline; data-points
+ * holds its points, data-arc an arc's band: width, start and end (see Arc).
+ */
 function shapedAttrs(
-  kind: string, a: Park & { shape: AnyShape },
+  kind: string, a: Park & ShapeData,
 ): Record<string, string | number> {
   return {
     ...areaAttrs(kind, a),
     "data-shape": a.shape,
     "data-points": pointsAttr(a.points),
-    points: pointsAttr(shapeOutline(a.shape, a.points)),
+    ...(a.arc ? { "data-arc": `${a.arc.width},${a.arc.start},${a.arc.end}` } : {}),
+    points: pointsAttr(shapeOutline(a)),
   };
 }
 

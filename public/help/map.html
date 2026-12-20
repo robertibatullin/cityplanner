@@ -13,8 +13,16 @@
       in the map's file.</p>
 
     <h2>Canvas size…</h2>
-    <p>The canvas's width and height, in meters. Nothing drawn is moved or scaled: what lies beyond a smaller
-      canvas is still in the map, but off the canvas. A sea's shoreline ends stay on the canvas edges.</p>
+    <p>The canvas's width and height, in meters, and how the content is aligned in it: Horizontal alignment
+      (Left, Center, Right) and Vertical alignment (Top, Center, Bottom). Aligned left, the content keeps to the
+      left edge: a narrower canvas cuts it off on the right, a wider one adds blank space on the right; aligned
+      right, the other way round; centred, half on either side; and so for top and bottom. Left and Top are the
+      default. Nothing drawn is scaled or deleted: what lies beyond a smaller canvas is still in the map, but off the
+      canvas. The pages move with the content. The border follows the new canvas edges; the title and scale bar keep
+      their places by them. Nothing is reshaped either: a sea whose shoreline end a smaller canvas cuts off keeps its
+      shoreline as it was, only cropped from the view, and is whole again when the canvas grows back. An alignment
+      that would leave a shoreline end inside the canvas, off its edge (blank space added between the shoreline and
+      the edge), is refused, with a message, the dialog staying open.</p>
 
     <h2>Colors…</h2>
     <figure>

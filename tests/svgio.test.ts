@@ -735,6 +735,25 @@ describe("SVG file format", () => {
     expect(loaded.nextStreetId()).toBe(4);
   });
 
+  it("round-trips arcs' bands; an arc with none takes a new arc's", () => {
+    const m = new CityMap();
+    m.addBuilding("arc", BOX, { width: 12.5, start: 300, end: 45 });
+    m.addSquare("arc", [[300, 100], [400, 100], [400, 140], [300, 140]], { width: 8, start: 0, end: 180 });
+    m.addBasin("arc", [[0, 300], [100, 300], [100, 400], [0, 400]], false, { width: 30, start: 90, end: 270 });
+    m.addIsland("arc", [[200, 300], [300, 300], [300, 400], [200, 400]], "hill", { width: 10, start: 10, end: 20 });
+    const text = serializeMap(m);
+    expect(text).toContain('data-arc="12.5,300,45"');
+    const loaded = parseMap(text);
+    expect(loaded.buildings).toEqual(m.buildings);
+    expect(loaded.squares).toEqual(m.squares);
+    expect(loaded.basins).toEqual(m.basins);
+    expect(loaded.islands).toEqual(m.islands);
+    expect(parseMap(text.replace(/ data-arc="12.5,300,45"/, "")).buildings[0].arc)
+      .toEqual({ width: 15, start: 270, end: 90 }); // half way to the centre of its box, 100 by 60
+    expect(() => parseMap(text.replace('data-arc="12.5,300,45"', 'data-arc="12.5,300"'))).toThrow("data-arc");
+    expect(() => parseMap(text.replace('data-arc="12.5,300,45"', 'data-arc="0,300,45"'))).toThrow("data-arc");
+  });
+
   it("rejects malformed buildings and squares", () => {
     const bad = (body: string) => () => parseMap(`<svg xmlns="${SVG_NS}">${body}</svg>`);
     const pts = 'points="0,0 1,0 1,1"';

@@ -3,12 +3,12 @@
 import { type MenuItem } from "./contextMenu";
 import { type FormField } from "./dialogs";
 import { type Editor } from "./editor";
-import { type Junction, lawnOutline, type Point, splitLine } from "./geometry";
+import { arcWidthLimit, type Junction, lawnOutline, type Point, splitLine } from "./geometry";
 import {
   type Block, BOULEVARD_METERS, type Fringe, type Grid, type InterchangeType, isWater, type LabelMode, LANDMARK_KINDS, type LandmarkKind,
   type Layers, MAX_BLOCK_COUNT, MAX_BLOCK_DEPTH_METERS, mayBeBoulevard, MIN_BUILDING_METERS, MIN_STREET_METERS,
   mustBePedestrian, type ObjectRef,
-  PEDESTRIAN_METERS, possibleLayers, type Square, type Street, upperIn, validLayers, wayLevels, wayName,
+  PEDESTRIAN_METERS, possibleLayers, type ShapeData, type Square, type Street, upperIn, validLayers, wayLevels, wayName,
 } from "./model";
 import { DISTRICT_COLORS, type MapStyle, toMeters, toPixels } from "./style";
 
@@ -154,7 +154,8 @@ async function editProperties(editor: Editor, ref: ObjectRef): Promise<void> {
  * values but its name, which it leaves out (see objectMenu): a street's
  * width, Pedestrian and Boulevard; a waterway's width; a quay's width,
  * Pedestrian and Boulevard, a beach's or thicket's width; a square's Pedestrian and Lawn; a
- * building's landmark icon; a castle of round towers, its tower protrusion;
+ * building's landmark icon; of an arc-shaped building, square, basin or
+ * island, its band (see arcProperties); a castle of round towers, its tower protrusion;
  * a district's color;
  * a grid's and a city block's numbers and toggles (see gridProperties,
  * blockProperties). A railway has none.
@@ -176,21 +177,26 @@ function properties(editor: Editor, ref: ObjectRef): Properties | null {
     }
     case "square": {
       const q = map.get("square", ref.id)!;
-      const fits = lawnOutline(q.shape, q.points, st.streetWidth) !== null;
+      const fits = lawnOutline(q, st.streetWidth) !== null;
       return merged(pedestrianProperty(editor, q, st), {
         fields: [{ label: "Lawn", type: "checkbox", value: q.lawn, disabled: !q.lawn && !fits }],
         apply: (v) => editor.setLawn(q, v("Lawn") === "true"),
-      });
+      }, ...arcProperties(editor, { kind: "square", id: q.id }, q, st));
     }
     case "building": {
       const b = map.get("building", ref.id)!;
-      return {
+      return merged({
         fields: [{ label: "Landmark icon", type: "select", value: b.icon ?? NO_ICON, options: [NO_ICON, ...LANDMARK_KINDS] }],
         apply: (v) => {
           const icon = v("Landmark icon");
           editor.setBuildingIcon(b, icon === NO_ICON ? null : icon as LandmarkKind);
         },
-      };
+      }, ...arcProperties(editor, { kind: "building", id: b.id }, b, st));
+    }
+    case "basin":
+    case "island": {
+      const [arc] = arcProperties(editor, { kind: ref.kind, id: ref.id }, map.get(ref.kind, ref.id)!, st);
+      return arc ?? null;
     }
     case "castle": {
       const c = map.get("castle", ref.id)!;
@@ -216,6 +222,35 @@ function properties(editor: Editor, ref: ObjectRef): Properties | null {
     case "block": return blockProperties(editor, map.get("block", ref.id)!);
     default: return null;
   }
+}
+
+/**
+ * The band of an arc-shaped building, square, basin or island (see Arc), as
+ * a list of one; of other shapes, none. Its width, in meters: from
+ * MIN_BUILDING_METERS for a building, else MIN_WIDTH, to the smaller half
+ * size of its box (where it reaches the centre, a sector; see
+ * arcWidthLimit), its outer edge kept; its start and end angles, degrees
+ * clockwise from the top of its box, 0 to 360, not the same.
+ */
+function arcProperties(
+  editor: Editor, ref: ObjectRef & { kind: "building" | "square" | "basin" | "island" }, obj: ShapeData, st: MapStyle,
+): Properties[] {
+  if (obj.shape !== "arc" || !obj.arc) return [];
+  const arc = obj.arc;
+  const [width, start, end] = ["Width (m)", "Start angle (°)", "End angle (°)"];
+  const shown = toMeters(arc.width, st);
+  // One made narrower or wider than these (on another scale, or its box resized since) may keep its width.
+  const least = ref.kind === "building" ? MIN_BUILDING_METERS : toMeters(MIN_WIDTH, st);
+  const angle = (label: string, value: number): FormField => ({ label, type: "number", value, min: 0, max: 360 });
+  return [{
+    fields: [
+      { label: width, type: "number", value: shown, min: Math.min(least, shown),
+        max: Math.max(toMeters(arcWidthLimit(obj.points), st), shown) },
+      angle(start, arc.start), angle(end, arc.end),
+    ],
+    check: (v) => (Number(v(start)) % 360 === Number(v(end)) % 360 ? "The start and end angles must differ." : null),
+    apply: (v) => editor.setArc(ref, { width: enteredWidth(arc, st, v(width)), start: Number(v(start)), end: Number(v(end)) }),
+  }];
 }
 
 /** The properties of the parts, one form: their fields in order, all checks, set in order. */

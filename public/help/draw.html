@@ -98,13 +98,18 @@
       Winding (0 to 100).</p>
 
     <h3>Square <span class="shortcut">Q</span></h3>
-    <p>An open place that streets run into. Shapes: Rectangle, Ellipse, Capsule, D-shape, Octagon or Cross (click two
-      opposite corners of its box), or Polygon (click its vertices; Enter, a double click or a click on the first
-      vertex finishes; or Alt+click inside a block, an area closed all round by streets, quays, railways, shorelines
-      or park borders, to take its outline). A cross has handles at its inner corners, setting the depth of its
+    <p>An open place that streets run into. Shapes: Rectangle, Ellipse, Arc, Capsule, D-shape, Octagon or Cross
+      (click two opposite corners of its box), or Polygon (click its vertices; Enter, a double click or a click on the
+      first vertex finishes; or Alt+click inside a block, an area closed all round by streets, quays, railways,
+      shorelines or park borders, to take its outline). An arc is a band along part of the ellipse inside its box,
+      drawn, resized and turned as an ellipse is; a new one is the upper half of the ellipse, its band reaching half
+      way to the centre. A cross has handles at its inner corners, setting the depth of its
       notches; Ctrl+drag any corner of a cross to make it symmetrical, its box square and its arms centred and
       equally wide. Squares may not overlap one another. Streets meeting a square join it; water passes under
-      it. Properties: Pedestrian, and Lawn, a lawn inside it, if it has room.</p>
+      it. Properties: Pedestrian, and Lawn, a lawn inside it, if it has room; an arc also its Width (m), from 1 m
+      to its box's smaller half side, where the band reaches the centre (a sector), its outer edge kept, and its
+      Start angle and End angle (°, 0 to 360, clockwise from the top of its box, not the same), the band running
+      clockwise from the start to the end.</p>
     <figure>
       <img src="img/squares.png" alt="Squares of six shapes along a street" />
       <figcaption>Squares along a street: rectangle, ellipse, capsule, D-shape, octagon, cross.</figcaption>
@@ -177,14 +182,19 @@
         numbers of waterways and of turns, the widest waterway's width (m), and Winding (0 to 100).</li>
     </ul>
     <h3>Basin/bay</h3>
-    <p>A lake, pond or harbour. Shapes: Rectangle, Ellipse, Capsule, D-shape, Octagon or Cross (click two opposite
-      corners of its box), Polygon (click its vertices) or Curved polygon (click its vertices; the outline runs
-      smoothly through them). Enter, a double click or a click on the first vertex finishes a polygon. Alt+click
+    <p>A lake, pond or harbour. Shapes: Rectangle, Ellipse, Arc, Capsule, D-shape, Octagon or Cross (click two
+      opposite corners of its box), Polygon (click its vertices) or Curved polygon (click its vertices; the outline
+      runs smoothly through them). Enter, a double click or a click on the first vertex finishes a polygon. Alt+click
       inside a block (an area closed all round by streets, quays, railways, shorelines or park borders) makes a
-      Polygon or Curved polygon of its outline, a curved one following its curved edges, its corners kept sharp. A
+      Polygon or Curved polygon of its outline, a curved one following its curved edges, its corners kept sharp. An
+      arc is a band along part of the ellipse inside its box, drawn, resized and turned as an ellipse is; a new one
+      is the upper half of the ellipse, its band reaching half way to the centre. A
       cross has handles at its inner corners, setting the depth of its notches; Ctrl+drag any corner of a cross to
       make it symmetrical, its box square and its arms centred and equally wide. It may not lie all on water. One partly over a waterway or the sea is named a bay. Where it meets other water, their
-      shorelines merge; streets pass over it by bridges. It has no Properties.</p>
+      shorelines merge; streets pass over it by bridges. Only an arc has Properties: its Width (m), from 1 m to its
+      box's smaller half side, where the band reaches the centre (a sector), its outer edge kept, and its Start
+      angle and End angle (°, 0 to 360, clockwise from the top of its box, not the same), the band running clockwise
+      from the start to the end.</p>
     <figure>
       <img src="img/basins.png" alt="Basin shapes" />
       <figcaption>Basin shapes.</figcaption>
@@ -217,17 +227,21 @@
     <p>Greenery on the land side of the shoreline, painted green, narrowing to nothing at its ends; it meets nothing
       and has no name. Properties: Width (m).</p>
     <h3>Island/peninsula/hill</h3>
-    <p>Land drawn over water. Shapes: Rectangle, Ellipse, Capsule, D-shape, Octagon or Cross (click two opposite
-      corners of its box), Polygon (click its vertices) or Curved polygon (click its vertices; the outline runs
-      smoothly through them). Enter, a double click or a click on the first vertex finishes a polygon. Alt+click
+    <p>Land drawn over water. Shapes: Rectangle, Ellipse, Arc, Capsule, D-shape, Octagon or Cross (click two
+      opposite corners of its box), Polygon (click its vertices) or Curved polygon (click its vertices; the outline
+      runs smoothly through them). Enter, a double click or a click on the first vertex finishes a polygon. Alt+click
       inside a block (an area closed all round by streets, quays, railways, shorelines or park borders) makes a
-      Polygon or Curved polygon of its outline, a curved one following its curved edges, its corners kept sharp. A
+      Polygon or Curved polygon of its outline, a curved one following its curved edges, its corners kept sharp. An
+      arc is a band along part of the ellipse inside its box, drawn, resized and turned as an ellipse is; a new one
+      is the upper half of the ellipse, its band reaching half way to the centre. A
       cross has handles at its inner corners, setting the depth of its notches; Ctrl+drag any corner of a cross to
       make it symmetrical, its box square and its arms centred and equally wide. It is an island
       if all of it lies on water, a peninsula if some of it lies on land, a hill (drawn with a shade) if all of it lies
       on land; moved, it takes the type of where it lies. It covers the water drawn before it; water drawn after it
-      lies on it, as a lake or canal. Streets crossing water where an island covers it meet as on land. It has no
-      Properties.</p>
+      lies on it, as a lake or canal. Streets crossing water where an island covers it meet as on land. Only an arc
+      has Properties: its Width (m), from 1 m to its box's smaller half side, where the band reaches the centre (a
+      sector), its outer edge kept, and its Start angle and End angle (°, 0 to 360, clockwise from the top of its
+      box, not the same), the band running clockwise from the start to the end.</p>
     <figure>
       <img src="img/islands.png" alt="Island shapes" />
       <figcaption>Island shapes.</figcaption>
@@ -235,15 +249,21 @@
 
     <h2 id="buildings">Buildings</h2>
     <h3>Building <span class="shortcut">B</span></h3>
-    <p>Shapes: Rectangle, Ellipse, Capsule, D-shape, Octagon, Cross, L-shape, T-shape or H-shape (click two opposite
-      corners of its box), or Polygon (click its vertices; Enter, a double click or a click on the first vertex
-      finishes; or Alt+click inside a block, an area closed all round by streets, quays, railways, shorelines or park
-      borders, to take its outline). Buildings may not overlap one another, nor railway stations or city blocks' buildings, and no part of
-      one is narrower than 5 m. An L-, T-, H-shape or cross has handles at its inner corners, setting the depth of its
+    <p>Shapes: Rectangle, Ellipse, Arc, Capsule, D-shape, Octagon, Cross, L-shape, T-shape or H-shape (click two
+      opposite corners of its box), or Polygon (click its vertices; Enter, a double click or a click on the first
+      vertex finishes; or Alt+click inside a block, an area closed all round by streets, quays, railways, shorelines or
+      park borders, to take its outline). Buildings may not overlap one another, nor railway stations or city blocks' buildings, and no part of
+      one is narrower than 5 m. An arc is a band along part of the ellipse inside its box, drawn, resized and turned
+      as an ellipse is; a new one is the upper half of the ellipse, its band reaching half way to the centre, or 5 m
+      wide if more; its label and icon lie in the middle of its band. An L-, T-, H-shape or cross has handles at its inner corners, setting the depth of its
       notches; Ctrl+drag any corner of a cross to make it symmetrical, its box square and its arms centred and
       equally wide; Ctrl+drag an inner corner of an L-, T- or H-shape to make all its arms equally wide, an
       H-shape's notches equally deep, its box kept. Properties: Landmark icon, an icon drawn on it (Architectural monument, Church, Factory, Government,
-      Monument, Mosque, Science, Synagogue, Theatre, or None); View &gt; Hide/show &gt; Icons hides the icons.</p>
+      Monument, Mosque, Science, Synagogue, Theatre, or None); View &gt; Hide/show &gt; Icons hides the icons. An arc
+      also has its Width (m), from 5 m to its box's smaller half side, where the band reaches the centre (a sector),
+      its outer edge kept, and its Start angle and End angle (°, 0 to 360, clockwise from the top of its box, not the
+      same), the band running clockwise from the start to the end; an arc so short that a part of it would be
+      narrower than 5 m is refused.</p>
     <figure>
       <img src="img/buildings.png" alt="Buildings of nine shapes" />
       <figcaption>Rectangle, ellipse, capsule, D-shape, octagon, cross, L-, T- and H-shape.</figcaption>

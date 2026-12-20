@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/app";
 import { closeContextMenu } from "../src/contextMenu";
+import { CANVAS_SEASHORE_MESSAGE } from "../src/editor";
 
 let app: App;
 
@@ -75,6 +76,32 @@ describe("Menu bar", () => {
     expect(menuLabels()).toEqual(["Canvas size…", "Colors…", "Map settings…", "Border…", "Title…", "Scale bar…"]);
     openBarMenu("Edit");
     expect(menuLabels()).toEqual(["Layout mode", "Select", "Select all", "Undo", "Redo", "Copy", "Paste", "Preferences…"]);
+  });
+
+  it("asks the canvas size and the content's alignment, a seashore's refusal keeping the form open", async () => {
+    const map = app.editor.map;
+    const w = map.width;
+    map.addSea([[600, 0], [700, 400], [w, 600]], false, [[w, 0]]); // ends on the top and right edges
+    map.addStreet([[100, 100], [300, 100]]);
+    openBarMenu("Map");
+    Array.from(document.querySelectorAll<HTMLButtonElement>(".context-menu button"))
+      .find((b) => b.querySelector("span")?.textContent === "Canvas size…")!.click();
+    const form = document.querySelector("form")!;
+    const inputs = form.querySelectorAll("input");
+    const [horizontal, vertical] = Array.from(form.querySelectorAll("select"));
+    expect([horizontal.value, vertical.value]).toEqual(["Left", "Top"]);
+    expect(Array.from(horizontal.options, (o) => o.value)).toEqual(["Left", "Center", "Right"]);
+    expect(Array.from(vertical.options, (o) => o.value)).toEqual(["Top", "Center", "Bottom"]);
+    inputs[0].value = String(w + 100);
+    const submit = () => form.dispatchEvent(new Event("submit", { cancelable: true }));
+    submit();
+    expect(document.querySelector<HTMLElement>(".dialog-error")!.textContent).toBe(CANVAS_SEASHORE_MESSAGE("right"));
+    horizontal.value = "Right";
+    submit();
+    await new Promise((r) => setTimeout(r));
+    expect(document.querySelector("form")).toBeNull();
+    expect(map.width).toBe(w + 100);
+    expect(map.streets[0].points).toEqual([[200, 100], [400, 100]]);
   });
 });
 

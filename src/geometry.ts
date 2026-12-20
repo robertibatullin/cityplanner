@@ -11,9 +11,9 @@
  */
 
 import {
-  type AnyShape, type BasinShape, type Castle, type Fringe, innerCorners,
+  type AnyShape, type Arc, ARC_END, ARC_START, type Castle, type Fringe, innerCorners,
   isBoxShape, isWater, keeperOf,
-  pairKey, type Park, type Road, roadKind, type Sea, type Shore, type Street, type Way,
+  pairKey, type Park, type Road, roadKind, type Sea, type ShapeData, type Shore, type Street, type Way,
 } from "./model";
 
 export type Point = [number, number];
@@ -97,7 +97,7 @@ export function streetLine(points: Point[], controls: number[]): Point[] {
 /** Centre line of the street; a ring's is closed: its last point is its first. */
 export function streetPath(s: Street): Point[] {
   if (s.ring) {
-    const ellipse = shapeOutline("ellipse", s.points);
+    const ellipse = shapeOutline({ shape: "ellipse", points: s.points });
     return [...ellipse, ellipse[0]];
   }
   return streetLine(s.points, s.controls);
@@ -595,29 +595,37 @@ export function seaOutline(sea: Pick<Sea, "points" | "corners">): Point[] {
 }
 
 /**
- * Fit the sea to a canvas of the size: move the ends of its shoreline to the
- * nearest points of the edge, and find the corners it is closed by. The open
- * sea, with no shoreline, has all 4 corners.
+ * Fit the sea to a canvas of the size: find the corners it is closed by,
+ * from the end of its shoreline back to its start: along the canvas edge;
+ * where an end lies off the canvas (the canvas made smaller since: nothing
+ * is reshaped, the canvas only crops the view), along the edge of the
+ * smallest box holding the canvas and both ends. Its shoreline is never
+ * moved: an end moved by hand is put on the canvas edge by the mover (see
+ * nearestEdgePoint). The open sea, with no shoreline, has all 4 corners.
  */
 export function fitSea(sea: Sea, width: number, height: number): void {
   if (sea.points.length === 0) {
     sea.corners = [[0, 0], [width, 0], [width, height], [0, height]];
     return;
   }
-  const last = sea.points.length - 1;
-  sea.points = sea.points.map((p, i) =>
-    (i === 0 || i === last ? nearestEdgePoint(p, width, height) : p));
-  sea.corners = edgeCorners(sea.points[last], sea.points[0], sea.clockwise, width, height);
+  const [first, last] = [sea.points[0], sea.points[sea.points.length - 1]];
+  const [x1, y1] = [Math.min(0, first[0], last[0]), Math.min(0, first[1], last[1])];
+  const [x2, y2] = [Math.max(width, first[0], last[0]), Math.max(height, first[1], last[1])];
+  const local = ([x, y]: Point): Point => [x - x1, y - y1];
+  sea.corners = edgeCorners(local(last), local(first), sea.clockwise, x2 - x1, y2 - y1)
+    .map(([x, y]): Point => [x + x1, y + y1]);
 }
 
 /**
  * Centre of a park, district, building, square, basin or sea, its label placed
  * from: of its points' polygon; of a shape with inner corners (see
- * BUILDING_SHAPES), of its outline.
+ * BUILDING_SHAPES), of its outline; of an arc, the middle of its band (see
+ * arcMiddle).
  */
 export function areaCenter(a: Park | Sea): Point {
+  if ("shape" in a && a.shape === "arc") return arcMiddle(a as ShapeData);
   if ("shape" in a && innerCorners(a.shape as AnyShape) > 0) {
-    return polygonCenter(shapeOutline(a.shape as AnyShape, a.points));
+    return polygonCenter(shapeOutline(a as ShapeData));
   }
   return polygonCenter("corners" in a ? seaOutline(a) : a.points);
 }
@@ -834,12 +842,17 @@ export function shapeFits(shape: AnyShape, points: Point[]): boolean {
  * Width of the shape's narrowest part: the smaller side of its box, or
  * the narrowest of its arms (see SHAPE_KINDS, BUILDING_SHAPES): an
  * L-shape's two, a T-shape's bar and stem, an H-shape's side wings and bar,
- * a cross's upright and level arms. A polygon's: its smallest width (see minWidth).
+ * a cross's upright and level arms; an arc's, its band's width or the
+ * length of its middle line, if less. A polygon's: its smallest width (see minWidth).
  */
-export function narrowestPart(shape: AnyShape, points: Point[]): number {
+export function narrowestPart({ shape, points, arc }: ShapeData): number {
   if (shape === "polygon" || shape === "curved") return minWidth(points);
   const frame = boxFrame(points);
   const { hw, hh } = frame;
+  if (shape === "arc") {
+    const band = arc ?? defaultArc(points, 0);
+    return Math.min(Math.min(band.width, hw, hh), pathLength(arcLine(hw, hh, band, 0.5)));
+  }
   const inner = points.slice(4).map((p) => boxLocal(frame, p));
   const parts = [2 * hw, 2 * hh];
   if (shape === "lshape") parts.push(inner[0][0] + hw, hh - inner[0][1]);
@@ -974,18 +987,80 @@ function roundedBox(hw: number, hh: number, rl: number, rr: number): Point[] {
   });
 }
 
+/** Unit direction of an arc's angle (see Arc) in its box: 0 up, turning clockwise on screen. */
+function arcDirection(angle: number): Point {
+  const a = (angle * Math.PI) / 180;
+  return [Math.sin(a), -Math.cos(a)];
+}
+
+/** Distance from the centre of the ellipse of half sizes hw, hh to its edge in direction d; 0 if it has no room. */
+function ellipseRadius(hw: number, hh: number, [dx, dy]: Point): number {
+  return hw > 1e-12 && hh > 1e-12 ? 1 / Math.hypot(dx / hw, dy / hh) : 0;
+}
+
+/** Degrees an arc runs clockwise from its start to its end (see Arc): more than 0, at most 360. */
+export function arcSweep({ start, end }: Arc): number {
+  return (((end - start) % 360) + 360) % 360 || 360;
+}
+
+/**
+ * The line along an arc's band (see Arc) in its box of half sizes hw, hh,
+ * local (see boxPoint), from its start to its end: at `across` of the way
+ * from its outer edge (0) to its inner edge (1).
+ */
+function arcLine(hw: number, hh: number, arc: Arc, across: number): Point[] {
+  const sweep = arcSweep(arc);
+  const n = Math.max(1, Math.ceil((sweep * QUARTER_SEGMENTS) / 90));
+  const w = Math.min(arc.width, hw, hh);
+  return Array.from({ length: n + 1 }, (_, k): Point => {
+    const d = arcDirection(arc.start + (sweep * k) / n);
+    const r = (1 - across) * ellipseRadius(hw, hh, d) + across * ellipseRadius(hw - w, hh - w, d);
+    return [r * d[0], r * d[1]];
+  });
+}
+
+/** The middle of an arc's band (see Arc): halfway across it, halfway between its ends. */
+export function arcMiddle({ points, arc }: ShapeData): Point {
+  const frame = boxFrame(points);
+  const { hw, hh } = frame;
+  const band = arc ?? defaultArc(points, 0);
+  const d = arcDirection(band.start + arcSweep(band) / 2);
+  const w = Math.min(band.width, hw, hh);
+  const r = (ellipseRadius(hw, hh, d) + ellipseRadius(hw - w, hh - w, d)) / 2;
+  return boxPoint(frame, r * d[0], r * d[1]);
+}
+
+/**
+ * The band of a new arc of box corners TL, TR, BR, BL (see Arc): half way
+ * to the centre of its box, or `least` (map px) wide if more; the upper
+ * half of its ellipse (ARC_START to ARC_END).
+ */
+export function defaultArc(points: Point[], least: number): Arc {
+  const { hw, hh } = boxFrame(points);
+  return { width: Math.max(least, Math.min(hw, hh) / 2), start: ARC_START, end: ARC_END };
+}
+
+/** The widest an arc's band is in its box of corners TL, TR, BR, BL (see Arc): to its centre, the smaller half size. */
+export function arcWidthLimit(points: Point[]): number {
+  const { hw, hh } = boxFrame(points);
+  return Math.min(hw, hh);
+}
+
 /**
  * Outline polygon of a building, square or basin: see SHAPE_KINDS,
  * BUILDING_SHAPES and BASIN_SHAPES.
  */
-export function shapeOutline(shape: AnyShape, points: Point[]): Point[] {
+export function shapeOutline({ shape, points, arc }: ShapeData): Point[] {
   if (shape === "polygon" || shape === "rectangle") return points;
   if (shape === "curved") return closedCurvePoints(points);
   const frame = boxFrame(points);
   const { hw, hh } = frame;
   const inner = points.slice(4).map((p) => boxLocal(frame, p));
   let local: Point[];
-  if (shape === "lshape") {
+  if (shape === "arc") { // its outer edge from its start to its end, then its inner edge back
+    const band = arc ?? defaultArc(points, 0);
+    local = [...arcLine(hw, hh, band, 0), ...arcLine(hw, hh, band, 1).reverse()];
+  } else if (shape === "lshape") {
     const [[x, y]] = inner;
     local = [[-hw, -hh], [x, -hh], [x, y], [hw, y], [hw, hh], [-hw, hh]];
   } else if (shape === "tshape") {
@@ -1027,18 +1102,43 @@ export function shapeOutline(shape: AnyShape, points: Point[]): Point[] {
 }
 
 /**
+ * The lawn of an arc (see Arc), `inset` in from its edges: an arc in its box
+ * shrunk by inset on each side, its band narrower by 2 × inset (a sector's
+ * kept clear of its tip by inset), its ends turned in by the angle that
+ * moves its middle line by inset where its box is narrower. Null if no band
+ * or angle is left.
+ */
+function arcLawn({ points, arc }: ShapeData, inset: number): Point[] | null {
+  const { c, u, hw, hh } = boxFrame(points);
+  const band = arc ?? defaultArc(points, 0);
+  const r = Math.min(hw, hh);
+  const w = Math.min(band.width, r);
+  const turn = (inset / (r - w / 2)) * (180 / Math.PI);
+  const sweep = arcSweep(band) - 2 * turn;
+  if (r <= inset || w <= 2 * inset || sweep <= 0) return null;
+  return shapeOutline({
+    shape: "arc", points: boxCorners(c, u, hw - inset, hh - inset),
+    arc: { width: w - 2 * inset, start: band.start + turn, end: band.start + turn + sweep },
+  });
+}
+
+/**
  * The outline of a square's lawn: its shape shrunk by `inset` on each side (a
  * box shape keeps its centre and direction, a polygon's sides move in
- * parallel, an octagon's and a cross's too). Null if the shape is too small for it: a side
- * of the box no longer than 2 × inset, or a side of the polygon vanishing or
- * turning over.
+ * parallel, an octagon's and a cross's too; an arc's, an arc: see
+ * arcLawn). Null if the shape is too small for it: a side of the box no
+ * longer than 2 × inset, or a side of the polygon vanishing or turning over.
  */
-export function lawnOutline(shape: BasinShape, points: Point[], inset: number): Point[] | null {
-  if (shape === "octagon" || shape === "cross") return lawnOutline("polygon", shapeOutline(shape, points), inset);
+export function lawnOutline(s: ShapeData, inset: number): Point[] | null {
+  const { shape, points } = s;
+  if (shape === "arc") return arcLawn(s, inset);
+  if (shape === "octagon" || shape === "cross") {
+    return lawnOutline({ shape: "polygon", points: shapeOutline(s) }, inset);
+  }
   if (isBoxShape(shape)) {
     const { c, u, hw, hh } = boxFrame(points);
     if (hw <= inset || hh <= inset) return null;
-    return shapeOutline(shape, boxCorners(c, u, hw - inset, hh - inset));
+    return shapeOutline({ shape, points: boxCorners(c, u, hw - inset, hh - inset) });
   }
   const n = points.length;
   const o = orientation(points);
@@ -1294,7 +1394,7 @@ function cached<K extends "outline" | "pieces" | "box">(
 export function roadOutline(r: Shore): Point[] {
   return cached(r, "outline", () => {
     if ("controls" in r) return streetOutline(r);
-    return "corners" in r ? seaOutline(r) : shapeOutline(r.shape, r.points);
+    return "corners" in r ? seaOutline(r) : shapeOutline(r);
   });
 }
 

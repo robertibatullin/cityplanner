@@ -379,7 +379,7 @@ export function cropMap(map: CityMap, [x1, y1, x2, y2]: Box): void {
     }
   }
   const polygon = (a: Park) => a.points;
-  const shaped = (a: Park) => shapeOutline((a as Building | Castle).shape, a.points);
+  const shaped = (a: Park) => shapeOutline(a as Building | Castle);
   const shore = (a: Park) => roadOutline(a as Shore);
   const areas: [ObjectKind, (a: Park) => Point[]][] = [
     ["park", polygon], ["district", polygon], ["building", shaped], ["castle", shaped],

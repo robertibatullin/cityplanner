@@ -218,10 +218,36 @@ export interface District extends Park {
  * cross is its box with a notch cut out at each corner, kept by two inner
  * corners after the box corners: those of the top left notch and of the
  * bottom right one, before rotation (see innerCorners). Its upright arm
- * lies between their x, its level arm between their y.
+ * lies between their x, its level arm between their y. An arc is a band
+ * along part of the ellipse inscribed in its box, as its Arc gives it.
  */
-export const SHAPE_KINDS = ["rectangle", "ellipse", "capsule", "dshape", "octagon", "cross", "polygon"] as const;
+export const SHAPE_KINDS = ["rectangle", "ellipse", "arc", "capsule", "dshape", "octagon", "cross", "polygon"] as const;
 export type ShapeKind = (typeof SHAPE_KINDS)[number];
+
+/**
+ * An arc shape's band (see SHAPE_KINDS): `width`, map px, inward from the
+ * ellipse inscribed in its box, so its inner edge is that ellipse with both
+ * half sizes less by the width (none left: a sector, to the centre); it runs
+ * clockwise from angle `start` to angle `end`, degrees clockwise on screen
+ * from the box's top, before rotation (so it turns with the box), its ends
+ * straight along rays from the box's centre.
+ */
+export interface Arc {
+  width: number;
+  start: number;
+  end: number;
+}
+
+/** Angles of a new arc (see Arc): the upper half of its ellipse, an arch. */
+export const ARC_START = 270;
+export const ARC_END = 90;
+
+/** A shape and its points, and of an arc its band (see Arc). */
+export interface ShapeData {
+  shape: AnyShape;
+  points: Point[];
+  arc?: Arc;
+}
 
 /**
  * Shapes of basins: those of buildings, and a curved polygon, kept by its
@@ -248,7 +274,7 @@ export type BuildingShape = (typeof BUILDING_SHAPES)[number];
 export type AnyShape = BasinShape | BuildingShape;
 
 export const SHAPE_NAMES: Record<AnyShape, string> = {
-  rectangle: "Rectangle", ellipse: "Ellipse", capsule: "Capsule", dshape: "D-shape",
+  rectangle: "Rectangle", ellipse: "Ellipse", arc: "Arc", capsule: "Capsule", dshape: "D-shape",
   octagon: "Octagon", cross: "Cross", polygon: "Polygon", curved: "Curved polygon",
   lshape: "L-shape", tshape: "T-shape", hshape: "H-shape",
 };
@@ -273,6 +299,8 @@ export function minBuildingWidth(st: MapStyle): number {
 
 export interface Building extends Park {
   shape: BuildingShape;
+  /** Of an arc, its band (see Arc). */
+  arc?: Arc;
   /** Landmark icon in the centre of the building, if any. */
   icon: LandmarkKind | null;
 }
@@ -317,6 +345,8 @@ export type SquareType = "auto" | "pedestrian";
  */
 export interface Square extends Park {
   shape: ShapeKind;
+  /** Of an arc, its band (see Arc). */
+  arc?: Arc;
   type: SquareType;
   /** How it meets other ways at their junctions, where set and it keeps them (see Meeting). */
   meetings?: Meeting[];
@@ -331,6 +361,8 @@ export interface Square extends Park {
 export interface Basin extends Park {
   type: "basin";
   shape: BasinShape;
+  /** Of an arc, its band (see Arc). */
+  arc?: Arc;
 }
 
 /**
@@ -366,6 +398,8 @@ export interface Sea extends Park {
 export interface Island extends Park {
   type: IslandType;
   shape: BasinShape;
+  /** Of an arc, its band (see Arc). */
+  arc?: Arc;
 }
 
 export const ISLAND_TYPES = ["island", "peninsula", "hill"] as const;
@@ -1198,11 +1232,11 @@ export class CityMap {
     return district;
   }
 
-  /** points: see SHAPE_KINDS and BUILDING_SHAPES. */
-  addBuilding(shape: BuildingShape, points: Point[]): Building {
+  /** points: see SHAPE_KINDS and BUILDING_SHAPES; arc: of an arc (see Arc). */
+  addBuilding(shape: BuildingShape, points: Point[], arc?: Arc): Building {
     const id = nextId(this.buildings);
     const building: Building = {
-      id, name: `Building #${id}`, shape, points, labelDx: 0, labelDy: 0, icon: null,
+      id, name: `Building #${id}`, shape, points, ...(arc ? { arc } : {}), labelDx: 0, labelDy: 0, icon: null,
     };
     this.buildings.push(building);
     return building;
@@ -1218,11 +1252,11 @@ export class CityMap {
     return castle;
   }
 
-  /** points: see SHAPE_KINDS. Squares are numbered by name apart from streets. */
-  addSquare(shape: ShapeKind, points: Point[]): Square {
+  /** points: see SHAPE_KINDS; arc: of an arc (see Arc). Squares are numbered by name apart from streets. */
+  addSquare(shape: ShapeKind, points: Point[], arc?: Arc): Square {
     const number = this.squares.length + 1;
     const square: Square = {
-      id: this.nextStreetId(), name: `Square #${number}`, shape, points,
+      id: this.nextStreetId(), name: `Square #${number}`, shape, points, ...(arc ? { arc } : {}),
       labelDx: 0, labelDy: 0, type: "auto", lawn: false,
     };
     this.squares.push(square);
@@ -1230,12 +1264,13 @@ export class CityMap {
   }
 
   /**
-   * points: see BASIN_SHAPES. A bay is a basin overlapping a waterway or
-   * sea (see geometry.isBay): only its name differs (see basinName).
+   * points: see BASIN_SHAPES; arc: of an arc (see Arc). A bay is a basin
+   * overlapping a waterway or sea (see geometry.isBay): only its name
+   * differs (see basinName).
    */
-  addBasin(shape: BasinShape, points: Point[], bay = false): Basin {
+  addBasin(shape: BasinShape, points: Point[], bay = false, arc?: Arc): Basin {
     const basin: Basin = {
-      id: this.nextStreetId(), name: this.basinName(bay), type: "basin", shape, points,
+      id: this.nextStreetId(), name: this.basinName(bay), type: "basin", shape, points, ...(arc ? { arc } : {}),
       labelDx: 0, labelDy: 0,
     };
     this.basins.push(basin);
@@ -1251,11 +1286,11 @@ export class CityMap {
     return bay ? `Bay #${bays + 1}` : `Basin #${this.basins.length - bays + 1}`;
   }
 
-  /** points: see BASIN_SHAPES. Named by type (see islandName). */
-  addIsland(shape: BasinShape, points: Point[], type: IslandType = "island"): Island {
+  /** points: see BASIN_SHAPES; arc: of an arc (see Arc). Named by type (see islandName). */
+  addIsland(shape: BasinShape, points: Point[], type: IslandType = "island", arc?: Arc): Island {
     const island: Island = {
       id: this.nextStreetId(), name: this.islandName(type), type, shape,
-      points, labelDx: 0, labelDy: 0,
+      points, ...(arc ? { arc } : {}), labelDx: 0, labelDy: 0,
     };
     this.islands.push(island);
     return island;

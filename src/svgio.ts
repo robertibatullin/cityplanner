@@ -1,9 +1,9 @@
 /** Converting maps to and from SVG file text. */
 
-import { fitSea, isWet, type Point } from "./geometry";
+import { defaultArc, fitSea, isWet, type Point } from "./geometry";
 import { fringeCourse, shoreRuns } from "./shores";
 import {
-  type AnyShape, type Basin, BASIN_SHAPES, type BasinShape, type Block, BLOCK_OFFSET, BLOCK_PATTERNS,
+  type AnyShape, type Arc, type Basin, BASIN_SHAPES, type BasinShape, type Block, BLOCK_OFFSET, BLOCK_PATTERNS,
   type Building, BUILDING_SHAPES, MAX_BLOCK_COUNT,
   type BuildingShape, type Castle, CASTLE_SHAPES, innerCorners,
   CASTLE_PROTRUSION, CASTLE_TOWERS, type CastleShape, CityMap,
@@ -464,16 +464,27 @@ function parseDistrict(el: Element): District {
 
 /**
  * A building's, square's or basin's shape, one of `shapes`, and points: a box
- * shape has its 4 corners, then its inner corners (see BUILDING_SHAPES).
+ * shape has its 4 corners, then its inner corners (see BUILDING_SHAPES); an
+ * arc, its band (see parseArc).
  */
 function parseShaped<S extends AnyShape>(
   el: Element, kind: string, shapes: readonly S[],
-): Park & { shape: S } {
+): Park & { shape: S; arc?: Arc } {
   const shape = parseEnum(el, "data-shape", shapes);
   const count = 4 + innerCorners(shape);
   const points = isBoxShape(shape)
     ? parsePoints(el, "data-points", count, count) : parsePoints(el, "data-points", 3);
-  return { ...parseArea(el, kind), points, shape };
+  return { ...parseArea(el, kind), points, shape, ...(shape === "arc" ? { arc: parseArc(el, points) } : {}) };
+}
+
+/** An arc's band, from data-arc: its width, start and end (see Arc); missing, a new arc's (see defaultArc). */
+function parseArc(el: Element, points: Point[]): Arc {
+  const raw = el.getAttribute("data-arc");
+  if (raw === null) return defaultArc(points, 0);
+  const values = raw.split(",").map(Number);
+  if (values.length !== 3 || !values.every(Number.isFinite) || values[0] <= 0) malformed("data-arc", raw);
+  const [width, start, end] = values;
+  return { width, start, end };
 }
 
 function parseBuilding(el: Element): Building {

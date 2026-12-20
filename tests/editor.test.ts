@@ -3,7 +3,7 @@ import { closeContextMenu } from "../src/contextMenu";
 import { type FormField } from "../src/dialogs";
 import {
   CLASH_MESSAGES, Editor, FEW_POINTS_MESSAGE, FIXED_POINT_MESSAGE, ISLAND_QUAY_MESSAGE, LABEL_OVERLAP_MESSAGE, MIN_PAGE_SIZE, OTHER_SHORE_MESSAGE, PASTE_OFFSET, SLOT_MESSAGES,
-  SMALL_PAGE_MESSAGE, SURFACE_MESSAGES,
+  CANVAS_SEASHORE_MESSAGE, NARROW_BUILDING_MESSAGE, SMALL_PAGE_MESSAGE, SURFACE_MESSAGES,
 } from "../src/editor";
 import { findJunctions, narrowestPart, pairJunctions, type Point, shapeOutline } from "../src/geometry";
 import { passOver } from "./helpers";
@@ -2411,7 +2411,7 @@ describe("Building and square", () => {
     expect(tell).toHaveBeenCalledOnce();
     editor.boxClick(20, 60);
     const b = editor.map.buildings[0];
-    expect(narrowestPart("rectangle", b.points)).toBeCloseTo(20);
+    expect(narrowestPart({ shape: "rectangle", points: b.points })).toBeCloseTo(20);
     // A corner drag stops at 5 m; growing is fine.
     const ref = { kind: "building", id: b.id } as const;
     expect(editor.moveControlPoint(ref, 2, [20, 60], [19, 60])).toBe(false);
@@ -2563,6 +2563,65 @@ describe("Building and square", () => {
     expect(editor.selection).toEqual({ kind: "building", id: 3 });
     editor.undo();
     expect(editor.map.buildings).toHaveLength(2);
+  });
+
+  it("an arc is drawn by its box, its band half way to the centre; its band is set, its outer edge kept", () => {
+    let told = "";
+    editor.tell = (m) => { told = m; };
+    editor.tool = "building";
+    editor.shapeKind = "arc";
+    editor.boxClick(0, 0);
+    editor.boxClick(100, 60);
+    const b = editor.map.buildings[0];
+    expect(b).toMatchObject({
+      shape: "arc", points: [[0, 0], [100, 0], [100, 60], [0, 60]], arc: { width: 15, start: 270, end: 90 },
+    });
+    const ref = { kind: "building", id: b.id } as const;
+    editor.setArc(ref, { width: 4, start: 270, end: 90 }); // narrower than a building may be
+    expect(told).toBe(NARROW_BUILDING_MESSAGE);
+    editor.setArc(ref, { width: 20, start: 0, end: 3 }); // its middle line too short
+    expect(b.arc!.width).toBe(15);
+    editor.setArc(ref, { width: 10, start: 0, end: 180 });
+    expect(b.arc).toEqual({ width: 10, start: 0, end: 180 });
+    editor.undo();
+    expect(editor.map.buildings[0].arc).toEqual({ width: 15, start: 270, end: 90 });
+    // Resized by a corner as an ellipse, its band as wide.
+    expect(editor.moveControlPoint(ref, 2, [100, 60], [120, 80])).toBe(true);
+    expect(editor.map.buildings[0].arc!.width).toBe(15);
+    // A square, basin and island are arcs too.
+    for (const tool of ["square", "basin", "island"] as const) {
+      editor.tool = tool;
+      editor.boxClick(200, 200);
+      editor.boxClick(300, 300);
+    }
+    for (const obj of [editor.map.squares[0], editor.map.basins[0], editor.map.islands[0]]) {
+      expect(obj).toMatchObject({ shape: "arc", arc: { width: 25, start: 270, end: 90 } });
+    }
+  });
+
+  it("an arc's band is set in its Properties form: width, start and end angles, not the same", async () => {
+    editor.tool = "basin";
+    editor.shapeKind = "arc";
+    editor.boxClick(0, 0);
+    editor.boxClick(100, 100);
+    editor.tool = "select";
+    const basin = () => host.querySelector('polygon[data-basin="1"]')!;
+    const [width, start, end] = ["Width (m)", "Start angle (°)", "End angle (°)"];
+    let asked = await openProperties(basin(), { [start]: 90, [end]: 450 });
+    expect(fieldLabels(asked)).toEqual([width, start, end]);
+    expect(asked.fields[0]).toMatchObject({ value: 25, max: 50 }); // to the centre, a sector
+    expect(asked.error).toBe("The start and end angles must differ.");
+    asked = await openProperties(basin(), { [width]: 40, [start]: 0, [end]: 270 });
+    expect(asked.error).toBeNull();
+    expect(editor.map.basins[0].arc).toEqual({ width: 40, start: 0, end: 270 });
+    // A building's: no narrower than a building may be, with its landmark icon.
+    editor.tool = "building";
+    editor.boxClick(200, 0);
+    editor.boxClick(300, 100);
+    editor.tool = "select";
+    asked = await openProperties(host.querySelector('polygon[data-building="1"]')!);
+    expect(fieldLabels(asked)).toEqual(["Landmark icon", width, start, end]);
+    expect(asked.fields[1].min).toBe(5);
   });
 
   it("a capsule is drawn at least as wide as high, and kept so", () => {
@@ -3459,7 +3518,65 @@ describe("Water", () => {
     expect(editor.moveControlPoint(ref, 3, [0, 0], [10, 10])).toBe(false);
     expect(editor.rotateControlPoint(ref, 1, [700, 400], [600, 400])).toBe(false);
     editor.setCanvasSize(1000, 500);
-    expect(editor.map.seas[0].points.at(-1)).toEqual([1000, 500]);
+    expect(editor.map.seas[0].points.at(-1)).toEqual([1200, 600]); // cut off, not moved
+  });
+
+  it("does not reshape a seashore cut off by a smaller canvas: it closes round its ends off the canvas", () => {
+    const { width: w, height: h } = editor.map; // 1200 × 800
+    editor.map.addSea([[600, 0], [700, 400], [w, 600]], false, [[w, 0]]); // ends on the top and right edges
+    const shoreline = structuredClone(editor.map.seas[0].points);
+    editor.setCanvasSize(1000, 500);
+    expect(editor.map.seas[0].points).toEqual(shoreline);
+    expect(editor.map.seas[0].corners).toEqual([[w, 0]]); // the box holding the canvas and the ends
+    // Grown back, the ends are on the edges again.
+    editor.setCanvasSize(w, h);
+    expect(editor.map.seas[0].points).toEqual(shoreline);
+    expect(editor.map.seas[0].corners).toEqual([[w, 0]]);
+    // An end off the canvas may not end up inside it, off its edge.
+    editor.setCanvasSize(1000, 500);
+    expect(editor.canvasRefusal(1100, 500, { horizontal: "left", vertical: "top" })).toBeNull(); // still off it
+    expect(editor.canvasRefusal(1300, 700, { horizontal: "left", vertical: "top" })).toBe(CANVAS_SEASHORE_MESSAGE("right"));
+    // Its ends cut off on the left, by a canvas aligned right: the sea still closes round the top right.
+    editor.setCanvasSize(w, h);
+    editor.setCanvasSize(500, h, { horizontal: "right", vertical: "top" });
+    expect(editor.map.seas[0].points).toEqual(shoreline.map(([x, y]) => [x - 700, y]));
+    expect(editor.map.seas[0].corners).toEqual([[500, 0]]);
+  });
+
+  it("resizes the canvas with its content aligned left, centred or right, top, centred or bottom", () => {
+    const { width: w, height: h } = editor.map;
+    editor.map.addStreet([[100, 100], [300, 100]]);
+    editor.map.pages.push({ id: 1, name: "Page 1", box: [0, 0, 200, 200], border: null, title: null, scaleBar: null, labels: [] });
+    editor.map.title = { ...DEFAULT_TITLE, text: "Town" };
+    editor.setCanvasSize(w + 200, h + 100, { horizontal: "center", vertical: "bottom" });
+    expect(editor.map.streets[0].points).toEqual([[200, 200], [400, 200]]);
+    expect(editor.map.pages[0].box).toEqual([100, 100, 300, 300]);
+    expect(editor.map.title).toMatchObject({ vertical: DEFAULT_TITLE.vertical, horizontal: DEFAULT_TITLE.horizontal });
+    // Cropped on the left: the content keeps to the right edge, nothing deleted.
+    editor.setCanvasSize(w, h + 100, { horizontal: "right", vertical: "top" });
+    expect(editor.map.streets[0].points).toEqual([[0, 200], [200, 200]]);
+    editor.setCanvasSize(w - 100, h + 100, { horizontal: "right", vertical: "top" });
+    expect(editor.map.streets[0].points).toEqual([[-100, 200], [100, 200]]);
+    // By default, as before: left and top.
+    editor.setCanvasSize(w, h);
+    expect(editor.map.streets[0].points).toEqual([[-100, 200], [100, 200]]);
+  });
+
+  it("refuses a canvas resize giving blank space at an edge a seashore's shoreline ends on", () => {
+    const alert = vi.spyOn(editor, "tell").mockImplementation(() => {});
+    const { width: w, height: h } = editor.map;
+    editor.map.addSea([[600, 0], [700, 400], [w, 600]], false, [[w, 0]]); // ends on the top and right edges
+    const left = { horizontal: "left", vertical: "bottom" } as const;
+    expect(editor.canvasRefusal(w + 100, h, left)).toBe(CANVAS_SEASHORE_MESSAGE("right"));
+    editor.setCanvasSize(w + 100, h, left);
+    expect(alert).toHaveBeenCalledWith(CANVAS_SEASHORE_MESSAGE("right"));
+    expect(editor.map.width).toBe(w);
+    expect(editor.canvasRefusal(w, h + 100, { horizontal: "left", vertical: "top" })).toBeNull(); // blank at the bottom
+    expect(editor.canvasRefusal(w, h + 100, left)).toBe(CANVAS_SEASHORE_MESSAGE("top"));
+    expect(editor.canvasRefusal(w - 100, h, left)).toBeNull(); // cropped: no blank space
+    // Aligned right, the shoreline keeps its ends on the edges.
+    editor.setCanvasSize(w + 100, h + 100, { horizontal: "right", vertical: "top" });
+    expect(editor.map.seas[0].points).toEqual([[700, 0], [800, 400], [w + 100, 600]]);
   });
 
   it("offers a bridge or a tunnel where a street meets water, nothing where water meets", () => {
@@ -4559,7 +4676,7 @@ describe("block selection", () => {
     altClick(300, 200);
     const basin = editor.map.basins[0];
     expect(basin.shape).toBe("curved");
-    const outline = shapeOutline("curved", basin.points);
+    const outline = shapeOutline({ shape: "curved", points: basin.points });
     // Sharp at the top corners; down to the street's edge, 10 px above its middle (350), in the middle.
     expect(outline).toContainEqual([110, 110]);
     expect(outline).toContainEqual([490, 110]);
