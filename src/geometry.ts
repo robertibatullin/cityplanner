@@ -2041,6 +2041,30 @@ export function roundaboutShape(j: Junction, a: InterchangeWay, b: InterchangeWa
 }
 
 /**
+ * A centre line straightened at its crossing c, direction `dir` there (of
+ * the line's own order): the map point `t` along the line from c and `n`
+ * off it, across its direction there (to the side of cross(dir, ·) > 0);
+ * beyond its ends, along its end segments. For a straight line, c + t dir +
+ * n across: a shape laid out as if the line were straight is bent with it.
+ */
+function bentFrame(path: Point[], c: Point, dir: Point): (t: number, n: number) => Point {
+  const along = pathDistances(path);
+  const start = nearestOnPath(path, c).at;
+  const last = path.length - 1;
+  return (t, n) => {
+    const s = start + t;
+    // The segment of s, or the end segment beyond an end.
+    let i = along.findIndex((d, k) => k > 0 && d >= s);
+    if (i < 0) i = last;
+    const [p, q] = [path[i - 1], path[i]];
+    const length = along[i] - along[i - 1];
+    const d = length === 0 ? dir : unit([q[0] - p[0], q[1] - p[1]]);
+    const at = plus(p, d, s - along[i - 1]);
+    return plus(at, [-d[1], d[0]], n);
+  };
+}
+
+/**
  * The cloverleaf where two streets cross, each running on past the junction:
  * in each quarter between them, a loop, a circle of `radius` (at least
  * MIN_LOOP_RADIUS widths of the wider street) touching both streets, joining
@@ -2049,7 +2073,12 @@ export function roundaboutShape(j: Junction, a: InterchangeWay, b: InterchangeWa
  * along their sides. Its ramps are RAMP_WIDTH widths wide; where one joins
  * a street, it lies in it, its outer side along the street's side, and
  * branches off it smoothly. None where the streets do not cross, or
- * cross at an angle sharper than MIN_CLOVERLEAF_ANGLE.
+ * cross at an angle sharper than MIN_CLOVERLEAF_ANGLE. It is laid out as
+ * if both streets ran straight on from their crossing, then bent with
+ * them (see bentFrame): each point by the street it lies along, between
+ * them by both, in proportion to how far it lies along each from the
+ * quarter's corner; so a curved street's ramps and loops meet its curved
+ * sides, along them.
  */
 export function cloverleafShape(j: Junction, a: Street, b: Street, radius = 0): CloverleafShape | null {
   const [pa, pb] = [streetPath(a), streetPath(b)];
@@ -2067,7 +2096,13 @@ export function cloverleafShape(j: Junction, a: Street, b: Street, radius = 0): 
   const inset = (s: Street) => s.width / 2 - width * (0.5 - BRANCH_OUTSIDE);
   const [ha, hb] = [inset(a), inset(b)];
   const ramps: Point[][] = [];
-  const quarters: { corner: Point; axis: Point; spread: number }[] = [];
+  const quarters: { corner: Point; axis: Point; spread: number; bent: (x: Point) => Point }[] = [];
+  const [frameA, frameB] = [bentFrame(pa, c, u), bentFrame(pb, c, v)];
+  /** The point laid out as if the street were straight, bent with it (see bentFrame). */
+  const along = (frame: typeof frameA, d: Point, x: Point): Point => {
+    const w: Point = [x[0] - c[0], x[1] - c[1]];
+    return frame(dot(w, d), cross(d[0], d[1], w[0], w[1]));
+  };
   for (const [sa, sb] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) {
     const p: Point = [u[0] * sa, u[1] * sa];
     const q: Point = [v[0] * sb, v[1] * sb];
@@ -2075,13 +2110,22 @@ export function cloverleafShape(j: Junction, a: Street, b: Street, radius = 0): 
     const axis = unit([p[0] + q[0], p[1] + q[1]]);
     const halfAngle = Math.acos(Math.max(-1, Math.min(1, dot(p, q)))) / 2;
     const spread = Math.sin(halfAngle);
-    quarters.push({ corner, axis, spread });
+    // Bent by the streets: along a's side (along p) by a alone, along b's by b alone.
+    const pq = cross(p[0], p[1], q[0], q[1]);
+    const bent = (x: Point): Point => {
+      const w: Point = [x[0] - corner[0], x[1] - corner[1]];
+      const byA = Math.max(0, cross(w[0], w[1], q[0], q[1]) / pq); // how far along p
+      const byB = Math.max(0, cross(p[0], p[1], w[0], w[1]) / pq); // how far along q
+      const share = byA + byB === 0 ? 0.5 : byA / (byA + byB);
+      return lerp(along(frameB, v, x), along(frameA, u, x), share);
+    };
+    quarters.push({ corner, axis, spread, bent });
     // The loop: round the far side of its circle, from the first street to the second.
     const center = plus(corner, axis, r / spread);
     const touch = r / Math.tan(halfAngle);
     const [ta, tb] = [plus(corner, p, touch), plus(corner, q, touch)];
     ramps.push(arcThrough(center, r, angleOf([ta[0] - center[0], ta[1] - center[1]]),
-      angleOf([tb[0] - center[0], tb[1] - center[1]]), angleOf(axis)));
+      angleOf([tb[0] - center[0], tb[1] - center[1]]), angleOf(axis)).map(bent));
     // The outer ramp: round the corner beyond the loop, its ends bent along the streets.
     const far = r / spread + r + RAMP_GAP * width;
     const bend = Math.min(MERGE_ANGLE, halfAngle * 2 / 3);
@@ -2092,10 +2136,14 @@ export function cloverleafShape(j: Junction, a: Street, b: Street, radius = 0): 
       const control = plus(corner, dirn, far / Math.cos(bend));
       return quadratic(plus(control, dirn, far * Math.tan(bend)), control, from);
     };
-    ramps.push([...merge(p, arc[0]), ...arc.slice(1), ...merge(q, arc[arc.length - 1]).reverse().slice(1)]);
+    ramps.push([...merge(p, arc[0]), ...arc.slice(1), ...merge(q, arc[arc.length - 1]).reverse().slice(1)].map(bent));
   }
-  const first = quarters[0];
-  return { ramps, width, handle: plus(plus(first.corner, first.axis, r / first.spread), first.axis, r), ...first };
+  const { corner, axis, spread, bent } = quarters[0];
+  // The handle on the bent loop; the corner shifted with it, so that loopRadius gives the radius at it.
+  const straight = plus(plus(corner, axis, r / spread), axis, r);
+  const handle = bent(straight);
+  const shifted = plus(corner, [handle[0] - straight[0], handle[1] - straight[1]], 1);
+  return { ramps, width, handle, corner: shifted, axis, spread };
 }
 
 /**

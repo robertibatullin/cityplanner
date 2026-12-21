@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   alignInnerCorners, arcMiddle, arcSweep, arcWidthLimit, areaCenter, bastionOutline, boundingBox, defaultArc, boxFromDiagonal, castleParts, castleWalls, closedCurvePoints, closeLine,
   convexPieces, curvePoints, edgeCorners, findJunctions, fitSea, joinLines, junctionAreas, LABEL_PADDING, lawnOutline,
-  minWidth, narrowestPart, nearestEdgePoint, nearestOnPath, offsetPolyline, pathLength, type Point, pointInPolygon, polygonCenter, polylineOutside,
+  minWidth, narrowestPart, nearestEdgePoint, nearestOnPath, offsetPolyline, pathLength, type Point, pointInPolygon, pointOnPath, polygonCenter, polylineOutside,
   projectOnStreet, resizeBox, roadBox, roadPieces, roadSides, rotatePoint, seaOutline, segmentOutside, shapeBox,
   shapeFits, shapeOutline, splitLine, squareCorner, stationEnds, streetLine, streetOutline, streetPath, streetPieces,
   streetSides, withShapeCache, roundaboutShape, streetWay, cloverleafShape, loopRadius,
@@ -938,5 +938,31 @@ describe("interchanges", () => {
     expect(cloverleafShape(junction(across, sharp), across, sharp)).toBeNull();
     const stem = street(200, 0, 200, 200, 20, 2);
     expect(cloverleafShape(junction(across, stem), across, stem)).toBeNull();
+  });
+
+  it("bends a cloverleaf with a curved street: its loops and ramps join the curve's sides, its handle on its loop", () => {
+    // A curve of radius 800 at its top, (200, 200): straight on, its sides would be 10 px off 130 px away.
+    const curve: Street = { ...street(-200, 300, 600, 300, 20, 1), points: [[-200, 300], [200, 100], [600, 300]], controls: [1] };
+    const down = street(200, 0, 200, 400, 20, 2);
+    const shape = cloverleafShape(junction(curve, down), curve, down)!;
+    const path = streetPath(curve);
+    // Where they join the streets: as far off the centre lines as with straight streets.
+    const straight = cloverleafShape(junction(across, street(200, 0, 200, 400, 20, 2)), across, street(200, 0, 200, 400, 20, 2))!;
+    const off = Math.abs(straight.ramps[1][0][1] - 200);
+    for (let k = 0; k < 4; k++) {
+      const [loop, outer] = [shape.ramps[2 * k], shape.ramps[2 * k + 1]];
+      for (const end of [loop[0], outer[0]]) expect(nearestOnPath(path, end).dist).toBeCloseTo(off, 0);
+      for (const end of [loop[loop.length - 1], outer[outer.length - 1]]) expect(Math.abs(end[0] - 200)).toBeCloseTo(off, 0);
+    }
+    // The outer ramp runs along the curve where it joins it: its last step there is parallel to it.
+    const [o0, o1] = shape.ramps[1];
+    const near = nearestOnPath(path, o0).at;
+    const [c0, c1] = [pointOnPath(path, (near - 1) / pathLength(path)), pointOnPath(path, (near + 1) / pathLength(path))];
+    const angle = (p: Point, q: Point) => Math.atan2(q[1] - p[1], q[0] - p[0]);
+    const turn = Math.abs(angle(o0, o1) - angle(c0, c1)) % Math.PI;
+    expect(Math.min(turn, Math.PI - turn)).toBeLessThan(0.05);
+    // Its handle is on the first loop, and gives its radius.
+    expect(Math.min(...shape.ramps[0].map((p) => Math.hypot(p[0] - shape.handle[0], p[1] - shape.handle[1])))).toBeLessThan(2);
+    expect(loopRadius(shape, shape.handle)).toBeCloseTo(40);
   });
 });
