@@ -284,16 +284,24 @@ function drawMap(
   const bridges = quayBridges(map, bands, allShores, hiders);
   const roundabouts = layout.interchanges.filter((i) => i.meeting!.interchange === "roundabout");
   const cloverleaves = layout.interchanges.filter((i) => i.meeting!.interchange === "cloverleaf");
-  // Under a roundabout, its ways' side lines are hidden; under a cloverleaf's ramps, where they join its streets.
+  // Under a roundabout, its ways' side lines are hidden; under a cloverleaf's ramps, those of every way
+  // they cross (streets, squares, quays; not railways, which pass over them, nor water), as at a crossing.
   for (const { street, other, roundabout } of roundabouts) {
     for (const id of [street.id, other.id]) hiders.get(id)?.push(roundabout!.hides);
   }
-  const rampBands = cloverleaves.map(({ street, other, cloverleaf }) => {
+  const crossable = cloverleaves.length === 0 ? [] : [
+    ...roads.map((r) => ({ id: r.id, pieces: roadPieces(r) })),
+    ...quays.map((q) => ({ id: q.quay.id, pieces: q.pieces })),
+  ].map((w) => ({ ...w, box: boundingBox(w.pieces.flat()) }));
+  const rampBands = cloverleaves.map(({ cloverleaf }) => {
     const bands = cloverleaf!.ramps.map((r): [Point[], Point[]] =>
       [offsetPolyline(r, cloverleaf!.width / 2), offsetPolyline(r, -cloverleaf!.width / 2)]);
     const pieces = bands.flatMap(bandPieces);
-    for (const id of [street.id, other.id]) hiders.get(id)?.push(...pieces);
-    return bands;
+    const box = boundingBox(pieces.flat());
+    const crossed = crossable.filter((w) => w.pieces.length > 0 && boxesOverlap(box, w.box));
+    for (const w of crossed) hiders.get(w.id)?.push(...pieces);
+    // The ramps' side lines end where they run into a way, its own streets or another.
+    return { bands, crossed: crossed.flatMap((w) => w.pieces) };
   });
   /**
    * The water over a way's tunnels (where it covers the way at those
@@ -501,9 +509,9 @@ function drawMap(
   }
   cloverleaves.forEach((i, n) => {
     const key = interchangeKey(i);
-    // Its ramps' side lines end where they run into its streets.
-    const streets = [...roadPieces(i.street), ...roadPieces(i.other as Street)];
-    for (const [left, right] of rampBands[n]) {
+    // Its ramps' side lines end where they run into its streets, or cross another way.
+    const { bands, crossed: streets } = rampBands[n];
+    for (const [left, right] of bands) {
       fills.append(svgEl(doc, "polygon", {
         "data-interchange": key, points: pointsAttr([...left, ...right.slice().reverse()]),
         fill: st.streetFill, stroke: "none",

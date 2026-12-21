@@ -2046,21 +2046,39 @@ export function roundaboutShape(j: Junction, a: InterchangeWay, b: InterchangeWa
  * off it, across its direction there (to the side of cross(dir, ·) > 0);
  * beyond its ends, along its end segments. For a straight line, c + t dir +
  * n across: a shape laid out as if the line were straight is bent with it.
+ * Its direction turns smoothly along the line (from a vertex's, the mean of
+ * its segments', to the next's), so points far off it do not jump at its
+ * vertices.
  */
 function bentFrame(path: Point[], c: Point, dir: Point): (t: number, n: number) => Point {
   const along = pathDistances(path);
   const start = nearestOnPath(path, c).at;
   const last = path.length - 1;
+  const segment = (i: number): Point => {
+    const [p, q] = [path[i - 1], path[i]];
+    return p[0] === q[0] && p[1] === q[1] ? dir : unit([q[0] - p[0], q[1] - p[1]]);
+  };
+  const tangents = path.map((_, i): Point => {
+    if (i === 0) return segment(1);
+    if (i === last) return segment(last);
+    const [a, b] = [segment(i), segment(i + 1)];
+    const mean: Point = [a[0] + b[0], a[1] + b[1]];
+    return mean[0] === 0 && mean[1] === 0 ? b : unit(mean);
+  });
   return (t, n) => {
     const s = start + t;
     // The segment of s, or the end segment beyond an end.
     let i = along.findIndex((d, k) => k > 0 && d >= s);
     if (i < 0) i = last;
-    const [p, q] = [path[i - 1], path[i]];
     const length = along[i] - along[i - 1];
-    const d = length === 0 ? dir : unit([q[0] - p[0], q[1] - p[1]]);
-    const at = plus(p, d, s - along[i - 1]);
-    return plus(at, [-d[1], d[0]], n);
+    const f = length === 0 ? 0 : (s - along[i - 1]) / length;
+    // Beyond an end, along its end segment.
+    if (f < 0 || f > 1) {
+      const d = segment(i);
+      return plus(plus(path[i - 1], d, s - along[i - 1]), [-d[1], d[0]], n);
+    }
+    const d = unit(lerp(tangents[i - 1], tangents[i], f));
+    return plus(lerp(path[i - 1], path[i], f), [-d[1], d[0]], n);
   };
 }
 

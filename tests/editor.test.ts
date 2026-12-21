@@ -1067,6 +1067,26 @@ describe("Junction", () => {
     expect(a.meetings).toEqual([{ with: b.id, at: 0, upper: a.id, interchange: "cloverleaf", radius: least }]);
   });
 
+  it("crosses another street with a cloverleaf's ramps as streets cross: side lines broken at both", () => {
+    editor.map.streets = [];
+    const a = editor.map.addStreet([[0, 500], [1000, 500]]);
+    const b = editor.map.addStreet([[500, 0], [500, 1000]]);
+    a.meetings = [{ with: b.id, at: 0, upper: b.id, interchange: "cloverleaf" }];
+    // Through the first quarter's ramps, clear of both streets.
+    const c = editor.map.addStreet([[540, 580], [760, 580]]);
+    editor.redraw();
+    const points = (el: Element) => (el.getAttribute("points") ?? "").trim().split(/\s+/)
+      .map((p) => p.split(",").map(Number) as Point);
+    // Its side lines, two whole ones without ramps, are broken where the ramps cross it.
+    const sides = Array.from(host.querySelectorAll(`g.sides polyline[data-street="${c.id}"]`));
+    expect(sides.length).toBeGreaterThan(2);
+    // No ramp's side line runs inside it.
+    const inside = ([x, y]: Point) => x > 545 && x < 755 && Math.abs(y - 580) < c.width / 2 - 1;
+    const rampSides = Array.from(host.querySelectorAll("g.sides polyline[data-interchange]"));
+    expect(rampSides.length).toBeGreaterThan(0);
+    expect(rampSides.flatMap(points).filter(inside)).toEqual([]);
+  });
+
   it("keeps a roundabout and a cloverleaf of a street with two others merged into one", () => {
     // Street 1 across; 2 and 3 down it, ending below it, merged into a U crossing it twice.
     const [a] = editor.map.streets; // (0,50)-(200,50); street 2 is (100,0)-(100,200)

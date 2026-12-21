@@ -961,6 +961,13 @@ describe("interchanges", () => {
     const angle = (p: Point, q: Point) => Math.atan2(q[1] - p[1], q[0] - p[0]);
     const turn = Math.abs(angle(o0, o1) - angle(c0, c1)) % Math.PI;
     expect(Math.min(turn, Math.PI - turn)).toBeLessThan(0.05);
+    // Smooth: bent smoothly between the curve's vertices, the ramps turn little from point to point.
+    const turns = (line: Point[]) => line.slice(2).map((r, i) => {
+      const t = Math.abs(angle(line[i + 1], r) - angle(line[i], line[i + 1]));
+      return Math.min(t, 2 * Math.PI - t);
+    });
+    // As little as with straight streets, where it is only the arcs' steps (bent by segments, 0.23 rad).
+    expect(Math.max(...shape.ramps.flatMap(turns))).toBeLessThan(1.2 * Math.max(...straight.ramps.flatMap(turns)));
     // Its handle is on the first loop, and gives its radius.
     expect(Math.min(...shape.ramps[0].map((p) => Math.hypot(p[0] - shape.handle[0], p[1] - shape.handle[1])))).toBeLessThan(2);
     expect(loopRadius(shape, shape.handle)).toBeCloseTo(40);
