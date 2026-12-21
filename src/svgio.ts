@@ -121,7 +121,7 @@ export function parseMap(text: string): CityMap {
   adoptOver(map, all("[data-over]"));
   Object.assign(map, parseFrame(root));
   // Files of older versions have no pages.
-  map.pages = pages ? Array.from(pages.querySelectorAll("g.page")).map(parsePage) : [];
+  map.pages = pages ? Array.from(pages.querySelectorAll("g.page")).map((g) => parsePage(g, map)) : [];
   map.prunePages();
   return map;
 }
@@ -159,7 +159,9 @@ function parseFrame(el: Element): Pick<Page, "border" | "title" | "scaleBar"> {
   };
 }
 
-function parsePage(g: Element): Page {
+/** A page; districts and icons shown as on the master where not set (files of older versions). */
+function parsePage(g: Element, master: CityMap): Page {
+  const shown = (attr: string, of: boolean) => (g.hasAttribute(attr) ? g.getAttribute(attr) !== "false" : of);
   const box = (g.getAttribute("data-box") ?? "").split(/\s+/).filter((s) => s !== "").map(Number);
   if (box.length !== 4 || box.some((v) => !Number.isFinite(v)) || box[2] <= box[0] || box[3] <= box[1]) {
     malformed("data-box", g.getAttribute("data-box") ?? "");
@@ -170,6 +172,8 @@ function parsePage(g: Element): Page {
     box: box as Page["box"],
     ...parseFrame(g),
     labels: Array.from(g.querySelectorAll("g.label-override")).map(parseLabelOverride),
+    districtsShown: shown("data-districts-shown", master.districtsShown),
+    iconsShown: shown("data-icons-shown", master.iconsShown),
   };
 }
 
@@ -180,9 +184,19 @@ function parseRef(raw: string, attr: string): ObjectRef {
   return { kind: kind as ObjectKind, id: Number(id) };
 }
 
-/** A page's label values of an object: only those it sets. */
+/** A district's opacity, 0 to 1, if set (data-opacity). */
+function parseOpacity(el: Element): number | undefined {
+  if (!el.hasAttribute("data-opacity")) return undefined;
+  const opacity = requiredNumber(el, "data-opacity");
+  if (opacity < 0 || opacity > 1) malformed("data-opacity", String(opacity));
+  return opacity;
+}
+
+/** A page's values of an object (labels, a district's opacity): only those it sets. */
 function parseLabelOverride(g: Element): LabelOverride {
   const o: LabelOverride = { ref: parseRef(g.getAttribute("data-ref") ?? "", "data-ref") };
+  const opacity = parseOpacity(g);
+  if (opacity !== undefined) o.opacity = opacity;
   if (g.hasAttribute("data-label-pos")) o.labels = parseLabelPositions(g);
   if (g.hasAttribute("data-label-dx")) o.labelDx = requiredNumber(g, "data-label-dx");
   if (g.hasAttribute("data-label-dy")) o.labelDy = requiredNumber(g, "data-label-dy");
@@ -459,7 +473,8 @@ function parseDistrict(el: Element): District {
   if (!Number.isInteger(color) || color < 0 || color >= DISTRICT_COLORS.length) {
     malformed("data-color", String(color));
   }
-  return { ...parseArea(el, "district"), color };
+  const opacity = parseOpacity(el);
+  return { ...parseArea(el, "district"), color, ...(opacity !== undefined ? { opacity } : {}) };
 }
 
 /**

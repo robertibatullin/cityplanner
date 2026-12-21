@@ -640,6 +640,7 @@ describe("SVG file format", () => {
     m.addStreet([[0, 200], [300, 200]]);
     m.addPark([[200, 100], [300, 100], [300, 150], [200, 150]]);
     m.addLandmark("Architectural monument", 150, 100);
+    m.addDistrict([[0, 0], [300, 0], [300, 300], [0, 300]]).opacity = 0.3;
     expect(serializeMap(m)).not.toContain("pages"); // none: nothing written
     m.pages = [
       {
@@ -649,15 +650,23 @@ describe("SVG file format", () => {
           { ref: { kind: "street", id: 1 }, labels: [0.25, 0.75], labelMode: null },
           { ref: { kind: "park", id: 1 }, labelDx: 10, labelDy: -5 },
           { ref: { kind: "landmark", id: 1 }, labelMode: "hidden" },
+          { ref: { kind: "district", id: 1 }, opacity: 0.6 },
         ],
+        districtsShown: true, iconsShown: false,
       },
       {
         id: 2, name: "Port", box: [0, 0, 600, 400], border: null, title: null, scaleBar: null, labels: [],
+        districtsShown: false, iconsShown: true,
       },
     ];
     const text = serializeMap(m);
     const loaded = parseMap(text);
     expect(loaded.pages).toEqual(m.pages);
+    expect(loaded.districts[0].opacity).toBe(0.3);
+    expect(() => parseMap(text.replace('data-opacity="0.6"', 'data-opacity="2"'))).toThrow(/data-opacity/);
+    // Files of the previous version: pages show districts and icons as the map does.
+    const older = text.replace(/ data-(districts|icons)-shown="(true|false)"/g, "");
+    expect(parseMap(older).pages.map((p) => [p.districtsShown, p.iconsShown])).toEqual([[true, true], [true, true]]);
     // The map has no frame of its own: a page's is not taken for it.
     expect(loaded).toMatchObject({ border: null, title: null, scaleBar: null });
     const doc = new DOMParser().parseFromString(text, "image/svg+xml");
@@ -706,7 +715,7 @@ describe("SVG file format", () => {
     m.addStreet([[0, 200], [300, 200]]);
     m.pages = [{
       id: 1, name: "A", box: [0, 0, 100, 100], border: null, title: null, scaleBar: null,
-      labels: [{ ref: { kind: "street", id: 9 }, labels: [0.5] }],
+      labels: [{ ref: { kind: "street", id: 9 }, labels: [0.5] }], districtsShown: true, iconsShown: true,
     }];
     const text = serializeMap(m);
     expect(parseMap(text).pages[0].labels).toEqual([]);

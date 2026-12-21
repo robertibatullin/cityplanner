@@ -590,8 +590,9 @@ function drawMap(
 /**
  * The map's atlas pages, for the file: a group not displayed (the file stays
  * a picture of the master map in any viewer), a group per page holding its
- * border, title and scale bar drawn as a map's of its box's size, and one
- * empty group per object whose label values it sets. Null if it has none.
+ * border, title and scale bar drawn as a map's of its box's size, its
+ * districts and icons shown or not, and one empty group per object whose
+ * values (labels, a district's opacity) it sets. Null if it has none.
  */
 export function renderPages(doc: Document, map: CityMap): SVGGElement | null {
   if (map.pages.length === 0) return null;
@@ -600,6 +601,7 @@ export function renderPages(doc: Document, map: CityMap): SVGGElement | null {
     const [x1, y1, x2, y2] = p.box;
     const g = svgEl(doc, "g", {
       class: "page", "data-id": p.id, "data-name": p.name, "data-box": p.box.map(fmt).join(" "),
+      "data-districts-shown": String(p.districtsShown), "data-icons-shown": String(p.iconsShown),
     });
     // Its canvas: its box, of the master's style, with its border.
     const canvas = { width: x2 - x1, height: y2 - y1, style: map.style, border: p.border } as CityMap;
@@ -613,6 +615,7 @@ export function renderPages(doc: Document, map: CityMap): SVGGElement | null {
         ...(o.labelDx !== undefined ? { "data-label-dx": o.labelDx } : {}),
         ...(o.labelDy !== undefined ? { "data-label-dy": o.labelDy } : {}),
         ...(o.labelMode !== undefined ? { "data-label-mode": o.labelMode ?? "auto" } : {}),
+        ...(o.opacity !== undefined ? { "data-opacity": o.opacity } : {}),
       }));
     }
     pages.append(g);
@@ -1521,13 +1524,14 @@ function parkPaint(st: MapStyle) {
   };
 }
 
-/** A district: its fill see-through (MapStyle.districtOpacity), its outline not. */
+/** A district: its fill see-through (its own opacity, or MapStyle.districtOpacity), its outline not. */
 function renderDistrict(doc: Document, d: District, st: MapStyle): SVGPolygonElement {
   const color = DISTRICT_COLORS[d.color];
   return svgEl(doc, "polygon", {
     ...areaAttrs("district", d),
     "data-color": String(d.color),
-    fill: color.fill, "fill-opacity": st.districtOpacity,
+    ...(d.opacity !== undefined ? { "data-opacity": String(d.opacity) } : {}),
+    fill: color.fill, "fill-opacity": d.opacity ?? st.districtOpacity,
     stroke: color.dark, "stroke-width": DISTRICT_STROKE_WIDTH,
     "stroke-linejoin": "round",
   });

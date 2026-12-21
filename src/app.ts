@@ -493,14 +493,14 @@ export class App {
               label: "Coordinate grid", checked: ed.coordinateGrid,
               action: () => ed.setCoordinateGrid(!ed.coordinateGrid),
             },
-            // Of the whole map, saved with it: set in Draw (see Editor.setShown).
+            // Of the active page, saved with it (see Editor.setShown).
             {
-              label: "Districts", checked: ed.map.districtsShown, disabled: layout,
-              action: () => ed.setShown("districts", !ed.map.districtsShown),
+              label: "Districts", checked: ed.isShown("districts"),
+              action: () => ed.setShown("districts", !ed.isShown("districts")),
             },
             {
-              label: "Icons", checked: ed.map.iconsShown, disabled: layout,
-              action: () => ed.setShown("icons", !ed.map.iconsShown),
+              label: "Icons", checked: ed.isShown("icons"),
+              action: () => ed.setShown("icons", !ed.isShown("icons")),
             },
             {
               label: "Tool palette", checked: !this.palette.hidden,

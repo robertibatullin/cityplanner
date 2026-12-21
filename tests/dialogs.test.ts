@@ -28,4 +28,21 @@ describe("Form", () => {
     expect(await answer).toEqual(["2", "true", "false"]);
     expect(document.querySelector("form")).toBeNull();
   });
+
+  it("greys out a field while the checkbox it follows is checked, still giving its value", async () => {
+    const answer = showForm("Opacity", [
+      { label: "Map's district opacity", type: "checkbox", value: true },
+      { label: "Opacity (%)", type: "number", value: 10, disabledBy: 0 },
+    ]);
+    const [box, field] = Array.from(document.querySelectorAll("input"));
+    expect(field.disabled).toBe(true);
+    box.checked = false;
+    box.dispatchEvent(new Event("change"));
+    expect(field.disabled).toBe(false);
+    box.checked = true;
+    box.dispatchEvent(new Event("change"));
+    expect(field.disabled).toBe(true);
+    submit();
+    expect(await answer).toEqual(["true", "10"]);
+  });
 });

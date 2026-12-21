@@ -14,6 +14,8 @@ export interface FormField {
   whole?: boolean;
   /** Shown greyed out, not to be changed. */
   disabled?: boolean;
+  /** The index of a checkbox field of the form: greyed out while it is checked. */
+  disabledBy?: number;
   /** The choices of a select field: its value is one of them. */
   options?: string[];
   /** Caption of the box the field is shown in, with the fields of the same group next to it. */
@@ -53,6 +55,8 @@ export type FormCheck = (values: string[]) => string | null;
 /**
  * A modal form. Resolves to the values entered, or null if cancelled. Fields
  * of a group are shown in a captioned box; the boxes side by side, 2 a row.
+ * A field may be greyed out while a checkbox is checked (`disabledBy`); its
+ * value is still given, unchecked by the browser.
  * Each field's limits are checked by the browser; values that `check`
  * refuses keep the form open, its error shown above the buttons.
  */
@@ -107,6 +111,14 @@ export function showForm(title: string, fields: FormField[], check?: FormCheck):
       label.append(caption, input);
       place(field).append(label);
       return input;
+    });
+    // Fields greyed out while a checkbox is checked follow it.
+    fields.forEach((field, i) => {
+      const box = field.disabledBy === undefined ? null : inputs[field.disabledBy];
+      if (!(box instanceof HTMLInputElement) || box.type !== "checkbox") return;
+      const follow = () => { inputs[i].disabled = !!field.disabled || box.checked; };
+      box.addEventListener("change", follow);
+      follow();
     });
     const error = document.createElement("p");
     error.className = "dialog-error";

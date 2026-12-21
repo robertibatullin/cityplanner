@@ -629,7 +629,8 @@ export class Editor {
    * Layout > New page from selection (Alt+S, or the selection box's menu), in
    * Layout: a page of the selection box (see selectionBox), rounded outwards
    * to whole px, with the map's border, title and scale bar, scaled to its
-   * width (see edits.partFrame), and no label values of its own, named
+   * width (see edits.partFrame), districts and icons shown as on the map,
+   * and no label values of its own, named
    * "Page n" by its id; it is made active. One undo step. A box smaller than
    * MIN_PAGE_SIZE either way is refused, with a message.
    */
@@ -643,7 +644,10 @@ export class Editor {
     }
     this.saveUndo();
     const id = this.map.pages.reduce((max, p) => Math.max(max, p.id), 0) + 1;
-    this.map.pages.push({ id, name: `Page ${id}`, box: [x1, y1, x2, y2], ...partFrame(this.map, x2 - x1), labels: [] });
+    this.map.pages.push({
+      id, name: `Page ${id}`, box: [x1, y1, x2, y2], ...partFrame(this.map, x2 - x1), labels: [],
+      districtsShown: this.map.districtsShown, iconsShown: this.map.iconsShown,
+    });
     this.pageId = id;
     this.selection = null;
     this.changed();
@@ -775,18 +779,38 @@ export class Editor {
   /**
    * On a partial page, keep the object's label values changed in its
    * picture (see labelScope) as the page's own: its positions along it, its
-   * offset, or its mode (automatic kept as null). On the whole-canvas page
-   * they were changed in the map itself.
+   * offset, its mode (automatic kept as null), or a district's opacity. On
+   * the whole-canvas page they were changed in the map itself.
    */
-  private keepLabels(ref: ObjectRef, what: "labels" | "offset" | "labelMode"): void {
+  private keepLabels(ref: ObjectRef, what: "labels" | "offset" | "labelMode" | "opacity"): void {
     const page = this.layoutPage;
-    const obj = this.pageCopy?.get(ref.kind, ref.id) as Labelled | undefined;
+    const obj = this.pageCopy?.get(ref.kind, ref.id) as (Labelled & { opacity?: number }) | undefined;
     if (!page || !obj) return;
     let o = page.labels.find((l) => sameRef(l.ref, ref));
     if (!o) page.labels.push(o = { ref: { kind: ref.kind, id: ref.id } });
     if (what === "labels") o.labels = [...obj.labels!];
     else if (what === "offset") [o.labelDx, o.labelDy] = [obj.labelDx!, obj.labelDy!];
+    else if (what === "opacity") o.opacity = obj.opacity;
     else o.labelMode = obj.labelMode ?? null;
+    // An opacity of its own taken away: an entry left with its ref only goes.
+    if (o.opacity === undefined) delete o.opacity;
+    if (Object.keys(o).length === 1) page.labels = page.labels.filter((l) => l !== o);
+  }
+
+  /**
+   * A district's Opacity… (its menu in Layout): its fill's opacity, 0 to 1,
+   * on the active page (see labelScope), or (undefined) none of its own
+   * there, so the map's district opacity (Map settings). One undo step.
+   */
+  setOpacity(ref: ObjectRef, opacity: number | undefined): void {
+    const d = this.currentMode === "layout" && ref.kind === "district"
+      ? this.labelled(ref) as District | undefined : undefined;
+    if (!d || d.opacity === opacity) return;
+    this.saveUndo();
+    if (opacity === undefined) delete d.opacity;
+    else d.opacity = opacity;
+    this.keepLabels(ref, "opacity");
+    this.changed();
   }
 
   /**
@@ -1838,15 +1862,26 @@ export class Editor {
   }
 
   /**
-   * View > Hide/show > Districts or Icons, in Draw: shown or hidden on the
-   * whole map (see CityMap.districtsShown), every page and the file alike.
-   * One undo step. A district or landmark it hides is no longer selected.
+   * Districts or landmark icons shown (View > Hide/show) on the active page:
+   * in Layout on a partial page, the page's; else the map's (see
+   * CityMap.districtsShown).
+   */
+  isShown(what: "districts" | "icons"): boolean {
+    return (this.layoutPage ?? this.map)[what === "districts" ? "districtsShown" : "iconsShown"];
+  }
+
+  /**
+   * View > Hide/show > Districts or Icons: shown or hidden on the active
+   * page (see isShown), on screen and in the file alike; in Draw, on the
+   * whole-canvas page. One undo step. A district or landmark it hides is no
+   * longer selected.
    */
   setShown(what: "districts" | "icons", shown: boolean): void {
     const key = what === "districts" ? "districtsShown" : "iconsShown";
-    if (this.currentMode !== "draw" || this.map[key] === shown) return;
+    const owner = this.layoutPage ?? this.map;
+    if (owner[key] === shown) return;
     this.saveUndo();
-    this.map[key] = shown;
+    owner[key] = shown;
     const sel = this.selection;
     const hidden = (kind: string, id: number) => !shown && (what === "districts" ? kind === "district"
       : kind === "landmark" && !isIconless(this.map.landmarks.find((l) => l.id === id)?.kind ?? "Area"));
@@ -2325,9 +2360,14 @@ export class Editor {
       this.editName(named, [e.clientX, e.clientY]);
       return;
     }
-    // A double click on the selected object's line or outline puts a point in there (see insertPoint).
+    // A selected district is pressed within POINT_REACH of its outline, whatever lies there: its
+    // border line alone, thin and dashed, is too narrow a target (see onOutline).
     const sel0 = this.selection;
-    const twice = e.detail >= 2 && !e.ctrlKey && !handle ? this.objectAt(target) : undefined;
+    const pressed = this.toMapPoint(e.clientX, e.clientY);
+    const district = sel0?.kind === "district" && !handle && !target?.closest("text.label") && pressed
+      && this.onOutline(sel0, pressed) ? sel0 : undefined;
+    // A double click on the selected object's line or outline puts a point in there (see insertPoint).
+    const twice = e.detail >= 2 && !e.ctrlKey && !handle ? district ?? this.objectAt(target) : undefined;
     const at = twice && sel0 && "id" in sel0 && sel0.kind !== "label" && sameRef(sel0, twice)
       ? this.toMapPoint(e.clientX, e.clientY) : null;
     // A railway network's: into the railway double-clicked, not its station.
@@ -2344,8 +2384,8 @@ export class Editor {
       this.startDrag(e, along ?? this.snappedMove(handle.ref, handle.index));
       return;
     }
-    const junction = this.junctionAt(target);
-    const obj = this.objectAt(target);
+    const junction = district ? undefined : this.junctionAt(target);
+    const obj = district ?? this.objectAt(target);
     const pick = this.pickAt(target);
     const label = target?.closest("text.label");
     const sel = this.selection;

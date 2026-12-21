@@ -5,7 +5,7 @@ import { type FormField } from "./dialogs";
 import { type Editor } from "./editor";
 import { arcWidthLimit, type Junction, lawnOutline, type Point, splitLine } from "./geometry";
 import {
-  type Block, BOULEVARD_METERS, type Fringe, type Grid, type InterchangeType, isWater, type LabelMode, LANDMARK_KINDS, type LandmarkKind,
+  type Block, BOULEVARD_METERS, type District, type Fringe, type Grid, type InterchangeType, isWater, type LabelMode, LANDMARK_KINDS, type LandmarkKind,
   type Layers, MAX_BLOCK_COUNT, MAX_BLOCK_DEPTH_METERS, mayBeBoulevard, MIN_BUILDING_METERS, MIN_STREET_METERS,
   mustBePedestrian, type ObjectRef,
   PEDESTRIAN_METERS, possibleLayers, type ShapeData, type Square, type Street, upperIn, validLayers, wayLevels, wayName,
@@ -36,12 +36,18 @@ const NO_ICON = "None";
  * point `at`, or at `at` if it has none on screen; Split and Close/Open (a
  * street), Separate (a grid, a city block); Delete. In Layout, only its
  * label items (see labelItems), if it has a name and a label of its own (not
- * a landmark with no icon, which is only its label); else nothing.
+ * a landmark with no icon, which is only its label), and a district's
+ * Opacity… on the active page (see askOpacity); else nothing.
  */
 export function objectMenu(editor: Editor, ref: ObjectRef, at: Point, label?: number): MenuItem[] {
   const obj = editor.map.get(ref.kind, ref.id)!;
   const named = editor.hasName(ref) ? obj as { name: string } : null;
-  if (editor.mode === "layout") return named?.name && !editor.isIconless(ref) ? labelItems(editor, ref, at, label) : [];
+  if (editor.mode === "layout") {
+    return [
+      ...(named?.name && !editor.isIconless(ref) ? labelItems(editor, ref, at, label) : []),
+      ...(ref.kind === "district" ? [{ label: "Opacity…", action: () => void askOpacity(editor, ref) }] : []),
+    ];
+  }
   return [
     ...(properties(editor, ref) ? [{ label: "Properties…", action: () => void editProperties(editor, ref) }] : []),
     ...(named ? [{ label: "Rename…", action: () => editor.editName(ref, at) }] : []),
@@ -79,6 +85,22 @@ function labelItems(editor: Editor, ref: ObjectRef, at: Point, label?: number): 
     }
   }
   return items;
+}
+
+/**
+ * A district's Opacity… in Layout: its fill's opacity on the active page, in
+ * %, its own, or, checking "Map's district opacity", none of its own: the
+ * map's (Map settings), shown greyed out in the % field.
+ */
+async function askOpacity(editor: Editor, ref: ObjectRef): Promise<void> {
+  const d = editor.labelled(ref) as District | undefined;
+  if (!d) return;
+  const now = d.opacity ?? editor.map.style.districtOpacity;
+  const values = await editor.askForm("Opacity", [
+    { label: "Map's district opacity", type: "checkbox", value: d.opacity === undefined },
+    { label: "Opacity (%)", type: "number", value: Math.round(now * 100), min: 0, max: 100, disabledBy: 0 },
+  ]);
+  if (values) editor.setOpacity(ref, values[0] === "true" ? undefined : Number(values[1]) / 100);
 }
 
 /**

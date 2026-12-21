@@ -14,7 +14,7 @@ import {
 import { gridAnchor, gridStreets } from "./grids";
 import { labelBox, labelFontSize, labelLength, labelSpot } from "./labels";
 import {
-  type Block, type Building, type Castle, type CityMap, type Fringe, type Grid, hasLabel,
+  type Block, type Building, type Castle, type CityMap, type District, type Fringe, type Grid, hasLabel,
   type LabelMode, type LabelOverride, minStreetWidth, mustBePedestrian, OBJECT_KINDS, type ObjectKind,
   type ObjectRef, type Page, type Park, type Sea, type Shore, type Station, type Street, STREET_NUMBERED,
 } from "./model";
@@ -429,9 +429,11 @@ export function partFrame(map: CityMap, width: number): Pick<Page, "border" | "t
 /**
  * An atlas page's picture, as a map of its own (see Page): a copy of the
  * master cut to the page's box (see cropMap), the page's label values
- * applied over the master's, and its own border, title and scale bar in
- * place of the master's. The master is left unchanged. Saved, it is a map
- * like any, with no pages.
+ * applied over the master's, its districts' opacities its own (else the
+ * map's, not the whole-canvas page's), its districts and icons
+ * shown or not, and its own border, title and scale bar in place of the
+ * master's. The master is left unchanged. Saved, it is a map like any,
+ * with no pages.
  */
 export function pageMap(master: CityMap, page: Page): CityMap {
   const map = master.clone();
@@ -449,13 +451,18 @@ export function pageMap(master: CityMap, page: Page): CityMap {
   }
   cropMap(map, page.box);
   // Its label positions after, so that they win over the places cropping gives.
+  // A district's opacity is the page's own, else the map's (Map settings), not the whole-canvas page's.
+  for (const d of map.districts) delete d.opacity;
   for (const o of page.labels) {
     const t = target(o);
     if (t === undefined) continue;
     if (o.labels !== undefined) t.labels = [...o.labels];
     if (o.labelDx !== undefined) t.labelDx = o.labelDx;
     if (o.labelDy !== undefined) t.labelDy = o.labelDy;
+    if (o.opacity !== undefined && o.ref.kind === "district") (t as District).opacity = o.opacity;
   }
+  map.districtsShown = page.districtsShown;
+  map.iconsShown = page.iconsShown;
   map.border = structuredClone(page.border);
   map.title = structuredClone(page.title);
   map.scaleBar = structuredClone(page.scaleBar);

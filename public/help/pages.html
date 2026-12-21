@@ -13,17 +13,19 @@
     <p>The editor works in one of two modes, switched by the two buttons at the top of the tool palette, by
       Edit &gt; Layout mode, or by M.</p>
     <p><b>Draw</b>: the map itself. Its streets, water, buildings and all else are drawn, moved, renamed and set
-      here, as are the settings of the whole map (Map &gt; Canvas size, Colors, Map settings; View &gt; Hide/show
-      &gt; Districts and Icons). Labels are shown, but not moved or changed.</p>
+      here, as are the settings of the whole map (Map &gt; Canvas size, Colors, Map settings). View &gt; Hide/show
+      &gt; Districts and Icons set the whole-canvas page's. Labels are shown, but not moved or changed.</p>
     <p><b>Layout</b>: one page at a time, the active one. Only what belongs to the page is changed: its labels
-      (dragged, Automatic, Always shown or Hidden, added and removed along a street), its border, title and scale
+      (dragged, Automatic, Always shown or Hidden, added and removed along a street), its districts' opacity, its
+      districts and icons shown or hidden (View &gt; Hide/show &gt; Districts, Icons), its border, title and scale
       bar (Map &gt; Border, Title, Scale bar, or their right-click menus), and its size. Nothing is drawn: the Draw
       menu and the drawing tools are disabled. The Measure tools work in both modes.</p>
 
     <h2>Pages</h2>
     <p>A map has the <b>whole-canvas page</b>, which is the map itself, and any number of partial pages: parts
       of the canvas, each with its own border, title, scale bar and labels. A page shows every shape of the map
-      in its part; only its labels may differ. The pages are saved in the map's file.</p>
+      in its part; only its labels, its districts' opacity, and whether its districts and icons are shown may
+      differ. The pages are saved in the map's file.</p>
     <p>In Layout, the active partial page is drawn over the map, the canvas outside it dimmed; the other pages are
       dashed outlines. A click on the map, not on a label, makes the page under the mouse active (the smallest,
       if several overlap); a click outside every partial page, the whole-canvas page. PgUp and PgDown make the
@@ -37,7 +39,7 @@
       its proportions.</p>
     <p>Right-click a label: its own items only. Right-click elsewhere in the active page: the label items of what
       is there (Automatic, Always shown, Hidden; for a
-      street, Add a label here and Remove this label), then the page's Border…, Title… and Scale bar…, to add or
+      street, Add a label here and Remove this label; for a district, Opacity…), then the page's Border…, Title… and Scale bar…, to add or
       change them, and Delete page (not the whole-canvas page). Right-click the border, title or scale bar itself to change or delete it.</p>
     <p>Pages are saved as files of their own, SVG or PNG, by File &gt; Export… (enabled in Layout).</p>
 
@@ -65,6 +67,15 @@
     <h3>Remove this label</h3>
     <p>Of a street, waterway, quay or beach with several labels, right-clicked on one of them: removes that
       one.</p>
+    <h3>Opacity…</h3>
+    <p>Of a district, right-clicked on its label or border: how see-through its fill is on the active page. Each
+      page keeps its own. The settings:</p>
+    <ul>
+      <li><b>Map's district opacity</b>: checked, the district has the opacity of Map &gt; Map settings…, and
+        follows it when that changes; the % field below is greyed out. So it is on every page until set
+        otherwise, and checking it again takes the district's own opacity away.</li>
+      <li><b>Opacity (%)</b>: the district's own, from 0 (none) to 100 (solid).</li>
+    </ul>
     <h2>Border, title and scale bar</h2>
     <p>Each page has at most one border, one title and one scale bar of its own. They are not selected or dragged,
       and have no handles: they are added and set in Layout, for the active page, by Map &gt; Border…, Title… and

@@ -889,6 +889,20 @@ describe("Points deleted and inserted", () => {
     expect(editor.map.parks[0].points).toEqual([[500, 0], [600, 0], [700, 0], [700, 200], [500, 200]]);
   });
 
+  it("a selected district: a double click near its border, on what lies under it, puts a point in", () => {
+    const d = editor.map.addDistrict([[0, 0], [200, 0], [200, 200], [0, 200]]);
+    editor.redraw();
+    editor.tool = "select";
+    editor.select({ kind: "district", id: d.id });
+    doubleClickAt(host.querySelector("rect.land")!, 100, 5);
+    expect(editor.selection).toEqual({ kind: "district", id: d.id });
+    expect(editor.map.districts[0].points).toEqual([[0, 0], [100, 0], [200, 0], [200, 200], [0, 200]]);
+    // Farther off, the click is the land's: the district is no longer selected.
+    doubleClickAt(host.querySelector("rect.land")!, 100, 100);
+    expect(editor.map.districts[0].points).toHaveLength(5);
+    expect(editor.selection).toBeNull();
+  });
+
   it("a seashore's shoreline: inner points deleted and inserted as a curve's; its ends on the canvas edge not deleted", () => {
     editor.map.width = 800;
     editor.map.height = 600;
@@ -1271,7 +1285,7 @@ describe("Landmark", () => {
 });
 
 describe("Districts shown", () => {
-  it("are hidden on the map, its file and every page, with their labels, by a setting of the map in Draw", () => {
+  it("are hidden on the map and its file, with their labels, by a setting of the whole-canvas page in Draw", () => {
     const d = editor.map.addDistrict([[0, 0], [300, 0], [300, 300], [0, 300]]);
     editor.redraw();
     editor.select({ kind: "label", of: "district", id: d.id });
@@ -1281,10 +1295,71 @@ describe("Districts shown", () => {
     expect(host.querySelector("text.label[data-district]")).toBeNull();
     const saved = parseMap(serializeMap(editor.map));
     expect([saved.districtsShown, saved.districts.length]).toEqual([false, 1]);
-    // In Layout, not changed.
+  });
+
+  it("are hidden or shown in Layout on the active page only, one undo step", () => {
+    editor.map.addDistrict([[0, 0], [300, 0], [300, 300], [0, 300]]);
     editor.setMode("layout");
-    editor.setShown("districts", true);
-    expect(editor.map.districtsShown).toBe(false);
+    editor.selectInBox([0, 0], [400, 400]);
+    editor.newPage(); // active
+    editor.setShown("districts", false);
+    expect([editor.map.pages[0].districtsShown, editor.map.districtsShown]).toEqual([false, true]);
+    expect(editor.isShown("districts")).toBe(false);
+    expect(host.querySelector("svg.page-picture g.districts")!.getAttribute("display")).toBe("none");
+    editor.setPage(null); // the whole-canvas page: the map's own
+    expect(editor.isShown("districts")).toBe(true);
+    editor.setShown("icons", false);
+    expect([editor.map.iconsShown, editor.map.pages[0].iconsShown]).toEqual([false, true]);
+    editor.undo();
+    expect(editor.map.iconsShown).toBe(true);
+  });
+
+  it("have an opacity of their own per page: Opacity… in their menu in Layout", async () => {
+    const d = editor.map.addDistrict([[0, 0], [300, 0], [300, 300], [0, 300]]);
+    d.name = "Old Town";
+    const ref = { kind: "district" as const, id: d.id };
+    editor.redraw();
+    rightClick(host.querySelector("text.label[data-district]")!);
+    expect(menuButtons().map((b) => b.textContent)).not.toContain("Opacity…"); // not in Draw
+    closeContextMenu();
+    editor.setMode("layout");
+    editor.selectInBox([0, 0], [400, 400]);
+    editor.newPage();
+    let asked: FormField[] = [];
+    let answer = ["false", "40"];
+    editor.askForm = async (_, fields) => {
+      asked = fields;
+      return answer;
+    };
+    rightClick(host.querySelector("svg.page-picture text.label[data-district]")!);
+    expect(menuButtons().map((b) => b.textContent)).toEqual(["Automatic", "Always shown", "Hidden", "Opacity…"]);
+    clickItem("Opacity…");
+    await vi.waitFor(() => expect(editor.map.pages[0].labels).toEqual([{ ref, opacity: 0.4 }]));
+    // None of its own: the map's, the box checked.
+    expect(asked.map((f) => f.value)).toEqual([true, Math.round(editor.map.style.districtOpacity * 100)]);
+    expect(asked[1].disabledBy).toBe(0);
+    expect(d.opacity).toBeUndefined(); // the master's unchanged
+    expect(host.querySelector("svg.page-picture polygon.district")!.getAttribute("fill-opacity")).toBe("0.4");
+    // The box checked again: none of its own on the page any more.
+    answer = ["true", "40"];
+    rightClick(host.querySelector("svg.page-picture text.label[data-district]")!);
+    clickItem("Opacity…");
+    await vi.waitFor(() => expect(editor.map.pages[0].labels).toEqual([]));
+    expect(asked.map((f) => f.value)).toEqual([false, 40]);
+    expect(host.querySelector("svg.page-picture polygon.district")!.getAttribute("fill-opacity"))
+      .toBe(String(editor.map.style.districtOpacity));
+    // On the whole-canvas page: the district's own, not taken by the partial page.
+    editor.setPage(null);
+    editor.setOpacity(ref, 0.7);
+    expect(editor.map.districts[0].opacity).toBe(0.7);
+    editor.setPage(1);
+    expect(host.querySelector("svg.page-picture polygon.district")!.getAttribute("fill-opacity"))
+      .toBe(String(editor.map.style.districtOpacity));
+    editor.setPage(null);
+    editor.setOpacity(ref, undefined);
+    expect(editor.map.districts[0]).not.toHaveProperty("opacity");
+    editor.undo();
+    expect(editor.map.districts[0].opacity).toBe(0.7);
   });
 });
 
@@ -1302,6 +1377,7 @@ describe("Selection box", () => {
 describe("Atlas pages", () => {
   const page = (labels: LabelOverride[]): Page => ({
     id: 1, name: "A", box: [0, 0, 400, 300], border: null, title: null, scaleBar: null, labels,
+    districtsShown: true, iconsShown: true,
   });
 
   it("lose the label values of a deleted object; undo brings them back", () => {
@@ -1376,7 +1452,7 @@ describe("Draw and Layout", () => {
     expect(editor.canUndo).toBe(false);
   });
 
-  it("Layout refuses what changes shapes, names and whole-map settings; Select and measuring stay", () => {
+  it("Layout refuses what changes shapes and names; Select and measuring stay", () => {
     setUp();
     editor.setCoordinateGrid(true, 50);
     editor.setMode("layout");
@@ -1389,7 +1465,6 @@ describe("Draw and Layout", () => {
     expect([editor.canCopy, editor.canPaste]).toEqual([false, false]);
     editor.deleteSelected();
     editor.selectAll();
-    editor.setShown("districts", false);
     doubleClick(host.querySelector('text.label[data-park="1"]')!);
     expect(document.querySelector("input.name-editor")).toBeNull();
     rightClick(host.querySelector("polygon.park")!);
@@ -1409,6 +1484,7 @@ describe("Draw and Layout", () => {
     newPage();
     expect(editor.map.pages).toEqual([{
       id: 1, name: "Page 1", box: [50, 50, 400, 300], border: null, title: null, scaleBar: null, labels: [],
+      districtsShown: true, iconsShown: true,
     }]);
     expect(editor.page?.id).toBe(1);
     const picture = host.querySelector("svg.page-picture")!;
@@ -3546,7 +3622,10 @@ describe("Water", () => {
   it("resizes the canvas with its content aligned left, centred or right, top, centred or bottom", () => {
     const { width: w, height: h } = editor.map;
     editor.map.addStreet([[100, 100], [300, 100]]);
-    editor.map.pages.push({ id: 1, name: "Page 1", box: [0, 0, 200, 200], border: null, title: null, scaleBar: null, labels: [] });
+    editor.map.pages.push({
+      id: 1, name: "Page 1", box: [0, 0, 200, 200], border: null, title: null, scaleBar: null, labels: [],
+      districtsShown: true, iconsShown: true,
+    });
     editor.map.title = { ...DEFAULT_TITLE, text: "Town" };
     editor.setCanvasSize(w + 200, h + 100, { horizontal: "center", vertical: "bottom" });
     expect(editor.map.streets[0].points).toEqual([[200, 200], [400, 200]]);

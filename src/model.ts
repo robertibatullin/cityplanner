@@ -204,6 +204,8 @@ export interface Park {
 export interface District extends Park {
   /** Index in DISTRICT_COLORS. */
   color: number;
+  /** Its fill's opacity, 0 to 1, set in Layout (Opacity…); absent: the map's (MapStyle.districtOpacity). */
+  opacity?: number;
 }
 
 /**
@@ -753,9 +755,11 @@ export interface ObjectRef {
   id: number;
 }
 
-/** A page's own label values for one object of the master (see Page.labels). */
+/** A page's own values for one object of the master: of its labels, and a district's opacity (see Page.labels). */
 export interface LabelOverride {
   ref: ObjectRef;
+  /** A district's opacity on the page (see District.opacity); absent: the master's. */
+  opacity?: number;
   /** A street's or fringe's label positions on the page (see Street.labels); absent: the master's. */
   labels?: number[];
   /** An area's or landmark's label offset on the page (see Park.labelDx); absent: the master's. */
@@ -770,8 +774,8 @@ export interface LabelOverride {
  * title and scale bar, and labels placed and shown or hidden on its own. It
  * is never edited as a map: its picture is derived from the master whenever
  * it is drawn, so it always agrees with it. Its scale, colors and font size
- * are the master's, as is whether districts and icons are shown. No shape of
- * the master is left out of a page: only its labels may be hidden on it.
+ * are the master's. No shape of the master is left out of a page: only its
+ * labels may be hidden on it, and its districts and icons as a whole.
  * The whole-canvas page is no Page: it is the map itself.
  */
 export interface Page {
@@ -782,8 +786,11 @@ export interface Page {
   border: Border | null;
   title: Title | null;
   scaleBar: ScaleBar | null;
-  /** Its own label values, one entry per object at most. */
+  /** Its own values of objects (labels, districts' opacity), one entry per object at most. */
   labels: LabelOverride[];
+  /** Districts and landmark icons shown on it (see CityMap.districtsShown). */
+  districtsShown: boolean;
+  iconsShown: boolean;
 }
 
 /**
@@ -1033,8 +1040,8 @@ export class CityMap {
   /** Its atlas pages (see Page): copied by clone, so undo covers them. */
   pages: Page[] = [];
   /**
-   * Districts and landmark icons shown (View > Hide/show, in Draw): of the
-   * whole map, the same on every page. Hidden ones stay in the file as data,
+   * Districts and landmark icons shown (View > Hide/show): on the
+   * whole-canvas page; each partial page has its own (see Page). Hidden ones stay in the file as data,
    * not shown (see render.renderMap): districts with their labels; landmarks
    * with an icon with their labels, and buildings' icons (their labels stay).
    */

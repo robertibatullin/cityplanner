@@ -187,6 +187,7 @@ describe("map edits", () => {
     master.pages = [{
       id: 1, name: "Centre", box: [0, 0, 600, 400], border: null,
       title: { ...DEFAULT_TITLE, text: "Centre" }, scaleBar: { ...DEFAULT_SCALE_BAR }, labels: [],
+      districtsShown: true, iconsShown: true,
     }];
     const page = master.pages[0];
     const before = master.clone();
@@ -210,6 +211,9 @@ describe("map edits", () => {
     const park = master.addPark([[200, 200], [300, 200], [300, 260], [200, 260]]);
     park.name = "Green";
     park.labelMode = "shown";
+    const district = master.addDistrict([[0, 0], [300, 0], [300, 300], [0, 300]]);
+    const other = master.addDistrict([[300, 0], [500, 0], [500, 300], [300, 300]]);
+    other.opacity = 0.9; // the whole-canvas page's own: not the page's
     const page: Page = {
       id: 1, name: "West", box: [0, 0, 600, 400], border: null, title: null, scaleBar: null,
       labels: [
@@ -217,9 +221,15 @@ describe("map edits", () => {
         { ref: { kind: "street", id: hidden.id }, labelMode: null },
         { ref: { kind: "park", id: park.id }, labelDx: 10, labelDy: -5, labelMode: "hidden" },
         { ref: { kind: "street", id: 99 }, labelMode: "hidden" }, // of no object: ignored
+        { ref: { kind: "district", id: district.id }, opacity: 0.5 },
       ],
+      districtsShown: true, iconsShown: false,
     };
     const map = pageMap(master, page);
+    // Its districts' opacities and what it shows are its own.
+    expect(map.districts.map((d) => d.opacity)).toEqual([0.5, undefined]);
+    expect([district.opacity, other.opacity]).toEqual([undefined, 0.9]);
+    expect([map.districtsShown, map.iconsShown]).toEqual([true, false]);
     expect(map.getStreet(cut.id)!.labels).toEqual([0.4]); // not cropping's middle of the part inside
     expect(map.getStreet(hidden.id)!.labelMode).toBeUndefined();
     const p = map.get("park", park.id)!;
