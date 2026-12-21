@@ -739,6 +739,32 @@ describe("Street label", () => {
     expect(editor.map.streets[1].name).toBe("Elm");
   });
 
+  it("stays open through the second click of a double click that finished the drawing, starting nothing", () => {
+    nameEditor()?.remove();
+    const svg = { dispatchEvent: (e: Event) => host.querySelector("svg")!.dispatchEvent(e) }; // drawn anew at each change
+    /** A press and click at (x, y), the detail-th of a run of clicks; the press's default action not prevented moves focus away. */
+    function click(x: number, y: number, detail = 1): void {
+      const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true, clientX: x, clientY: y, detail });
+      svg.dispatchEvent(down);
+      if (!down.defaultPrevented) (document.activeElement as HTMLElement | null)?.blur();
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: x, clientY: y }));
+      svg.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: x, clientY: y, detail }));
+    }
+    editor.tool = "park";
+    click(100, 100); click(300, 100); click(300, 300);
+    click(100, 100); click(100, 100, 2); // closed on its first vertex by a double click
+    svg.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 100, clientY: 100 }));
+    expect(editor.map.parks).toHaveLength(1);
+    expect(nameEditor()?.value).toBe("Park #1");
+    expect(document.activeElement).toBe(nameEditor());
+    closeNameEditor();
+
+    editor.tool = "landmark";
+    click(400, 400); click(400, 400, 2);
+    expect(editor.map.landmarks).toHaveLength(1);
+    expect(document.activeElement).toBe(nameEditor());
+  });
+
   it("opens no name editor for a nameless object drawn: a railway", () => {
     editor.tool = "railway";
     editor.curveClick(100, 300);

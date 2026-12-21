@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { curvedControls, enclosingLoop, enclosureAt } from "../src/enclosure";
-import { closedCurvePoints, type Point } from "../src/geometry";
+import { boundingBox, closedCurvePoints, type Point } from "../src/geometry";
 import { CityMap } from "../src/model";
+import { mapLayout } from "../src/render";
 
 /** The loop's points, rounded and sorted: loops compared whatever point they start at. */
 function corners(loop: Point[] | null): Point[] | null {
@@ -86,5 +87,23 @@ describe("enclosureAt", () => {
     map.addBasin("polygon", [[200, 150], [400, 150], [400, 250], [200, 250]]);
     expect(enclosureAt(map, [300, 200])).toBeNull();
     expect(corners(enclosureAt(map, [150, 200]))).toEqual([[110, 110], [110, 290], [490, 110], [490, 290]]);
+  });
+
+  it("is closed by a cloverleaf's ramps", () => {
+    const map = new CityMap();
+    const a = map.addStreet([[0, 500], [1000, 500]]);
+    const b = map.addStreet([[500, 0], [500, 1000]]);
+    a.meetings = [{ with: b.id, at: 0, upper: b.id, interchange: "cloverleaf" }];
+    const { ramps } = mapLayout(map).interchanges[0].cloverleaf!;
+    // The first loop, in the quarter right of b and below a: its inside, between it and both streets' sides.
+    const [x1, y1, x2, y2] = boundingBox(ramps[0]);
+    const inside: Point = [(x1 + x2) / 2, (y1 + y2) / 2];
+    const block = enclosureAt(map, inside)!;
+    expect(block).not.toBeNull();
+    expect(block.every(([x, y]) => x >= 510 - 1e-6 && y >= 510 - 1e-6 && x < x2 && y < y2)).toBe(true);
+    expect(block.some(([x]) => Math.abs(x - 510) < 1e-6)).toBe(true); // along b's side
+    expect(enclosureAt(map, ramps[0][Math.floor(ramps[0].length / 2)])).toBeNull(); // on a ramp
+    a.meetings = [];
+    expect(enclosureAt(map, inside)).toBeNull(); // with none, reaching the canvas edge
   });
 });

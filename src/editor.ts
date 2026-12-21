@@ -1755,9 +1755,9 @@ export class Editor {
    * another.
    */
   private blockClick(p: Point): void {
-    const block = enclosureAt(this.map, p);
+    const block = enclosureAt(this.map, p, this.layout ?? undefined);
     if (!block) {
-      this.tell("No block here: Alt+click inside an area closed all round by streets, quays, railways, "
+      this.tell("No block here: Alt+click inside an area closed all round by streets, cloverleaf ramps, quays, railways, "
         + "shorelines or park borders.");
       return;
     }
@@ -2181,7 +2181,7 @@ export class Editor {
 
   private onClick(e: MouseEvent): void {
     // With Space held, the left button pans (see startPan).
-    if (e.button !== 0 || this.currentTool === "select" || this.spaceHeld) return;
+    if (e.button !== 0 || this.currentTool === "select" || this.spaceHeld || this.finishedBy(e)) return;
     this.mouseAt = [e.clientX, e.clientY];
     this.noGridSnap = e.altKey;
     const raw = this.toMapPoint(e.clientX, e.clientY);
@@ -2199,6 +2199,17 @@ export class Editor {
     else if (this.drawsOpenLine) this.curveClick(...p);
     else if (this.drawsBox) this.boxClick(...p);
     else this.polygonClick(...p);
+  }
+
+  /**
+   * A drawing tool's press or click is the second of a double click whose
+   * first click finished the drawing (closing a polygon on its first vertex,
+   * a box's second corner, a landmark placed): it does nothing, so the name
+   * editor the drawing opened (see renameDrawn) stays open and no new drawing
+   * starts.
+   */
+  private finishedBy(e: MouseEvent): boolean {
+    return e.button === 0 && e.detail >= 2 && this.pending.length === 0;
   }
 
   private onMouseMove(e: MouseEvent): void {
@@ -2328,7 +2339,10 @@ export class Editor {
       this.startPan(e);
       return;
     }
-    if (this.currentTool !== "select") return;
+    if (this.currentTool !== "select") {
+      if (this.finishedBy(e)) e.preventDefault(); // the name editor just opened keeps focus
+      return;
+    }
     if (this.currentMode === "layout") {
       this.layoutMouseDown(e);
       return;

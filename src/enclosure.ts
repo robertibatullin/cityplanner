@@ -5,10 +5,11 @@
  */
 
 import {
-  type Box, boundingBox, cross, dist, lerp, type Point, pointInPolygon, roadOutline,
+  type Box, boundingBox, cross, dist, lerp, offsetPolyline, type Point, pointInPolygon, roadOutline,
 } from "./geometry";
 import type { CityMap } from "./model";
-import { bandOutline, fringeLayout, onWater } from "./shores";
+import { mapLayout, type MapLayout } from "./render";
+import { bandOutline, onWater } from "./shores";
 
 /** Open lines' ends this close (map px) meet; an end meeting none is taken this much further (see enclosingLoop). */
 const LOOP_REACH = 0.01;
@@ -43,17 +44,22 @@ export function curvedControls(loop: Point[]): Point[] {
 
 /**
  * The block round point p: the outline of the area there closed in by the
- * edges of streets, railways (their tunnels' sides), squares and quays, by
- * shorelines and park borders; holes in it (a park inside) left out. Null
- * if p lies on a street, railway, square, quay or water, or the area is not
- * closed all round: the canvas edge closes nothing.
+ * edges of streets, railways (their tunnels' sides), squares, quays and
+ * cloverleaves' ramps, by shorelines and park borders; holes in it (a park
+ * inside) left out. Null if p lies on a street, railway, square, quay, ramp
+ * or water, or the area is not closed all round: the canvas edge closes
+ * nothing. Laid out by the map's layout (see render.mapLayout).
  */
-export function enclosureAt(map: CityMap, p: Point): Point[] | null {
+export function enclosureAt(map: CityMap, p: Point, layout: MapLayout = mapLayout(map)): Point[] | null {
   const shores = map.shores();
-  const { runs, bands } = fringeLayout(map.fringes, shores);
+  const { runs, bands } = layout.fringes;
+  const ramps = layout.interchanges.flatMap(({ cloverleaf }) => cloverleaf?.ramps.map((r) => [
+    ...offsetPolyline(r, cloverleaf.width / 2), ...offsetPolyline(r, -cloverleaf.width / 2).reverse(),
+  ]) ?? []);
   const ways = [
     ...[...map.streets.filter((s) => s.type !== "water"), ...map.squares].map(roadOutline),
     ...map.fringes.filter((f) => f.type === "quay").flatMap((f) => bands.get(f.id) ?? []).map(bandOutline),
+    ...ramps,
   ];
   if (ways.some((o) => pointInPolygon(p, o)) || onWater(p, shores)) return null;
   const closed = (o: Point[]) => [...o, o[0]];

@@ -601,7 +601,7 @@ export interface Block extends Park {
 }
 
 /** Most buildings, rows or columns of a city block. */
-export const MAX_BLOCK_COUNT = 25;
+export const MAX_BLOCK_COUNT = 100;
 
 /** Number of buildings and spacing of a new city block, per pattern. */
 export const BLOCK_DEFAULTS: Record<BlockPattern, Pick<Block, "count" | "spacing">> = {
