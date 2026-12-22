@@ -14,7 +14,7 @@ import {
 import { gridAnchor, gridStreets } from "./grids";
 import { labelBox, labelFontSize, labelLength, labelSpot } from "./labels";
 import {
-  type Block, type Building, type Castle, type CityMap, type District, type Fringe, type Grid, hasLabel,
+  type Block, borderWidth, type Building, type Castle, type CityMap, type District, type Fringe, type Grid, hasLabel,
   type LabelMode, type LabelOverride, minStreetWidth, mustBePedestrian, OBJECT_KINDS, type ObjectKind,
   type ObjectRef, type Page, type Park, type Sea, type Shore, type Station, type Street, STREET_NUMBERED,
 } from "./model";
@@ -320,7 +320,7 @@ export function cropMap(map: CityMap, [x1, y1, x2, y2]: Box): void {
     const fontSize = map.style.fontSize * (kind === "district" ? DISTRICT_FONT_SCALE : 1);
     const length = labelLength(a.name, fontSize, kind === "district" ? fontSize * DISTRICT_LETTER_SPACING : 0);
     const [cx, cy] = areaCenter(a);
-    const b = map.border?.width ?? 0;
+    const b = borderWidth(map);
     const box: Box = [x1 + b, y1 + b, x2 - b, y2 - b];
     const label = labelBox([cx + a.labelDx, cy + a.labelDy], length, fontSize);
     if (whole && label.every(([x, y]) => x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3])) return;
@@ -334,7 +334,7 @@ export function cropMap(map: CityMap, [x1, y1, x2, y2]: Box): void {
   const lineLabel = (way: Street | Fringe, line: Point[]) => {
     if (!hasLabel(way)) return;
     const fontSize = labelFontSize(way.width, map.style.fontSize);
-    const m = fontSize / 2 + (map.border?.width ?? 0);
+    const m = fontSize / 2 + borderWidth(map);
     const inner: Point[] = [[x1 + m, y1 + m], [x2 - m, y1 + m], [x2 - m, y2 - m], [x1 + m, y2 - m]];
     const longest = polylineOutside(line, [inner], true)
       .reduce<Point[] | null>((a, b) => (a && pathLength(a) >= pathLength(b) ? a : b), null);
@@ -430,16 +430,16 @@ export function partFrame(map: CityMap, width: number): Pick<Page, "border" | "t
  * An atlas page's picture, as a map of its own (see Page): a copy of the
  * master cut to the page's box (see cropMap), the page's label values
  * applied over the master's, its districts' opacities its own (else the
- * map's, not the whole-canvas page's), its districts and icons
- * shown or not, and its own border, title and scale bar in place of the
- * master's. The master is left unchanged. Saved, it is a map like any,
+ * map's, not the whole-canvas page's), its own border, title and scale bar
+ * in place of the master's, and what it shows and hides (see model.Shown). The master is left unchanged. Saved, it is a map like any,
  * with no pages.
  */
 export function pageMap(master: CityMap, page: Page): CityMap {
   const map = master.clone();
   map.pages = [];
-  // Its border, which cropping places cut labels within.
+  // Its border, if shown, which cropping places cut labels within.
   map.border = structuredClone(page.border);
+  map.shown = { ...page.shown };
   type Labelled = { labelMode?: LabelMode; labels?: number[]; labelDx?: number; labelDy?: number };
   const target = (o: LabelOverride) => map.get(o.ref.kind, o.ref.id) as Labelled | undefined;
   // Its label modes before cropping, so that the labels the page shows are placed inside it.
@@ -461,8 +461,6 @@ export function pageMap(master: CityMap, page: Page): CityMap {
     if (o.labelDy !== undefined) t.labelDy = o.labelDy;
     if (o.opacity !== undefined && o.ref.kind === "district") (t as District).opacity = o.opacity;
   }
-  map.districtsShown = page.districtsShown;
-  map.iconsShown = page.iconsShown;
   map.border = structuredClone(page.border);
   map.title = structuredClone(page.title);
   map.scaleBar = structuredClone(page.scaleBar);

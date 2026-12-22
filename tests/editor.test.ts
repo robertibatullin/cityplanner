@@ -10,7 +10,7 @@ import { passOver } from "./helpers";
 import { askLayers } from "../src/menus";
 import { fringeShores, shoreRuns } from "../src/shores";
 import {
-  type BuildingShape, CityMap, DEFAULT_TITLE, isTrafficWay, isWater, LANDMARK_LABEL_RANGE, type LabelOverride, type ObjectRef, type Page, type ShoreEnd,
+  ALL_SHOWN, type BuildingShape, CityMap, DEFAULT_TITLE, isTrafficWay, isWater, LANDMARK_LABEL_RANGE, type LabelOverride, type ObjectRef, type Page, type ShoreEnd,
   type Way, wayName,
 } from "../src/model";
 import { DEFAULT_STYLE, DISTRICT_COLORS } from "../src/style";
@@ -1304,15 +1304,16 @@ describe("Landmark", () => {
       .toEqual(["Automatic", "Always shown", "Hidden", "Border…", "Title…", "Scale bar…"]);
   });
 
-  it("is hidden with its label while the map's icons are hidden; a text label and a building's label stay", () => {
+  it("is hidden with its label while the page's icons are hidden; a text label and a building's label stay", () => {
     editor.landmarkKind = "Label";
     editor.placeLandmark(300, 300);
     const b = editor.map.addBuilding("rectangle", [[500, 500], [560, 500], [560, 540], [500, 540]]);
     b.icon = "Church";
+    editor.setMode("layout");
     editor.select({ kind: "landmark", id: 1 });
     editor.dirty = false;
     editor.setShown("icons", false);
-    expect(editor.map.iconsShown).toBe(false);
+    expect(editor.map.shown.icons).toBe(false);
     expect(editor.dirty).toBe(true);
     expect(editor.selection).toBeNull();
     expect(host.querySelector('g.landmark[data-landmark="1"]')!.getAttribute("display")).toBe("none");
@@ -1320,27 +1321,67 @@ describe("Landmark", () => {
     expect(host.querySelector('text.label[data-landmark="2"]')).not.toBeNull();
     expect(host.querySelector("path[data-building]")).toBeNull();
     expect(host.querySelector("text.label[data-building]")).not.toBeNull();
-    // Saved as the map's setting: the landmark kept as data, not shown.
+    // Saved as the whole-canvas page's setting: the landmark kept as data, not shown.
     const saved = parseMap(serializeMap(editor.map));
-    expect([saved.iconsShown, saved.landmarks[0].name]).toEqual([false, "Architectural monument #1"]);
+    expect([saved.shown.icons, saved.landmarks[0].name]).toEqual([false, "Architectural monument #1"]);
     editor.undo(); // one undo step
-    expect(editor.map.iconsShown).toBe(true);
+    expect(editor.map.shown.icons).toBe(true);
     expect(host.querySelector('text.label[data-landmark="1"]')).not.toBeNull();
     expect(host.querySelector("path[data-building]")).not.toBeNull();
   });
 });
 
 describe("Districts shown", () => {
-  it("are hidden on the map and its file, with their labels, by a setting of the whole-canvas page in Draw", () => {
+  it("are hidden in Draw, with their labels, there only: not in the map, its file or Layout", () => {
     const d = editor.map.addDistrict([[0, 0], [300, 0], [300, 300], [0, 300]]);
     editor.redraw();
+    const before = serializeMap(editor.map);
     editor.select({ kind: "label", of: "district", id: d.id });
     editor.setShown("districts", false);
     expect(editor.selection).toBeNull();
     expect(host.querySelector("g.districts")!.getAttribute("display")).toBe("none");
     expect(host.querySelector("text.label[data-district]")).toBeNull();
-    const saved = parseMap(serializeMap(editor.map));
-    expect([saved.districtsShown, saved.districts.length]).toEqual([false, 1]);
+    expect(serializeMap(editor.map)).toBe(before);
+    expect([editor.dirty, editor.canUndo]).toEqual([false, false]);
+    editor.setMode("layout");
+    expect(editor.isShown("districts")).toBe(true);
+    expect(host.querySelector("text.label[data-district]")).not.toBeNull();
+    editor.setMode("draw");
+    expect(editor.isShown("districts")).toBe(false); // as left
+  });
+
+  it("and all else hidden in Layout on the whole-canvas page stay shown in Draw and on other pages", () => {
+    editor.map.addDistrict([[0, 0], [300, 0], [300, 300], [0, 300]]);
+    editor.map.border = { width: 10 };
+    editor.map.title = { ...DEFAULT_TITLE };
+    editor.map.scaleBar = { length: 200, vertical: "bottom", horizontal: "left" };
+    editor.setMode("layout");
+    editor.selectInBox([0, 0], [400, 400]);
+    editor.newPage();
+    editor.setPage(null);
+    const hidden = () => ["path.border", "g.title", "g.scale-bar", "g.districts"]
+      .map((s) => host.querySelector(s)!.getAttribute("display") === "none");
+    for (const what of ["border", "title", "scaleBar", "districts", "icons"] as const) editor.setShown(what, false);
+    expect(hidden()).toEqual([true, true, true, true]);
+    expect(editor.map.pages[0].shown).toEqual(ALL_SHOWN);
+    editor.setMode("draw");
+    expect(hidden()).toEqual([false, false, false, false]);
+    expect(editor.isShown("icons")).toBe(true);
+    editor.setMode("layout");
+    expect(hidden()).toEqual([true, true, true, true]);
+  });
+
+  it("nor does Draw take a label's mode from the whole-canvas page: every label is automatic there", () => {
+    const park = editor.map.addPark([[100, 100], [300, 100], [300, 300], [100, 300]]);
+    editor.setMode("layout");
+    editor.setLabelMode({ kind: "park", id: park.id }, "hidden");
+    const label = () => host.querySelector("text.label[data-park]");
+    expect(label()).toBeNull();
+    editor.setMode("draw");
+    expect(label()).not.toBeNull();
+    expect(serializeMap(editor.map)).toContain('data-label-mode="hidden"'); // the file: as the whole-canvas page
+    editor.setMode("layout");
+    expect(label()).toBeNull();
   });
 
   it("are hidden or shown in Layout on the active page only, one undo step", () => {
@@ -1349,15 +1390,15 @@ describe("Districts shown", () => {
     editor.selectInBox([0, 0], [400, 400]);
     editor.newPage(); // active
     editor.setShown("districts", false);
-    expect([editor.map.pages[0].districtsShown, editor.map.districtsShown]).toEqual([false, true]);
+    expect([editor.map.pages[0].shown.districts, editor.map.shown.districts]).toEqual([false, true]);
     expect(editor.isShown("districts")).toBe(false);
     expect(host.querySelector("svg.page-picture g.districts")!.getAttribute("display")).toBe("none");
     editor.setPage(null); // the whole-canvas page: the map's own
     expect(editor.isShown("districts")).toBe(true);
     editor.setShown("icons", false);
-    expect([editor.map.iconsShown, editor.map.pages[0].iconsShown]).toEqual([false, true]);
+    expect([editor.map.shown.icons, editor.map.pages[0].shown.icons]).toEqual([false, true]);
     editor.undo();
-    expect(editor.map.iconsShown).toBe(true);
+    expect(editor.map.shown.icons).toBe(true);
   });
 
   it("have an opacity of their own per page: Opacity… in their menu in Layout", async () => {
@@ -1423,7 +1464,7 @@ describe("Selection box", () => {
 describe("Atlas pages", () => {
   const page = (labels: LabelOverride[]): Page => ({
     id: 1, name: "A", box: [0, 0, 400, 300], border: null, title: null, scaleBar: null, labels,
-    districtsShown: true, iconsShown: true,
+    shown: { ...ALL_SHOWN },
   });
 
   it("lose the label values of a deleted object; undo brings them back", () => {
@@ -1530,7 +1571,7 @@ describe("Draw and Layout", () => {
     newPage();
     expect(editor.map.pages).toEqual([{
       id: 1, name: "Page 1", box: [50, 50, 400, 300], border: null, title: null, scaleBar: null, labels: [],
-      districtsShown: true, iconsShown: true,
+      shown: ALL_SHOWN,
     }]);
     expect(editor.page?.id).toBe(1);
     const picture = host.querySelector("svg.page-picture")!;
@@ -1697,6 +1738,26 @@ describe("Draw and Layout", () => {
     // A label is selected, not a page activated.
     click(150, 150, host.querySelector('text.label[data-park="1"]')!);
     expect([editor.page, editor.selection]).toEqual([null, { kind: "park", id: 1 }]);
+  });
+
+  it("activates no page by a press on the workspace's scrollbar, in Layout; in Draw, keeps the selection", () => {
+    setUp();
+    newPage();
+    const sizes = { clientWidth: 785, offsetWidth: 800, clientHeight: 585, offsetHeight: 600 };
+    for (const [key, value] of Object.entries(sizes)) Object.defineProperty(host, key, { configurable: true, value });
+    const press = (x: number, y: number) => {
+      mouse("mousedown", x, y, host);
+      release();
+    };
+    press(790, 300); // the vertical one
+    press(300, 590); // the horizontal one
+    expect(editor.page?.id).toBe(1);
+    press(780, 580); // the workspace round the canvas
+    expect(editor.page).toBeNull();
+    editor.setMode("draw");
+    editor.select({ kind: "park", id: 1 });
+    press(790, 300);
+    expect(editor.selection).toEqual({ kind: "park", id: 1 });
   });
 
   it("activates no page by a press whose release was missed, at a later release elsewhere", () => {
@@ -3670,7 +3731,7 @@ describe("Water", () => {
     editor.map.addStreet([[100, 100], [300, 100]]);
     editor.map.pages.push({
       id: 1, name: "Page 1", box: [0, 0, 200, 200], border: null, title: null, scaleBar: null, labels: [],
-      districtsShown: true, iconsShown: true,
+      shown: { ...ALL_SHOWN },
     });
     editor.map.title = { ...DEFAULT_TITLE, text: "Town" };
     editor.setCanvasSize(w + 200, h + 100, { horizontal: "center", vertical: "bottom" });

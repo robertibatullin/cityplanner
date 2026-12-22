@@ -769,13 +769,32 @@ export interface LabelOverride {
   labelMode?: LabelMode | null;
 }
 
+/** What View > Hide/show hides on a page (see Shown). */
+export const HIDEABLE = ["border", "title", "scaleBar", "districts", "icons"] as const;
+export type Hideable = (typeof HIDEABLE)[number];
+
+/**
+ * What is shown (true) and hidden on a page. Hidden, it stays in the file as
+ * data, not shown (see render.renderMap): the border, title and scale bar;
+ * districts with their labels; landmarks with an icon with their labels, and
+ * buildings' icons (their labels stay).
+ */
+export type Shown = Record<Hideable, boolean>;
+
+export const ALL_SHOWN: Shown = { border: true, title: true, scaleBar: true, districts: true, icons: true };
+
+/** The width of the border as drawn, map px: 0 if there is none, or it is hidden. */
+export function borderWidth(map: Pick<CityMap, "border" | "shown">): number {
+  return map.shown.border ? map.border?.width ?? 0 : 0;
+}
+
 /**
  * An atlas page: a part of the master map's canvas, with its own border,
  * title and scale bar, and labels placed and shown or hidden on its own. It
  * is never edited as a map: its picture is derived from the master whenever
  * it is drawn, so it always agrees with it. Its scale, colors and font size
  * are the master's. No shape of the master is left out of a page: only its
- * labels may be hidden on it, and its districts and icons as a whole.
+ * labels may be hidden on it, and its districts and icons as a whole (see Shown).
  * The whole-canvas page is no Page: it is the map itself.
  */
 export interface Page {
@@ -788,9 +807,7 @@ export interface Page {
   scaleBar: ScaleBar | null;
   /** Its own values of objects (labels, districts' opacity), one entry per object at most. */
   labels: LabelOverride[];
-  /** Districts and landmark icons shown on it (see CityMap.districtsShown). */
-  districtsShown: boolean;
-  iconsShown: boolean;
+  shown: Shown;
 }
 
 /**
@@ -1039,14 +1056,8 @@ export class CityMap {
   scaleBar: ScaleBar | null = null;
   /** Its atlas pages (see Page): copied by clone, so undo covers them. */
   pages: Page[] = [];
-  /**
-   * Districts and landmark icons shown (View > Hide/show): on the
-   * whole-canvas page; each partial page has its own (see Page). Hidden ones stay in the file as data,
-   * not shown (see render.renderMap): districts with their labels; landmarks
-   * with an icon with their labels, and buildings' icons (their labels stay).
-   */
-  districtsShown = true;
-  iconsShown = true;
+  /** What the whole-canvas page shows, set in Layout; each partial page has its own (see Page), Draw another (see Editor.isShown). */
+  shown: Shown = { ...ALL_SHOWN };
 
   constructor(width = DEFAULT_MAP_WIDTH, height = DEFAULT_MAP_HEIGHT, seaBackground = false) {
     this.width = width;

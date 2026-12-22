@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import town from "../public/help/img/town.svg?raw";
 import { fringeCourse, fringeShores, shoreRuns } from "../src/shores";
 import {
-  BLOCK_OFFSET, CASTLE_PROTRUSION, CityMap, DEFAULT_SCALE_BAR, DEFAULT_TITLE, type FringeType, isWater, type ShoreEnd,
+  ALL_SHOWN, BLOCK_OFFSET, CASTLE_PROTRUSION, CityMap, DEFAULT_SCALE_BAR, DEFAULT_TITLE, type FringeType, isWater, type ShoreEnd,
 } from "../src/model";
 import { passOver } from "./helpers";
 import { mapLayout, SVG_NS } from "../src/render";
@@ -652,11 +652,11 @@ describe("SVG file format", () => {
           { ref: { kind: "landmark", id: 1 }, labelMode: "hidden" },
           { ref: { kind: "district", id: 1 }, opacity: 0.6 },
         ],
-        districtsShown: true, iconsShown: false,
+        shown: { ...ALL_SHOWN, icons: false, title: false },
       },
       {
         id: 2, name: "Port", box: [0, 0, 600, 400], border: null, title: null, scaleBar: null, labels: [],
-        districtsShown: false, iconsShown: true,
+        shown: { ...ALL_SHOWN, districts: false },
       },
     ];
     const text = serializeMap(m);
@@ -664,9 +664,9 @@ describe("SVG file format", () => {
     expect(loaded.pages).toEqual(m.pages);
     expect(loaded.districts[0].opacity).toBe(0.3);
     expect(() => parseMap(text.replace('data-opacity="0.6"', 'data-opacity="2"'))).toThrow(/data-opacity/);
-    // Files of the previous version: pages show districts and icons as the map does.
-    const older = text.replace(/ data-(districts|icons)-shown="(true|false)"/g, "");
-    expect(parseMap(older).pages.map((p) => [p.districtsShown, p.iconsShown])).toEqual([[true, true], [true, true]]);
+    // Files of older versions: pages show what the map does.
+    const older = text.replace(/ data-[a-z-]+-shown="(true|false)"/g, "");
+    expect(parseMap(older).pages.map((p) => p.shown)).toEqual([ALL_SHOWN, ALL_SHOWN]);
     // The map has no frame of its own: a page's is not taken for it.
     expect(loaded).toMatchObject({ border: null, title: null, scaleBar: null });
     const doc = new DOMParser().parseFromString(text, "image/svg+xml");
@@ -684,12 +684,12 @@ describe("SVG file format", () => {
     m.addBuilding("rectangle", [[400, 400], [460, 400], [460, 440], [400, 440]]).icon = "Church";
     const shown = serializeMap(m);
     expect(shown).not.toContain("-shown");
-    expect(parseMap(shown)).toMatchObject({ districtsShown: true, iconsShown: true });
-    m.districtsShown = false;
-    m.iconsShown = false;
+    expect(parseMap(shown).shown).toEqual(ALL_SHOWN);
+    m.shown.districts = false;
+    m.shown.icons = false;
     const text = serializeMap(m);
     const loaded = parseMap(text);
-    expect(loaded).toMatchObject({ districtsShown: false, iconsShown: false });
+    expect(loaded.shown).toEqual({ ...ALL_SHOWN, districts: false, icons: false });
     expect([loaded.districts.length, loaded.landmarks.length, loaded.buildings[0].icon]).toEqual([1, 2, "Church"]);
     const doc = new DOMParser().parseFromString(text, "image/svg+xml");
     expect(doc.querySelector("g.districts")!.getAttribute("display")).toBe("none");
@@ -697,6 +697,20 @@ describe("SVG file format", () => {
     expect(doc.querySelector("path[data-building]")).toBeNull();
     // Only the text label is shown: no district label, no landmark's with an icon.
     expect(Array.from(doc.querySelectorAll("text.label"), (t) => t.textContent)).toEqual(["Old Bridge", "Building #1"]);
+  });
+
+  it("round-trips the border, title and scale bar hidden, kept as data, not shown", () => {
+    const m = new CityMap();
+    m.border = { width: 12 };
+    m.title = { ...DEFAULT_TITLE };
+    m.scaleBar = { ...DEFAULT_SCALE_BAR };
+    m.shown = { ...ALL_SHOWN, border: false, title: false, scaleBar: false };
+    const text = serializeMap(m);
+    const loaded = parseMap(text);
+    expect(loaded).toMatchObject({ border: m.border, title: m.title, scaleBar: m.scaleBar, shown: m.shown });
+    const doc = new DOMParser().parseFromString(text, "image/svg+xml");
+    expect(["path.border", "g.title", "g.scale-bar"].map((s) => doc.querySelector(s)!.getAttribute("display")))
+      .toEqual(["none", "none", "none"]);
   });
 
   it("reads an older file's Museum, landmark or building icon, as an architectural monument; its name kept", () => {
@@ -715,7 +729,7 @@ describe("SVG file format", () => {
     m.addStreet([[0, 200], [300, 200]]);
     m.pages = [{
       id: 1, name: "A", box: [0, 0, 100, 100], border: null, title: null, scaleBar: null,
-      labels: [{ ref: { kind: "street", id: 9 }, labels: [0.5] }], districtsShown: true, iconsShown: true,
+      labels: [{ ref: { kind: "street", id: 9 }, labels: [0.5] }], shown: { ...ALL_SHOWN },
     }];
     const text = serializeMap(m);
     expect(parseMap(text).pages[0].labels).toEqual([]);

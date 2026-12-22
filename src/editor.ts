@@ -35,7 +35,7 @@ import {
   type MapObjects, OBJECT_KINDS, type ObjectKind, type ObjectRef, type Page,
   type Park, type Road, type Sea, type ShoreEnd,
   setMeeting, type ShapeKind, type Square, type SquareType, type Station, type Street,
-  type IconlessKind, isIconless, upperIn, type LabelMode, defaultUpper, findMeeting, type Way,
+  ALL_SHOWN, type Hideable, type Shown, type IconlessKind, isIconless, upperIn, type LabelMode, defaultUpper, findMeeting, type Way,
   MAX_BLOCK_DEPTH_METERS, MIN_BUILDING_METERS, MIN_STREET_METERS, minBuildingWidth, minStreetWidth,
   mayBeBoulevard, mustBePedestrian, type InterchangeType,
 } from "./model";
@@ -388,6 +388,8 @@ export class Editor {
    * until the selection or the map changes: the area Layout > New page from selection takes.
    */
   selectionBox: Box | null = null;
+  /** What Draw shows (see isShown): a setting of the view, not saved. */
+  private drawShown: Shown = { ...ALL_SHOWN };
   /** Scale of the view: screen px per map px. Shapes scale; labels and icons do not. */
   zoom = 1;
   /** View > Hide/show > Coordinate grid: shown over the map, in the editor only (in Draw). */
@@ -629,7 +631,7 @@ export class Editor {
    * Layout > New page from selection (Alt+S, or the selection box's menu), in
    * Layout: a page of the selection box (see selectionBox), rounded outwards
    * to whole px, with the map's border, title and scale bar, scaled to its
-   * width (see edits.partFrame), districts and icons shown as on the map,
+   * width (see edits.partFrame), showing what the whole-canvas page does,
    * and no label values of its own, named
    * "Page n" by its id; it is made active. One undo step. A box smaller than
    * MIN_PAGE_SIZE either way is refused, with a message.
@@ -646,7 +648,7 @@ export class Editor {
     const id = this.map.pages.reduce((max, p) => Math.max(max, p.id), 0) + 1;
     this.map.pages.push({
       id, name: `Page ${id}`, box: [x1, y1, x2, y2], ...partFrame(this.map, x2 - x1), labels: [],
-      districtsShown: this.map.districtsShown, iconsShown: this.map.iconsShown,
+      shown: { ...this.map.shown },
     });
     this.pageId = id;
     this.selection = null;
@@ -841,7 +843,7 @@ export class Editor {
     // Laid out and drawn with the shapes' outlines and pieces computed once (see withShapeCache).
     const layout = withShapeCache(() => {
       if (this.kept?.shapes !== shapes) this.kept = { shapes, layout: mapLayout(view) };
-      this.svg = renderMap(document, view, this.zoom, this.kept.layout);
+      this.svg = renderMap(document, view, this.zoom, this.kept.layout, "", this.currentMode === "layout");
       return this.kept.layout;
     });
     this.addJunctionAreas(layout);
@@ -988,6 +990,7 @@ export class Editor {
    * (see showDragged): no open sea, border, title or scale bar. Of the
    * `source` given (a page's picture: see addPagePicture), as of the map;
    * the map's own has no border, title or scale bar under a partial page.
+   * In Draw, it shows and hides what Draw does (see isShown).
    */
   private viewMap(only?: ObjectRef[], source = this.map): CityMap {
     const { zoom } = this;
@@ -1005,8 +1008,7 @@ export class Editor {
     };
     const view = new CityMap(map.width, map.height);
     view.style = { ...map.style, fontSize: map.style.fontSize / zoom };
-    view.districtsShown = map.districtsShown;
-    view.iconsShown = map.iconsShown;
+    view.shown = this.currentMode === "draw" ? this.drawShown : map.shown;
     view.streets = map.streets.filter(kept("street")).filter((s) => shown(s.width));
     view.landmarks = map.landmarks.filter(kept("landmark"))
       .map((l) => ({ ...l, labelDx: l.labelDx / zoom, labelDy: l.labelDy / zoom }));
@@ -1862,31 +1864,34 @@ export class Editor {
   }
 
   /**
-   * Districts or landmark icons shown (View > Hide/show) on the active page:
-   * in Layout on a partial page, the page's; else the map's (see
-   * CityMap.districtsShown).
+   * Shown (View > Hide/show; see model.Shown): in Layout, on the active page
+   * (the whole-canvas page's kept by the map); in Draw, there only.
    */
-  isShown(what: "districts" | "icons"): boolean {
-    return (this.layoutPage ?? this.map)[what === "districts" ? "districtsShown" : "iconsShown"];
+  isShown(what: Hideable): boolean {
+    return this.shown[what];
+  }
+
+  private get shown(): Shown {
+    return this.currentMode === "draw" ? this.drawShown : (this.layoutPage ?? this.map).shown;
   }
 
   /**
-   * View > Hide/show > Districts or Icons: shown or hidden on the active
-   * page (see isShown), on screen and in the file alike; in Draw, on the
-   * whole-canvas page. One undo step. A district or landmark it hides is no
-   * longer selected.
+   * View > Hide/show: shown or hidden, in Layout on the active page only, on
+   * screen and in the file alike, one undo step; in Draw, on screen in Draw
+   * only, as the coordinate grid is: the map is not changed. A district or
+   * landmark it hides is no longer selected.
    */
-  setShown(what: "districts" | "icons", shown: boolean): void {
-    const key = what === "districts" ? "districtsShown" : "iconsShown";
-    const owner = this.layoutPage ?? this.map;
-    if (owner[key] === shown) return;
-    this.saveUndo();
-    owner[key] = shown;
+  setShown(what: Hideable, shown: boolean): void {
+    if (this.shown[what] === shown) return;
+    const layout = this.currentMode === "layout";
+    if (layout) this.saveUndo();
+    this.shown[what] = shown;
     const sel = this.selection;
     const hidden = (kind: string, id: number) => !shown && (what === "districts" ? kind === "district"
-      : kind === "landmark" && !isIconless(this.map.landmarks.find((l) => l.id === id)?.kind ?? "Area"));
+      : what === "icons" && kind === "landmark" && !isIconless(this.map.landmarks.find((l) => l.id === id)?.kind ?? "Area"));
     if (sel && "id" in sel && hidden(sel.kind === "label" ? sel.of : sel.kind, sel.id)) this.selection = null;
-    this.changed();
+    if (layout) this.changed();
+    else this.redraw();
   }
 
   // ---------- coordinate grid ----------
@@ -2335,6 +2340,7 @@ export class Editor {
    * With any tool, the middle button, or the left one while Space is held, pans (see startPan).
    */
   private onMouseDown(e: MouseEvent): void {
+    if (this.onScrollbar(e)) return;
     if (e.button === 1 || (e.button === 0 && this.spaceHeld)) {
       this.startPan(e);
       return;
@@ -2423,6 +2429,20 @@ export class Editor {
       this.select(null);
       this.startBoxSelection(e);
     }
+  }
+
+  /**
+   * The press is on one of the workspace's scrollbars, which lie between its
+   * inner size and its full one: it scrolls, and is no press on the canvas
+   * (in Layout, it would make the whole-canvas page active).
+   */
+  private onScrollbar(e: MouseEvent): boolean {
+    const host = this.host;
+    if (e.target !== host) return false;
+    const rect = host.getBoundingClientRect();
+    const x = e.clientX - rect.left - host.clientLeft;
+    const y = e.clientY - rect.top - host.clientTop;
+    return (x >= host.clientWidth && x < host.offsetWidth) || (y >= host.clientHeight && y < host.offsetHeight);
   }
 
   /**
@@ -4304,7 +4324,7 @@ export class Editor {
     const page = this.layoutPage;
     // Its ids (label paths, masks, clips) apart from the map's, as drawn when the drag began.
     const picture = renderMap(document, this.viewMap(refs, page ? this.pageCopy! : this.map), this.zoom,
-      undefined, "drag-");
+      undefined, "drag-", this.currentMode === "layout");
     const preview = page
       ? svgEl(document, "svg", {
         class: "drag-preview", x: page.box[0], y: page.box[1], width: picture.getAttribute("width")!,

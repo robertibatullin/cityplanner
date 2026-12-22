@@ -5,7 +5,7 @@ import {
 } from "../src/edits";
 import { areaCenter, type Point, pointInPolygon } from "../src/geometry";
 import { labelSpot } from "../src/labels";
-import { CityMap, DEFAULT_SCALE_BAR, DEFAULT_TITLE, isWater, type Page } from "../src/model";
+import { ALL_SHOWN, CityMap, DEFAULT_SCALE_BAR, DEFAULT_TITLE, isWater, type Page } from "../src/model";
 import { renderMap } from "../src/render";
 import { fringeCourse, fringeShores, shoreRuns } from "../src/shores";
 
@@ -187,7 +187,7 @@ describe("map edits", () => {
     master.pages = [{
       id: 1, name: "Centre", box: [0, 0, 600, 400], border: null,
       title: { ...DEFAULT_TITLE, text: "Centre" }, scaleBar: { ...DEFAULT_SCALE_BAR }, labels: [],
-      districtsShown: true, iconsShown: true,
+      shown: { ...ALL_SHOWN },
     }];
     const page = master.pages[0];
     const before = master.clone();
@@ -223,13 +223,13 @@ describe("map edits", () => {
         { ref: { kind: "street", id: 99 }, labelMode: "hidden" }, // of no object: ignored
         { ref: { kind: "district", id: district.id }, opacity: 0.5 },
       ],
-      districtsShown: true, iconsShown: false,
+      shown: { ...ALL_SHOWN, icons: false },
     };
     const map = pageMap(master, page);
     // Its districts' opacities and what it shows are its own.
     expect(map.districts.map((d) => d.opacity)).toEqual([0.5, undefined]);
     expect([district.opacity, other.opacity]).toEqual([undefined, 0.9]);
-    expect([map.districtsShown, map.iconsShown]).toEqual([true, false]);
+    expect(map.shown).toEqual({ ...ALL_SHOWN, icons: false });
     expect(map.getStreet(cut.id)!.labels).toEqual([0.4]); // not cropping's middle of the part inside
     expect(map.getStreet(hidden.id)!.labelMode).toBeUndefined();
     const p = map.get("park", park.id)!;

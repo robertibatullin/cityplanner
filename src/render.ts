@@ -48,8 +48,8 @@
  * <g class="title">, <g class="scale-bar">.
  * Every shape and label of an object carries data-<kind> with the object's
  * id; the main shape comes first. The map style is kept in data-* attributes
- * of the root <svg>, as are districts and icons hidden (data-districts-shown,
- * data-icons-shown "false"): those are kept as data, with display="none".
+ * of the root <svg>, as is what is hidden (see model.Shown; data-border-shown,
+ * data-districts-shown, ... "false"): it is kept as data, with display="none".
  */
 
 import {
@@ -70,7 +70,7 @@ import {
 } from "./labels";
 import {
   type Basin, type Block, type Border, type Building, type Castle, type CityMap, type Title, type District, type Fringe, type Grid,
-  hasLabel, type Island, type LabelMode, isIconless, isIsland, isSquare, isTrafficWay, type ScaleBar,
+  borderWidth, hasLabel, HIDEABLE, type Hideable, type Island, type LabelMode, isIconless, isIsland, isSquare, isTrafficWay, type ScaleBar,
   type Way, findMeeting, keeperOf, type Meeting, meetingsOf, upperAt,
   isWater, type Landmark, pairKey, type Park, type Road, roadKind, type Sea, type ShapeData,
   type Shore, type ShoreEnd, type Square, type SquareType, type Station, type Street,
@@ -106,6 +106,15 @@ export function pointsAttr(points: Point[]): string {
 
 /** Root <svg> attribute holding a style value: landColor -> data-land-color. */
 export function styleAttr(key: keyof MapStyle): string {
+  return dataAttr(key);
+}
+
+/** Attribute of the root <svg> or a page's group, "false" where it is hidden: scaleBar -> data-scale-bar-shown. */
+export function shownAttr(key: Hideable): string {
+  return `${dataAttr(key)}-shown`;
+}
+
+function dataAttr(key: string): string {
   return `data-${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
 }
 
@@ -238,13 +247,14 @@ export function junctionInterchange(j: Junction, layout: MapLayout): JunctionInt
  * screen, or that stick out of the canvas (see labels.ts), unless shown from
  * their object's menu (labelMode "shown"): zooming in, they may fit. The ids
  * of its definitions (label paths, masks, clips, filters) begin with
- * `idPrefix`, so that two pictures in one page do not share them.
+ * `idPrefix`, so that two pictures in one page do not share them. Without
+ * `labelModes` (in Draw), every label is automatic, whatever its labelMode.
  */
 export function renderMap(
-  doc: Document, map: CityMap, zoom = 1, layout?: MapLayout, idPrefix = "",
+  doc: Document, map: CityMap, zoom = 1, layout?: MapLayout, idPrefix = "", labelModes = true,
 ): SVGSVGElement {
   // The shapes' outlines and pieces computed once (see withShapeCache).
-  return withShapeCache(() => drawMap(doc, map, zoom, layout ?? mapLayout(map), idPrefix));
+  return withShapeCache(() => drawMap(doc, map, zoom, layout ?? mapLayout(map), idPrefix, labelModes));
 }
 
 /** A picture's <defs>, and the ids of what is put in it (see renderMap). */
@@ -254,7 +264,7 @@ interface Defs {
 }
 
 function drawMap(
-  doc: Document, map: CityMap, zoom: number, layout: MapLayout, idPrefix: string,
+  doc: Document, map: CityMap, zoom: number, layout: MapLayout, idPrefix: string, labelModes: boolean,
 ): SVGSVGElement {
   const st = map.style;
   const svg = svgEl(doc, "svg", {
@@ -266,8 +276,9 @@ function drawMap(
     svg.setAttribute(styleAttr(key as keyof MapStyle),
       typeof value === "number" ? fmt(value) : value);
   }
-  if (!map.districtsShown) svg.setAttribute("data-districts-shown", "false");
-  if (!map.iconsShown) svg.setAttribute("data-icons-shown", "false");
+  for (const key of HIDEABLE) {
+    if (!map.shown[key]) svg.setAttribute(shownAttr(key), "false");
+  }
   svg.append(svgEl(doc, "rect", {
     class: "land", x: 0, y: 0, width: map.width, height: map.height, fill: st.landColor,
   }));
@@ -339,11 +350,12 @@ function drawMap(
   const landmarks = svgEl(doc, "g", { class: "landmarks" });
   // Labels, each with the area it covers, appended at the end: only those shown.
   const labelled: { texts: SVGTextElement[]; area: LabelArea }[] = [];
+  const labelShown = (o: { name: string; labelMode?: LabelMode }) => (labelModes ? hasLabel(o) : o.name !== "");
   /** A label of the object; forced if shown from its menu (see LabelArea). */
   const addLabel = (
     of: { labelMode?: LabelMode }, texts: SVGTextElement[], rank: number, boxes: Point[][], weight = 0,
   ) => {
-    labelled.push({ texts, area: { boxes, rank, weight, forced: of.labelMode === "shown" } });
+    labelled.push({ texts, area: { boxes, rank, weight, forced: labelModes && of.labelMode === "shown" } });
   };
   /** A label in one straight line, centred at the point. */
   const addPointLabel = (
@@ -359,25 +371,25 @@ function drawMap(
     addPointLabel(kind, a, areaLabelCenter(a), color);
   };
   // A nameless object has no label, nor one whose label is hidden. Districts and landmarks with
-  // an icon hidden (see CityMap.districtsShown) stay as data, not shown, with no label.
-  if (!map.districtsShown) districts.setAttribute("display", "none");
+  // an icon hidden (see model.Shown) stay as data, not shown, with no label.
+  if (!map.shown.districts) districts.setAttribute("display", "none");
   for (const d of map.districts) {
     districts.append(renderDistrict(doc, d, st));
-    if (!map.districtsShown || !hasLabel(d)) continue;
+    if (!map.shown.districts || !labelShown(d)) continue;
     const fontSize = st.fontSize * DISTRICT_FONT_SCALE;
     addPointLabel("district", d, areaLabelCenter(d), DISTRICT_COLORS[d.color].dark,
       fontSize, fontSize * DISTRICT_LETTER_SPACING);
   }
   for (const p of map.parks) {
     parks.append(renderPark(doc, p, st));
-    if (hasLabel(p)) addAreaLabel("park", p, st.parkLabelColor);
+    if (labelShown(p)) addAreaLabel("park", p, st.parkLabelColor);
   }
   for (const l of map.landmarks) {
     const g = renderLandmark(doc, l, st);
     landmarks.append(g);
-    const hidden = !map.iconsShown && !isIconless(l.kind);
+    const hidden = !map.shown.icons && !isIconless(l.kind);
     if (hidden) g.setAttribute("display", "none");
-    if (hidden || !hasLabel(l)) continue;
+    if (hidden || !labelShown(l)) continue;
     const at: Point = [l.x + l.labelDx, l.y + l.labelDy];
     if (l.kind === "Area") {
       // Its color is that of the district it lies in, the topmost if any overlap.
@@ -391,22 +403,22 @@ function drawMap(
     }
   }
   for (const b of map.buildings) {
-    buildings.append(...renderBuilding(doc, b, st, map.iconsShown));
-    if (hasLabel(b)) addAreaLabel("building", b, st.labelColor);
+    buildings.append(...renderBuilding(doc, b, st, map.shown.icons));
+    if (labelShown(b)) addAreaLabel("building", b, st.labelColor);
   }
   for (const s of map.stations) {
     buildings.append(renderStation(doc, s, st));
-    if (hasLabel(s)) addAreaLabel("station", s, st.labelColor);
+    if (labelShown(s)) addAreaLabel("station", s, st.labelColor);
   }
   for (const b of map.blocks) {
     buildings.append(...renderBlock(doc, b, st));
-    if (hasLabel(b)) addAreaLabel("block", b, st.labelColor);
+    if (labelShown(b)) addAreaLabel("block", b, st.labelColor);
   }
-  for (const q of map.squares.filter(hasLabel)) addAreaLabel("square", q, st.labelColor);
+  for (const q of map.squares.filter(labelShown)) addAreaLabel("square", q, st.labelColor);
   for (const c of map.castles) {
     const parts = castleParts(c);
     castles.append(...renderCastle(doc, c, parts, st));
-    if (hasLabel(c)) addAreaLabel("castle", c, st.labelColor);
+    if (labelShown(c)) addAreaLabel("castle", c, st.labelColor);
     // Shorelines are hidden under castles.
     const pieces = parts.flatMap(convexPieces);
     const box = boundingBox(parts.flat());
@@ -424,12 +436,12 @@ function drawMap(
     }
     if (!isIsland(s)) {
       water.append(renderWater(doc, s as Road, st));
-      if (!("controls" in s) && hasLabel(s)) addAreaLabel(roadKind(s as Road) as "basin" | "sea", s, st.waterStroke);
+      if (!("controls" in s) && labelShown(s)) addAreaLabel(roadKind(s as Road) as "basin" | "sea", s, st.waterStroke);
       continue;
     }
     const land = s as Island | Sea;
     water.append("corners" in land ? renderSeashore(doc, land, st.landColor) : renderIsland(doc, land, st));
-    if (hasLabel(land)) addAreaLabel("corners" in land ? "sea" : "island", land, st.labelColor);
+    if (labelShown(land)) addAreaLabel("corners" in land ? "sea" : "island", land, st.labelColor);
     const box = roadBox(s);
     const onIt = map.parks.filter((p) => boxesOverlap(box, boundingBox(p.points)));
     if (onIt.length > 0) {
@@ -552,10 +564,10 @@ function drawMap(
   // A label fitted into a street, waterway or fringe too narrow to read on screen is left out.
   const readable = (fontSize: number) => fontSize * zoom >= MIN_LABEL_SIZE;
   // Where labels can be read: the canvas inside the border, drawn over them.
-  const edge = map.border?.width ?? 0;
+  const edge = borderWidth(map);
   const room: Box = [edge, edge, map.width - edge, map.height - edge];
   // Street and waterway labels last.
-  for (const s of map.streets.filter(hasLabel)) {
+  for (const s of map.streets.filter(labelShown)) {
     // Each label of a street is shown or left out on its own.
     for (const { texts, boxes, length, fontSize } of renderStreetLabels(doc, defs, s,
       isWater(s) ? st.waterStroke : st.labelColor, st, room)) {
@@ -563,7 +575,7 @@ function drawMap(
         readable(fontSize) ? boxes : [], s.width * length);
     }
   }
-  for (const f of map.fringes.filter(hasLabel)) {
+  for (const f of map.fringes.filter(labelShown)) {
     const line = fringeLabelLine(f, shores.get(f.id)!, allShores);
     const color = f.type === "beach" ? st.beachStroke : st.labelColor;
     // Each label shown or left out on its own, as a street's (see renderStreetLabels).
@@ -589,17 +601,21 @@ function drawMap(
   if (defs.el.childElementCount > 0) svg.append(defs.el);
   svg.append(parks, water, castles, fringes, fills, sides, shorelines, railways, tunnelSides,
     buildings, landmarks, districts, labels, grids);
-  if (map.border) svg.append(renderBorder(doc, map, map.border));
-  if (map.title) svg.append(renderTitle(doc, map, map.title));
-  if (map.scaleBar) svg.append(renderScaleBar(doc, map, map.scaleBar));
+  const addFrame = (key: "border" | "title" | "scaleBar", el: SVGElement) => {
+    if (!map.shown[key]) el.setAttribute("display", "none");
+    svg.append(el);
+  };
+  if (map.border) addFrame("border", renderBorder(doc, map, map.border));
+  if (map.title) addFrame("title", renderTitle(doc, map, map.title));
+  if (map.scaleBar) addFrame("scaleBar", renderScaleBar(doc, map, map.scaleBar));
   return svg;
 }
 
 /**
  * The map's atlas pages, for the file: a group not displayed (the file stays
  * a picture of the master map in any viewer), a group per page holding its
- * border, title and scale bar drawn as a map's of its box's size, its
- * districts and icons shown or not, and one empty group per object whose
+ * border, title and scale bar drawn as a map's of its box's size, what it
+ * shows and hides (see model.Shown), and one empty group per object whose
  * values (labels, a district's opacity) it sets. Null if it has none.
  */
 export function renderPages(doc: Document, map: CityMap): SVGGElement | null {
@@ -609,10 +625,10 @@ export function renderPages(doc: Document, map: CityMap): SVGGElement | null {
     const [x1, y1, x2, y2] = p.box;
     const g = svgEl(doc, "g", {
       class: "page", "data-id": p.id, "data-name": p.name, "data-box": p.box.map(fmt).join(" "),
-      "data-districts-shown": String(p.districtsShown), "data-icons-shown": String(p.iconsShown),
+      ...Object.fromEntries(HIDEABLE.map((key) => [shownAttr(key), String(p.shown[key])])),
     });
     // Its canvas: its box, of the master's style, with its border.
-    const canvas = { width: x2 - x1, height: y2 - y1, style: map.style, border: p.border } as CityMap;
+    const canvas = { width: x2 - x1, height: y2 - y1, style: map.style, border: p.border, shown: p.shown } as CityMap;
     if (p.border) g.append(renderBorder(doc, canvas, p.border));
     if (p.title) g.append(renderTitle(doc, canvas, p.title));
     if (p.scaleBar) g.append(renderScaleBar(doc, canvas, p.scaleBar));
@@ -697,7 +713,7 @@ function slotCorner(
   map: CityMap, { vertical, horizontal }: Pick<Title, "vertical" | "horizontal">, w: number, h: number,
   fontSize: number,
 ): Point {
-  const inset = (map.border?.width ?? 0) + TITLE_MARGIN * fontSize;
+  const inset = borderWidth(map) + TITLE_MARGIN * fontSize;
   const x = horizontal === "left" ? inset : horizontal === "right" ? map.width - inset - w : (map.width - w) / 2;
   return [x, vertical === "top" ? inset : map.height - inset - h];
 }

@@ -12,7 +12,7 @@ import { TOOL_ICONS } from "./icons";
 import {
   type AnyShape, BASIN_SHAPES, BLOCK_PATTERNS, BUILDING_SHAPES, CASTLE_SHAPES, CASTLE_TOWERS, type CastleTowers, CityMap,
   FRINGE_TYPES, GRID_TYPES, ICONLESS_KINDS, type IconlessKind, isIconless, LANDMARK_KINDS, SHAPE_KINDS, SHAPE_NAMES,
-  MIN_STREET_METERS, minStreetWidth, type Page, type ScaleBar, type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
+  type Hideable, MIN_STREET_METERS, minStreetWidth, type Page, type ScaleBar, type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
 } from "./model";
 import { type MapStyle, PT_PER_PX, toMeters, toPixels, toPoints } from "./style";
 import { parseMap, serializeMap, svgText } from "./svgio";
@@ -469,10 +469,9 @@ export class App {
     }
     if (name === "Layout") return this.pageItems();
     if (name === "View") {
-      // Checked while shown; hidden on screen only, still saved (see ui.css).
-      const shown = (label: string, hide: string): MenuItem => ({
-        label, checked: !this.workspace.classList.contains(hide),
-        action: () => this.workspace.classList.toggle(hide),
+      // Checked while shown: in Layout, on the active page, saved with it; in Draw, there only (see Editor.setShown).
+      const shown = (label: string, what: Hideable): MenuItem => ({
+        label, checked: ed.isShown(what), action: () => ed.setShown(what, !ed.isShown(what)),
       });
       return [
         {
@@ -486,21 +485,14 @@ export class App {
         {
           label: "Hide/show",
           submenu: byLabel([
-            shown("Border", "hide-border"),
-            shown("Title", "hide-title"),
-            shown("Scale bar", "hide-scale-bar"),
+            shown("Border", "border"),
+            shown("Title", "title"),
+            shown("Scale bar", "scaleBar"),
+            shown("Districts", "districts"),
+            shown("Icons", "icons"),
             {
               label: "Coordinate grid", checked: ed.coordinateGrid,
               action: () => ed.setCoordinateGrid(!ed.coordinateGrid),
-            },
-            // Of the active page, saved with it (see Editor.setShown).
-            {
-              label: "Districts", checked: ed.isShown("districts"),
-              action: () => ed.setShown("districts", !ed.isShown("districts")),
-            },
-            {
-              label: "Icons", checked: ed.isShown("icons"),
-              action: () => ed.setShown("icons", !ed.isShown("icons")),
             },
             {
               label: "Tool palette", checked: !this.palette.hidden,

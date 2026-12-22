@@ -13,9 +13,9 @@ import {
   type ShapeKind, type ShoreEnd, type Square, type Station, STREET_TYPES, type Street, type StreetType,
   ICONLESS_KINDS, type IconlessKind, DEFAULT_TITLE, type Title, TITLE_HORIZONTAL, TITLE_VERTICAL,
   type LabelMode, type LabelOverride, OBJECT_KINDS, type ObjectKind, type ObjectRef, type Page,
-  INTERCHANGE_TYPES, type InterchangeType, type Meeting, fixedJunction, setMeeting, type Way,
+  HIDEABLE, type Shown, INTERCHANGE_TYPES, type InterchangeType, type Meeting, fixedJunction, setMeeting, type Way,
 } from "./model";
-import { mapLayout, renderMap, renderPages, styleAttr, SVG_NS } from "./render";
+import { mapLayout, renderMap, renderPages, shownAttr, styleAttr, SVG_NS } from "./render";
 import { DEFAULT_STYLE, DISTRICT_COLORS, type MapStyle } from "./style";
 
 export function serializeMap(map: CityMap): string {
@@ -65,9 +65,7 @@ export function parseMap(text: string): CityMap {
     openSea !== null,
   );
   map.style = parseStyle(root);
-  // Files of older versions show both.
-  map.districtsShown = root.getAttribute("data-districts-shown") !== "false";
-  map.iconsShown = root.getAttribute("data-icons-shown") !== "false";
+  map.shown = parseShown(root);
   // The pages, read last, are taken out first: their borders, titles and scale bars are not the map's.
   const pages = Array.from(root.children).find((el) => el.matches("g.pages"));
   pages?.remove();
@@ -159,9 +157,15 @@ function parseFrame(el: Element): Pick<Page, "border" | "title" | "scaleBar"> {
   };
 }
 
-/** A page; districts and icons shown as on the master where not set (files of older versions). */
+/** What the map or a page shows; where not set (files of older versions), as `master`, else shown. */
+function parseShown(el: Element, master?: Shown): Shown {
+  return Object.fromEntries(HIDEABLE.map((key) => {
+    const value = el.getAttribute(shownAttr(key));
+    return [key, value === null ? master?.[key] ?? true : value !== "false"];
+  })) as Shown;
+}
+
 function parsePage(g: Element, master: CityMap): Page {
-  const shown = (attr: string, of: boolean) => (g.hasAttribute(attr) ? g.getAttribute(attr) !== "false" : of);
   const box = (g.getAttribute("data-box") ?? "").split(/\s+/).filter((s) => s !== "").map(Number);
   if (box.length !== 4 || box.some((v) => !Number.isFinite(v)) || box[2] <= box[0] || box[3] <= box[1]) {
     malformed("data-box", g.getAttribute("data-box") ?? "");
@@ -172,8 +176,7 @@ function parsePage(g: Element, master: CityMap): Page {
     box: box as Page["box"],
     ...parseFrame(g),
     labels: Array.from(g.querySelectorAll("g.label-override")).map(parseLabelOverride),
-    districtsShown: shown("data-districts-shown", master.districtsShown),
-    iconsShown: shown("data-icons-shown", master.iconsShown),
+    shown: parseShown(g, master.shown),
   };
 }
 

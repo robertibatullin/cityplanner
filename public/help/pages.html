@@ -13,12 +13,13 @@
     <p>The editor works in one of two modes, switched by the two buttons at the top of the tool palette, by
       Edit &gt; Layout mode, or by M.</p>
     <p><b>Draw</b>: the map itself. Its streets, water, buildings and all else are drawn, moved, renamed and set
-      here, as are the settings of the whole map (Map &gt; Canvas size, Colors, Map settings). View &gt; Hide/show
-      &gt; Districts and Icons set the whole-canvas page's. Labels are shown, but not moved or changed.</p>
+      here, as are the settings of the whole map (Map &gt; Canvas size, Colors, Map settings). What
+      View &gt; Hide/show hides here is hidden in Draw only, not on any page. Labels are shown, but not moved or
+      changed.</p>
     <p><b>Layout</b>: one page at a time, the active one. Only what belongs to the page is changed: its labels
       (dragged, Automatic, Always shown or Hidden, added and removed along a street), its districts' opacity, its
-      districts and icons shown or hidden (View &gt; Hide/show &gt; Districts, Icons), its border, title and scale
-      bar (Map &gt; Border, Title, Scale bar, or their right-click menus), and its size. Nothing is drawn: the Draw
+      border, title, scale bar, districts and icons shown or hidden (View &gt; Hide/show), its border, title and scale
+      bar themselves (Map &gt; Border, Title, Scale bar, or their right-click menus), and its size. Nothing is drawn: the Draw
       menu and the drawing tools are disabled. The Measure tools work in both modes.</p>
 
     <h2>Pages</h2>
@@ -45,8 +46,9 @@
 
     <h2>Labels</h2>
     <p>Each page shows the map's labels its own way: moving a label or setting its mode on one page changes it there
-      only. The whole-canvas page's labels are the map's own, as Draw shows them and the file keeps them; a new page
-      starts with its labels as the whole-canvas page has them.</p>
+      only. Draw shows the labels where the whole-canvas page has them, but all as Automatic: a label Hidden or
+      Always shown on the whole-canvas page is so there and in the map's file, not in Draw. A new page starts with
+      its labels as the whole-canvas page has them.</p>
     <p>Drag a label to move it on the active page; a street's label stays on its street. Right-click a label, or an
       object of the active page, for its label items. A label of the Text tool (an area name or a label) has none:
       it is moved and changed in Draw.</p>
@@ -59,7 +61,7 @@
     <h3>Always shown</h3>
     <p>The label is always shown, and others give way to it.</p>
     <h3>Hidden</h3>
-    <p>The label is not shown, on screen or in the file.</p>
+    <p>The label is not shown on the active page, on screen or in its file.</p>
     <h3>Add a label here</h3>
     <p>For streets, waterways, quays and beaches: another label of the name where the menu was opened, or, with no
       room there, at the nearest place with room. A long street may so carry its name several times. Greyed out
@@ -80,8 +82,9 @@
     <p>Each page has at most one border, one title and one scale bar of its own. They are not selected or dragged,
       and have no handles: they are added and set in Layout, for the active page, by Map &gt; Border…, Title… and
       Scale bar…, or by right-clicking an empty place of the page. Right-clicked themselves in Layout, they have their
-      own menus. In Draw they cannot be changed. View &gt; Hide/show hides each on screen; hidden, it is still
-      saved.</p>
+      own menus. In Draw they cannot be changed. View &gt; Hide/show hides each: in Layout, on the
+      active page only, on screen and in its exported picture; in Draw, on screen in Draw only. Hidden, it keeps its
+      settings.</p>
     <h3>Border</h3>
     <p>A white band inside the page's edges, outlined in black on both sides. Its menu: <b>Border width…</b>, the
       band's width in meters; <b>Delete border</b>.</p>

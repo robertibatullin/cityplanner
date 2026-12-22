@@ -379,13 +379,6 @@ body {
   cursor: pointer;
 }
 
-/* View > Hide/show: hidden on screen only, still saved. Districts and icons are the map's (CityMap.districtsShown). */
-.workspace.hide-border [data-border],
-.workspace.hide-title [data-title],
-.workspace.hide-scale-bar [data-scale-bar] {
-  display: none;
-}
-
 .status {
   padding: 3px 8px;
   white-space: pre;
